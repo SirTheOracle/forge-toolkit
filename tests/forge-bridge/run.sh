@@ -1850,6 +1850,23 @@ else bad "T-GUARD-B18-OWN-CONTINUE"; fi
 guard_done z-b18-a coding codex-a 3 b18-a-clean || bad "B18 close A"
 guard_require_clean "T-GUARD-FIXTURE-HYGIENE-B18" || exit 1
 
+# Duplicate-send guard (live trial 2026-12-02: a Codex host misread slow sends as failed and
+# re-sent the same prompt twice with --force). Identical message to the same worker is refused
+# within the window, even with --force; a different message, or a lapsed window, goes through.
+guard_count(){ tmux capture-pane -p -S - -t "$GS:0.$1" 2>/dev/null | tr -d '\n' | grep -o "$2" | wc -l | tr -d ' '; }
+run_in_pane "$GS:0.0" dup-1 "( cd $GROOT && FORGE_WATCH_TRIGGER=0 FORGE_WORKER_HYGIENE_MODE=observe $BRIDGE send --force codex-a DUP_PROBE_ONE )"
+run_in_pane "$GS:0.0" dup-2 "( cd $GROOT && FORGE_WATCH_TRIGGER=0 FORGE_WORKER_HYGIENE_MODE=observe $BRIDGE send --force codex-a DUP_PROBE_ONE )"
+run_in_pane "$GS:0.0" dup-3 "( cd $GROOT && FORGE_WATCH_TRIGGER=0 FORGE_WORKER_HYGIENE_MODE=observe $BRIDGE send --force codex-a DUP_PROBE_TWO )"
+run_in_pane "$GS:0.0" dup-4 "( cd $GROOT && FORGE_WATCH_TRIGGER=0 FORGE_SEND_DUPLICATE_WINDOW_S=0 FORGE_WORKER_HYGIENE_MODE=observe $BRIDGE send --force codex-a DUP_PROBE_TWO )"
+if [ "$(rc_of dup-1)" = 0 ] && [ "$(rc_of dup-2)" != 0 ] && out_of dup-2 | grep -q 'DUPLICATE_SEND' \
+   && [ "$(rc_of dup-3)" = 0 ] && [ "$(rc_of dup-4)" = 0 ] \
+   && [ "$(guard_count 3 DUP_PROBE_ONE)" -gt 0 ] \
+   && [ "$(guard_count 3 DUP_PROBE_TWO)" = $(( 2 * $(guard_count 3 DUP_PROBE_ONE) )) ] \
+   && grep -q 'SEND_DUPLICATE: pipeline=adhoc worker=codex-a' "$GROOT/.dev/forge-tmp/orchestrator-events.log"; then
+    ok "T-SEND-DUPLICATE-REFUSED"
+else bad "T-SEND-DUPLICATE-REFUSED (rc $(rc_of dup-1)/$(rc_of dup-2)/$(rc_of dup-3)/$(rc_of dup-4) one=$(guard_count 3 DUP_PROBE_ONE) two=$(guard_count 3 DUP_PROBE_TWO))"; fi
+tmux send-keys -t "$GS:0.3" C-c 2>/dev/null; sleep 0.2
+
 guard_require_clean "T-GUARD-FIXTURE-HYGIENE-FINAL" || exit 1
 tmux kill-session -t "$GS" 2>/dev/null
 
@@ -3531,7 +3548,7 @@ if command -v tmux >/dev/null 2>&1; then
 mk_session "$DS" 220 50 "$DCA"
   DINC="$(tmux display-message -p -t "$DS:0.0" '#{session_created}')"
   sleep 1
-  ENF="FORGE_WATCH_TRIGGER=0 FORGE_WORKER_HYGIENE_MODE=enforce FORGE_RESET_CAPABILITY_FILE=$HFIX/reset-capability.yml FORGE_IDLE_PROMPTS_FILE=$WORK/hyg-idle-prompts.yml FORGE_WORKER_RESET_PROOF_TIMEOUT_S=1 FORGE_SEND_COMMIT_WAIT_S=0.05 FORGE_PROMPTS_DIR=$GPROMPTS"
+  ENF="FORGE_WATCH_TRIGGER=0 FORGE_SEND_DUPLICATE_WINDOW_S=0 FORGE_WORKER_HYGIENE_MODE=enforce FORGE_RESET_CAPABILITY_FILE=$HFIX/reset-capability.yml FORGE_IDLE_PROMPTS_FILE=$WORK/hyg-idle-prompts.yml FORGE_WORKER_RESET_PROOF_TIMEOUT_S=1 FORGE_SEND_COMMIT_WAIT_S=0.05 FORGE_PROMPTS_DIR=$GPROMPTS"
   OBS="FORGE_WATCH_TRIGGER=0 FORGE_WORKER_HYGIENE_MODE=observe FORGE_PROMPTS_DIR=$GPROMPTS"
   CLB="$HFIX/claude-opus-clear-before.txt"; CLA="$HFIX/claude-opus-clear-after.txt"
   CXB="$HFIX/codex-a-clear-before.txt"

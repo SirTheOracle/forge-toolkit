@@ -3471,6 +3471,59 @@ _cancel_copy_mode() {
 
 # ---- Commands ----
 
+# ---- Duplicate-send guard ----
+# A host whose tool call returns before a slow send finishes (Codex exec_command
+# yields after yield_time_ms with no exit code) can misread "still running" as
+# "failed" and re-send. Live trial 2026-12-02: three identical deliveries per
+# worker, two of them --force, 44 s and 67 s after the first. An IDENTICAL
+# message to the same worker is refused within FORGE_SEND_DUPLICATE_WINDOW_S
+# (default 120; 0 disables) of its last successful delivery.
+# --force does NOT bypass this: --force bypasses the log check, not delivery
+# idempotence. Hard Rule 20's /clear is exempt. Recorded only after a
+# successful delivery, under the worker lock.
+_send_record_path() {   # <project-root> <target>
+    printf '%s/.dev/forge-tmp/sends/%s.%s.%s.last' "$1" "$SESSION" "${ID_host_incarnation:-0}" "$2"
+}
+
+_send_msg_sha() { printf '%s' "$1" | shasum -a 256 | cut -d' ' -f1; }
+
+_duplicate_send_guard() {   # <project-root> <target> <msg> ; rc 1 = refused (caller holds the worker lock)
+    local _pr="$1" _t="$2" _m="$3"
+    [ -n "$_pr" ] || return 0
+    case "$_m" in /clear) return 0 ;; esac
+    local _rec; _rec="$(_send_record_path "$_pr" "$_t")"
+    [ -f "$_rec" ] || return 0
+    local _sha _at
+    IFS=$'\t' read -r _sha _at < "$_rec" || true
+    [ "$_sha" = "$(_send_msg_sha "$_m")" ] || return 0
+    local _win="${FORGE_SEND_DUPLICATE_WINDOW_S:-120}"
+    case "$_win" in ''|*[!0-9]*) _win=120 ;; esac
+    case "$_at" in ''|*[!0-9]*) _at=0 ;; esac
+    local _age=$(( $(date +%s) - _at ))
+    if [ "$_age" -lt "$_win" ]; then
+        local _when; _when="$(date -r "$_at" '+%H:%M:%S' 2>/dev/null || echo "$_at")"
+        _emit_event SEND_DUPLICATE "${FORGE_SEND_SLUG:-adhoc}" "worker=$_t sent_at=$_at age_s=$_age window_s=$_win"
+        echo "SEND REFUSED: DUPLICATE_SEND — this exact message was already delivered to $_t at $_when (${_age}s ago)." >&2
+        echo "  NOTHING was sent. The first delivery is in the worker pane; a slow send is not a failed send." >&2
+        echo "  Wait for the callback:  forge-bridge wait --slug <slug> --stage <stage> --worker $_t" >&2
+        echo "  Inspect the pane:       forge-bridge read $_t 40" >&2
+        echo "  --force does not bypass this guard (window: FORGE_SEND_DUPLICATE_WINDOW_S=${_win})." >&2
+        return 1
+    fi
+    return 0
+}
+
+_record_send() {   # <project-root> <target> <msg>  (after a successful delivery)
+    local _pr="$1" _t="$2" _m="$3"
+    [ -n "$_pr" ] || return 0
+    case "$_m" in /clear) return 0 ;; esac
+    local _rec; _rec="$(_send_record_path "$_pr" "$_t")"
+    mkdir -p "$(dirname "$_rec")" 2>/dev/null || return 0
+    printf '%s\t%s\n' "$(_send_msg_sha "$_m")" "$(date +%s)" > "$_rec.$$" 2>/dev/null \
+        && mv -f "$_rec.$$" "$_rec" 2>/dev/null || rm -f "$_rec.$$" 2>/dev/null
+    return 0
+}
+
 cmd_send() {
     require_identity "send" host-pane || return 1
     _require_root_cwd send || return 1
@@ -3597,6 +3650,7 @@ cmd_send() {
                 esac
             fi
             _worker_lock "$TARGET" || return 1
+            _duplicate_send_guard "$_pr2" "$TARGET" "$MSG" || { _worker_unlock "$TARGET"; return 1; }
             # ---- S6: direct-send coverage ----
             # Direct sends are the DOMINANT context-mutating path (25 sends vs 10 dispatches
             # in the live log, 2.5:1) and were entirely unmeasured: every SEND_CONTINUATION
@@ -3654,6 +3708,7 @@ cmd_send() {
             _worker_send_locked "$SESSION:$WINDOW.$PANE" "$MSG"; local _rc=$?
             _hygiene_crash_at send-enter
             [ "$_rc" -eq 0 ] && _hygiene_write "$_pr2" delivered "$TARGET" 2>/dev/null || true   # advisory
+            [ "$_rc" -eq 0 ] && _record_send "$_pr2" "$TARGET" "$MSG"
             _hygiene_crash_at delivered   # P2-1: after the delivered write (public send path)
             _worker_unlock "$TARGET"
             return $_rc
