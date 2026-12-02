@@ -130,9 +130,17 @@ def file_identity(path, kind=None):
             if isinstance(value, dict):
                 return all(isinstance(k, str) and ui_state(v) for k, v in value.items())
             return type(value) in (bool, int)
-        for table in ("tui", "notice"):
-            require(isinstance(config.get(table, {}), dict) and ui_state(config.get(table, {})),
-                    "AUTH_CONFIG_CHANGED", str(path))
+        # Exception: notice.model_migrations records "<old model>" = "<new model>"
+        # once the migration notice was shown; both sides are bare model ids.
+        notice = dict(config.get("notice", {})) if isinstance(config.get("notice", {}), dict) else None
+        migrations = notice.pop("model_migrations", {}) if notice is not None else None
+        model_id = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+        require(isinstance(migrations, dict) and all(
+                    isinstance(k, str) and isinstance(v, str) and model_id.fullmatch(k) and model_id.fullmatch(v)
+                    for k, v in migrations.items()),
+                "AUTH_CONFIG_CHANGED", str(path))
+        for table, value in (("tui", config.get("tui", {})), ("notice", notice)):
+            require(isinstance(value, dict) and ui_state(value), "AUTH_CONFIG_CHANGED", str(path))
         hooks = config.get("hooks", {})
         require(isinstance(hooks, dict) and set(hooks) <= {"state"}, "AUTH_CONFIG_CHANGED", str(path))
         state = hooks.get("state", {})
