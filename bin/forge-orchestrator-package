@@ -113,6 +113,7 @@ def verify(package):
                      "NATIVE_RUNTIME_CHANGED", "native auxiliary executable set changed")
     host.require(receipt["runtime_inventory_sha256"] == host.records.digest([str(p) for p in runtime.dependency_files(package)]),
                  "RUNTIME_INVENTORY_DRIFT", "Python or native tool dependency set changed")
+    host.IDENTITY_CACHE.flush()
     return receipt
 
 

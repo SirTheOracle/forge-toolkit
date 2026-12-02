@@ -19,6 +19,7 @@ import struct
 import subprocess
 import sys
 import time
+import atexit
 import uuid
 
 
@@ -162,14 +163,136 @@ def file_identity(path, kind=None):
     return result
 
 
+class IdentityCache:
+    """Verified-file identities, so admission re-hashes only files whose inode metadata changed.
+
+    A token binds path, expected SHA-256 and the full lstat signature (device,
+    inode, mode, link count, owner, size, mtime_ns, ctime_ns) recorded when the
+    content was actually hashed. Any write, rename, replacement, chmod, link or
+    utimes changes ctime or the inode, so a stale token can never match. The
+    cache lives in the protected store beside the profile records it serves;
+    tokens carry no authority of their own and a missing/invalid cache only
+    costs a full re-hash.
+    """
+
+    NAME = "identity-cache-v1.json"
+    LIMIT = 24000
+
+    def __init__(self):
+        self.store = None
+        self.tokens = set()
+        self.dirty = False
+
+    def bind(self, store):
+        store = Path(store)
+        if store == self.store:
+            return
+        self.flush()
+        self.store, self.tokens, self.dirty = store, set(), False
+        try:
+            fd = records.directory(store)
+        except (OSError, Refusal):
+            return
+        try:
+            self.tokens = self.load(fd)
+        finally:
+            os.close(fd)
+
+    def load(self, fd):
+        try:
+            value = records.read_at(fd, self.NAME, missing=True) or {}
+        except (OSError, ValueError, Refusal):
+            return set()
+        tokens = value.get("tokens") if value.get("schema") == "forge-identity-cache/1" else None
+        if isinstance(tokens, list) and all(isinstance(t, str) and re.fullmatch(r"[0-9a-f]{32}", t) for t in tokens):
+            return set(tokens)
+        return set()
+
+    @staticmethod
+    def token(path, sha, info):
+        signature = [path, sha, info.st_dev, info.st_ino, info.st_mode, info.st_nlink, info.st_uid,
+                     info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+        return hashlib.sha256(json.dumps(signature).encode()).hexdigest()[:32]
+
+    def hit(self, path, sha):
+        if self.store is None or not self.tokens:
+            return False
+        try:
+            info = os.lstat(path)
+            # A directory symlink anywhere in the path would be refused by the
+            # no-follow walk of a full read; refuse it here too.
+            if os.path.realpath(path) != path:
+                return False
+        except OSError:
+            return False
+        return stat.S_ISREG(info.st_mode) and self.token(path, sha, info) in self.tokens
+
+    def record(self, path, sha, before, after):
+        if self.store is None or before is None or after is None:
+            return
+        if self.token(path, sha, before) != self.token(path, sha, after):
+            return  # changed while hashing: never cache
+        token = self.token(path, sha, after)
+        if token not in self.tokens:
+            if len(self.tokens) >= self.LIMIT:
+                self.tokens = set()
+            self.tokens.add(token)
+            self.dirty = True
+
+    def flush(self):
+        if not (self.dirty and self.store):
+            return
+        self.dirty = False
+        try:
+            fd = records.directory(self.store)
+        except (OSError, Refusal):
+            return
+        try:
+            # Several host-module copies (host, package verifier) share this file: merge.
+            self.tokens |= self.load(fd)
+            if len(self.tokens) > self.LIMIT:
+                self.tokens = set()
+                return
+            records.write_at(fd, self.NAME, {"schema": "forge-identity-cache/1", "tokens": sorted(self.tokens)})
+        except (OSError, Refusal):
+            pass  # contained callers cannot write the protected store; they just re-hash
+        finally:
+            os.close(fd)
+
+
+IDENTITY_CACHE = IdentityCache()
+atexit.register(IDENTITY_CACHE.flush)
+
+
+def _hashed_identity(path):
+    # Full no-follow read; returns the digest and the before/after lstat signature.
+    try:
+        before = os.lstat(path)
+    except OSError:
+        before = None
+    digest = file_sha256(path)
+    try:
+        after = os.lstat(path)
+    except OSError:
+        after = None
+    return digest, before, after
+
+
 def verify_file(item):
     require(isinstance(item, dict) and isinstance(item.get("path"), str) and records.sha256(item.get("sha256")),
             "INVALID_INPUT", "absolute path and SHA-256 required")
     expected = {"path": item["path"], "sha256": item["sha256"]}
     if item.get("kind") is not None:
         expected["kind"] = item["kind"]
-    require(file_identity(item["path"], item.get("kind")) == expected,
-            "INPUT_CHANGED", item["path"])
+        require(file_identity(item["path"], item.get("kind")) == expected,
+                "INPUT_CHANGED", item["path"])
+        return
+    require(Path(item["path"]).is_absolute(), "UNSAFE_PATH", item["path"])
+    if IDENTITY_CACHE.hit(item["path"], item["sha256"]):
+        return
+    digest, before, after = _hashed_identity(item["path"])
+    require(digest == item["sha256"], "INPUT_CHANGED", item["path"])
+    IDENTITY_CACHE.record(item["path"], digest, before, after)
 
 
 class Context:
@@ -181,6 +304,7 @@ class Context:
         self.store = records.Store(self.protected, self.identity)
         self.management = self.store.path / "management-v1"
         self.management_entry = self.management / "bin/forge"
+        IDENTITY_CACHE.bind(self.store.path)
 
 
 def management_inputs(ctx):
@@ -447,6 +571,7 @@ def admitted_profile(ctx, provider=None, snapshot=None):
     if provider:
         require(provider in candidate["providers"], "PROVIDER_NOT_SUPPORTED", provider)
     project_request(ctx, candidate)
+    IDENTITY_CACHE.flush()
     return current
 
 
