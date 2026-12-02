@@ -122,6 +122,14 @@ class IdentityCacheTests(unittest.TestCase):
         self.assertEqual(ident.call_count, 2)
 
 
+    def test_missing_input_names_the_full_path(self):
+        gone = {"path": str(self.tmp / "Caskroom" / "0.171.0" / "codex"), "sha256": "a" * 64}
+        with self.assertRaises(host.Refusal) as caught:
+            host.verify_file(gone)
+        self.assertEqual(caught.exception.code, "INPUT_MISSING")
+        self.assertIn(gone["path"], str(caught.exception))
+
+
 class BrokerSharesTokens(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(os.path.realpath(tempfile.mkdtemp()))

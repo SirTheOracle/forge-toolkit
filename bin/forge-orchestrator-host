@@ -296,7 +296,12 @@ def verify_file(item):
     require(Path(item["path"]).is_absolute(), "UNSAFE_PATH", item["path"])
     if IDENTITY_CACHE.hit(item["path"], item["sha256"]):
         return
-    digest, before, after = _hashed_identity(item["path"])
+    try:
+        digest, before, after = _hashed_identity(item["path"])
+    except FileNotFoundError:
+        # The no-follow walk reports only the missing component (e.g. a
+        # Homebrew version directory removed by an upgrade); name the input.
+        raise Refusal("INPUT_MISSING", item["path"] + " no longer exists; re-stage and qualify") from None
     require(digest == item["sha256"], "INPUT_CHANGED", item["path"])
     IDENTITY_CACHE.record(item["path"], digest, before, after)
 
