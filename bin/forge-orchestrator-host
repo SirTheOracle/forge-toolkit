@@ -182,6 +182,7 @@ class IdentityCache:
         self.store = None
         self.tokens = set()
         self.dirty = False
+        self.parents = {}
 
     def bind(self, store):
         store = Path(store)
@@ -220,8 +221,13 @@ class IdentityCache:
         try:
             info = os.lstat(path)
             # A directory symlink anywhere in the path would be refused by the
-            # no-follow walk of a full read; refuse it here too.
-            if os.path.realpath(path) != path:
+            # no-follow walk of a full read; refuse it here too (the leaf is
+            # lstat'ed, so only parents need resolving; memoized per process).
+            parent = os.path.dirname(path)
+            real = self.parents.get(parent)
+            if real is None:
+                real = self.parents[parent] = os.path.realpath(parent)
+            if real != parent:
                 return False
         except OSError:
             return False

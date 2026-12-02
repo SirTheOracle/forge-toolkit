@@ -94,6 +94,51 @@ def runtime_identity() -> dict:
     return identity
 
 
+def verified_identities(package: Path) -> set:
+    """Tokens the orchestrator host recorded around real hashes of unchanged files.
+
+    Same contract as IdentityCache in forge-orchestrator-host: a token binds the
+    path, SHA-256 and full lstat signature, so any change forces a full re-hash.
+    The cache lives in the protected store that owns this package.
+    """
+    # <store>/candidates/<candidate id>/package/package.json
+    candidates = package.parent.parent.parent
+    store = candidates.parent
+    if store.name != "orchestrator" or candidates.name != "candidates":
+        return set()
+    fd = None
+    try:
+        fd = os.open(store / "identity-cache-v1.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > 1024 * 1024:
+            return set()
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            value = json.loads(stream.read(1024 * 1024 + 1))
+    except (OSError, ValueError):
+        return set()
+    finally:
+        if fd is not None:
+            os.close(fd)
+    tokens = value.get("tokens") if isinstance(value, dict) and value.get("schema") == "forge-identity-cache/1" else None
+    if isinstance(tokens, list) and all(isinstance(t, str) and re.fullmatch(r"[0-9a-f]{32}", t) for t in tokens):
+        return set(tokens)
+    return set()
+
+
+def identity_verified(tokens: set, item: dict) -> bool:
+    if not tokens:
+        return False
+    try:
+        info = os.lstat(item["path"])
+    except OSError:
+        return False
+    if not stat.S_ISREG(info.st_mode):
+        return False
+    signature = [item["path"], item["sha256"], info.st_dev, info.st_ino, info.st_mode, info.st_nlink, info.st_uid,
+                 info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+    return hashlib.sha256(json.dumps(signature).encode()).hexdigest()[:32] in tokens
+
+
 def verify_runtime_files(identity: dict) -> None:
     if not isinstance(identity, dict) or identity.get("schema") != "forge-broker-runtime/1":
         raise Refusal("BROKER_RUNTIME_UNAVAILABLE", "startup runtime identity is missing")
@@ -126,11 +171,14 @@ def verify_runtime_files(identity: dict) -> None:
     if (not isinstance(identity["entry"], str) or not isinstance(identity["interpreter"], str)
             or identity["entry"] not in paths or identity["interpreter"] not in paths):
         raise Refusal("BROKER_RUNTIME_INVALID", "entry and interpreter must be inventoried")
+    package = Path(identity["entry"]).parent.parent / "package.json"
+    verified = verified_identities(package) if str(package) in paths else set()
     for item in identity["files"]:
         path = Path(item["path"])
         try:
             if (path.resolve(strict=True) != path or not path.is_file()
-                    or ("kind" not in item and sha(path.read_bytes()) != item["sha256"])):
+                    or ("kind" not in item and not identity_verified(verified, item)
+                        and sha(path.read_bytes()) != item["sha256"])):
                 raise Refusal("BROKER_RUNTIME_CHANGED", str(path))
         except (OSError, RuntimeError) as exc:
             if isinstance(exc, Refusal):

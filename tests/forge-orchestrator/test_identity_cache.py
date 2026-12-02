@@ -122,5 +122,53 @@ class IdentityCacheTests(unittest.TestCase):
         self.assertEqual(ident.call_count, 2)
 
 
+class BrokerSharesTokens(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(os.path.realpath(tempfile.mkdtemp()))
+        self.store = self.tmp / "orchestrator"
+        self.package = self.store / "candidates" / ("c" * 64) / "package"
+        self.package.mkdir(parents=True)
+        self.file = self.package / "dep.bin"
+        self.file.write_bytes(b"payload")
+        self.item = {"path": str(self.file), "sha256": hashlib.sha256(b"payload").hexdigest()}
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_broker_accepts_host_tokens_and_rehashes_on_change(self):
+        cache = host.IdentityCache()
+        cache.bind(self.store)
+        with mock.patch.object(host, "IDENTITY_CACHE", cache):
+            host.verify_file(self.item)
+        cache.flush()
+        tokens = host.broker.verified_identities(self.package / "package.json")
+        self.assertTrue(host.broker.identity_verified(tokens, self.item))
+        self.file.write_bytes(b"PAYLOAD")
+        self.assertFalse(host.broker.identity_verified(tokens, self.item))
+
+    def test_broker_ignores_cache_outside_a_protected_package(self):
+        (self.tmp / "identity-cache-v1.json").write_text('{"schema": "forge-identity-cache/1", "tokens": []}')
+        self.assertEqual(host.broker.verified_identities(self.tmp / "x" / "package.json"), set())
+        (self.store / "identity-cache-v1.json").write_text('{"schema": "other", "tokens": ["' + "a" * 32 + '"]}')
+        self.assertEqual(host.broker.verified_identities(self.package / "package.json"), set())
+
+    def test_broker_verification_skips_reading_verified_files(self):
+        source = (TREE / "bin/forge-broker").read_text()
+        loop = source[source.index("verified = verified_identities(package)"):][:600]
+        self.assertIn("not identity_verified(verified, item)", loop)
+        self.assertIn("sha(path.read_bytes()) != item[\"sha256\"]", loop)
+
+    def test_parent_resolution_is_memoized(self):
+        cache = host.IdentityCache()
+        cache.bind(self.store)
+        with mock.patch.object(host, "IDENTITY_CACHE", cache):
+            host.verify_file(self.item)
+            with mock.patch.object(host.os.path, "realpath", wraps=os.path.realpath) as real:
+                for _ in range(5):
+                    host.verify_file(self.item)
+        self.assertLessEqual(real.call_count, 1)
+
+
 if __name__ == "__main__":
     unittest.main()
