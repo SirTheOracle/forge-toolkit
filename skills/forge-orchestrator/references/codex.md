@@ -4,6 +4,26 @@ Use native file-read tools to load the explicit protected canonical protocol
 and this adapter on fresh entry, reinvocation, compaction, resume and restart.
 Never depend on automatic discovery precedence or a remembered marker.
 
+## Shell Commands Outlive The Yield
+
+`exec_command` returns when `yield_time_ms` elapses even if the command is
+still running. That result has no exit code and carries a session/cell id.
+It is NOT a failure: the command is still executing and may already have
+delivered its effect. A `forge-bridge send` routinely takes 10-15 s (admission,
+hygiene, delivery) and `wait` runs until the callback or its own timeout.
+
+- Run every `forge`/`forge-bridge` command with `yield_time_ms` of at least
+  120000, and `wait` with at least its `--timeout` plus 30000.
+- A result without an exit code means "still running": keep polling that same
+  session/cell until it exits. Judge success only from the final exit code and
+  output.
+- Never re-issue a `send`, `dispatch` or `callback` because a result was empty
+  or had no exit code, and never escalate to `--force` for that reason. Check
+  `forge-bridge read <worker> 40` or `wait` instead. The bridge refuses an
+  identical re-send with `DUPLICATE_SEND`; treat that as proof the first
+  delivery landed, not as an error to work around.
+- Measure round-trip time from the first successful send, not from a retry.
+
 ## Children
 
 Use the native collaboration API proved by P1: `spawn_agent`,
