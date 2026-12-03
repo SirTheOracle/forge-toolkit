@@ -19,6 +19,10 @@ delivery guards still apply at dispatch.
 Ad-hoc work (`--stage adhoc`) has no template, tier, or default worker: route it
 with the `--worker` the user named, then dispatch with `--source-prompt FILE`.
 A route without `--worker`, or a dispatch without `--source-prompt`, is refused.
+In the prompt file, write the callback command with the literal absolute path of
+the packaged `forge-bridge` you are running. Never `$PWD`, `~` or another
+variable: a Claude worker stops at a permission prompt when the command name is
+not a literal, and only the packaged tools directory is pre-approved.
 
 Use `--worker` for an explicit user request. Never replace an ineligible explicit
 request. Use `--assigned-worker` after assignment: an unavailable assigned worker

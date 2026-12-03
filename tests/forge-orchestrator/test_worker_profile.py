@@ -78,6 +78,12 @@ class WorkerProfile(unittest.TestCase):
         self.assertIn("operator_profile=True", claude)
         self.assertIn("operator_profile=True", codex)
 
+    def test_claude_workers_may_run_the_packaged_tools_without_a_prompt(self):
+        source = (TREE / "bin/forge-orchestrator-host").read_text()
+        self.assertIn('packaged_tools = "Bash(" + str(Path(rt.candidate["tools"]["bridge"]).parent) + "/*)"', source)
+        launch = source[source.index('"--permission-mode", "acceptEdits"'):][:200]
+        self.assertIn('"--allowedTools", packaged_tools', launch)
+
     def test_worker_forge_runs_packaged_body(self):
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:

@@ -806,6 +806,13 @@ def inspect_live_codex(root: Path, protected: Path, request: dict) -> dict:
     shell_pid = tmux_field(target, "#{pane_pid}")
     children = subprocess.run(["/usr/bin/pgrep", "-P", shell_pid, "-x", "codex"], text=True,
                               capture_output=True, env={"PATH": "/usr/bin:/bin"}).stdout.split()
+    if not children:
+        # A packaged host respawns the pane as codex itself (no wrapping shell),
+        # so the pane process is the worker rather than its parent.
+        own = subprocess.run(["/bin/ps", "-p", shell_pid, "-o", "comm="], text=True,
+                             capture_output=True, env={"PATH": "/usr/bin:/bin"}).stdout.strip()
+        if Path(own).name == "codex":
+            children = [shell_pid]
     if len(children) != 1:
         raise Refusal("CODEX_PROCESS_AMBIGUOUS", repr(children))
     pid = int(children[0])

@@ -58,5 +58,42 @@ class AbandonedReply(unittest.TestCase):
         self.assertIn("abandon_registration(root, protected, request, reply, str(exc))", source)
 
 
+class LiveCodexPane(unittest.TestCase):
+    """A packaged host runs codex as the pane process itself, not under a shell."""
+
+    class Reached(Exception):
+        pass
+
+    def inspect(self, pgrep, comm):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        root = Path(tempfile.mkdtemp()).resolve()
+        fields = {"#{session_created}": "1", "#{pane_current_path}": str(root), "#{pane_pid}": "4242"}
+        seen = []
+
+        def run(argv, **_):
+            return SimpleNamespace(stdout=pgrep if argv[0].endswith("pgrep") else comm, returncode=0)
+
+        def check_output(argv, **_):
+            seen.append(argv[argv.index("-p") + 1])
+            raise self.Reached()
+
+        with patch.object(broker, "tmux_field", lambda target, field: fields[field]), \
+                patch.object(broker.subprocess, "run", run), \
+                patch.object(broker.subprocess, "check_output", check_output):
+            try:
+                broker.inspect_live_codex(root, root / "protected", {"session": "forge-1", "pane": "3"})
+            except self.Reached:
+                return seen[0]
+            except broker.Refusal as exc:
+                return exc.code
+
+    def test_pane_process_that_is_codex_is_the_worker(self):
+        self.assertEqual(self.inspect("", "/opt/homebrew/Caskroom/codex/0.173.0/bin/codex\n"), "4242")
+        self.assertEqual(self.inspect("777\n", "/bin/zsh\n"), "777")
+        self.assertEqual(self.inspect("", "/bin/zsh\n"), "CODEX_PROCESS_AMBIGUOUS")
+        self.assertEqual(self.inspect("777\n778\n", "/bin/zsh\n"), "CODEX_PROCESS_AMBIGUOUS")
+
+
 if __name__ == "__main__":
     unittest.main()

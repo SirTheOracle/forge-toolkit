@@ -1305,10 +1305,15 @@ def populate_launch(ctx, rt, current):
         rt.tmux("set-environment", "-t", "=" + session, "FORGE_LAYOUT", "2")
         # Worker routing/eligibility is unchanged; qualified paths pin the same
         # commands to their approved package instead of resolving mutable PATH.
+        # Legacy workers call ~/bin/forge-bridge, which the operator's settings allow.
+        # The packaged tools live elsewhere, so allow that one directory for this launch;
+        # otherwise every callback stops at a permission prompt.
+        packaged_tools = "Bash(" + str(Path(rt.candidate["tools"]["bridge"]).parent) + "/*)"
         for pane, model in ((panes[1], "claude-opus-5-5"), (panes[2], "claude-sonnet-5")):
             rt.tmux("respawn-pane", "-k", "-t", pane, "-c", str(ctx.root),
                     *rt.child_argv(session, [rt.candidate["tools"]["claude_worker"], "--model", model,
-                                           "--permission-mode", "acceptEdits"], pane=pane, role="worker",
+                                           "--permission-mode", "acceptEdits",
+                                           "--allowedTools", packaged_tools], pane=pane, role="worker",
                                    operator_profile=True))
         for index, effort in ((3, "high"), (4, "medium")):
             rt.tmux("respawn-pane", "-k", "-t", panes[index], "-c", str(ctx.root),
