@@ -377,6 +377,7 @@ def stage_contents(ctx, provider, binary, model, files, worker_binaries, definit
     write(entry, "# Forge Candidate " + identity + "\n\nRead with native file tools, in full, before acting:\n"
           + str(canonical) + "\n" + str(adapter) + "\n\n"
           + "Reload these exact paths after compaction, resume, reinvocation and restart.\n"
+          + "A new request in the same live conversation is not a reinvocation: do not re-read them.\n"
           + "Do not load a global or project-local same-named orchestrator.\n"
           + "Control entry: " + str(package / "bin/forge") + "\n")
     prompt = "Read and follow the explicit protected Forge entry at " + str(entry)

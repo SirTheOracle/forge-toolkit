@@ -23,6 +23,9 @@ Load the host adapter explicitly: `references/claude.md` for a qualified
 Claude host, `references/codex.md` for a qualified Codex host. The protected
 candidate entry supplies absolute paths. Reload protocol and adapter after
 compaction, resume, restart and reinvocation; never choose an ambient duplicate.
+Reinvocation means the entry itself is issued again. A new operator request in
+the same live conversation is not one: the protocol and adapter already loaded
+stay in force, so do not read them again.
 Native child syntax belongs to that adapter, while pipeline rules below are
 shared. `claude` remains the pane-0 compatibility alias, not provider evidence.
 

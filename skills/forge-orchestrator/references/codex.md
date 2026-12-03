@@ -3,6 +3,8 @@
 Use native file-read tools to load the explicit protected canonical protocol
 and this adapter on fresh entry, reinvocation, compaction, resume and restart.
 Never depend on automatic discovery precedence or a remembered marker.
+Reinvocation means the entry is issued again. A new operator request in the same
+live conversation is not one: do not re-read the protocol or this adapter for it.
 
 ## Shell Commands Outlive The Yield
 
