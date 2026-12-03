@@ -3657,6 +3657,6 @@ PY
     gc)        shift; cmd_gc "$@" ;;
     recover)   shift; cmd_recover "$@" ;;
     parked)    shift; cmd_parked "$@" ;;
-    -h|--help|help) sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//' ;;
+    -h|--help|help) sed -n '2,35p' "$0" | sed 's/^# \{0,1\}//' ;;
     *) die "unknown verb '$1' (try: dispatch reply spawn ask preflight register worktree root-assets status board tasks gc recover parked codex-broker web-contract-version)" ;;
 esac
