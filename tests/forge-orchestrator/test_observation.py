@@ -123,6 +123,22 @@ class Attention(unittest.TestCase):
         self.run_hook("posttooluse", payload)
         self.assertFalse(paths[0].exists())
 
+    def test_posttooluse_never_runs_host_admission(self):
+        """It fires after every tool call; observing the host there costs seconds each."""
+        marker = self.root / "observed"
+        (self.root / "bin/forge-orchestrator-host").write_text(
+            "import pathlib\nhere = pathlib.Path(__file__)\n"
+            "open(here.parents[1] / 'observed', 'a').write('x')\n"
+            "print(here.with_name('binding.json').read_text())\n")
+        payload = {"tool_name": "Bash", "tool_input": {"command": "ls"}}
+        self.run_hook("permissionrequest", payload)
+        self.assertEqual(marker.read_text(), "x")
+        marker.unlink()
+        self.run_hook("posttooluse", payload)
+        self.run_hook("posttooluse", {"tool_name": "exec", "tool_input": {"command": "awk 1"}})
+        self.assertFalse(marker.exists())
+        self.assertEqual(list((self.root / ".dev/attention").glob("perm.*")), [])
+
     def test_unknown_binding_visible_and_nonobject_payload_inert(self):
         self.binding("unknown")
         self.run_hook("permissionrequest", {"tool_name": "Bash"})

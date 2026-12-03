@@ -107,7 +107,10 @@ if (data.get('parent_tool_use_id') or
         str(data.get('hook_event_name') or event).lower() != event):
     done()
 host_fields = {}
-if role == 'orchestrator':
+# posttooluse writes no record: it only archives a pending permission file matched by
+# command hash and tool name, so it needs no provider attribution. Observing the host
+# re-runs full admission (seconds), and this event fires after every tool call.
+if role == 'orchestrator' and event != 'posttooluse':
     host_fields = {'provider': 'unknown', 'provider_observation': 'unknown'}
     try:
         args = [sys.executable, '-I', str(Path(__file__).resolve().with_name('forge-orchestrator-host')),
