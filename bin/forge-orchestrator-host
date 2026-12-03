@@ -513,14 +513,26 @@ def validate_candidate(ctx, candidate, *, qualification=True):
     return candidate
 
 
+# One admission_guard call verifies the same package for the profile, the
+# environment and the hook request. Within that single call the receipt is
+# reused; it is never kept across calls (the broker daemon is long-lived).
+_ADMISSION_PASS = None
+
+
 def candidate_package(candidate):
     item = candidate.get("inputs", {}).get("package") if candidate else None
     if not item or Path(item["path"]).name != "package.json":
         return None
+    key = (item["path"], item["sha256"])
+    if _ADMISSION_PASS is not None and key in _ADMISSION_PASS:
+        return _ADMISSION_PASS[key]
     verify_file(item)
     package = Path(item["path"]).parent
     control = module("forge_package", package / "bin/forge-orchestrator-package")
-    return control.verify(package)
+    receipt = control.verify(package)
+    if _ADMISSION_PASS is not None:
+        _ADMISSION_PASS[key] = receipt
+    return receipt
 
 
 def clean_env(ctx, candidate=None):
@@ -918,7 +930,9 @@ class Runtime:
     def broker_binding(self, expected=None):
         result = broker.control_call(self.ctx.protected, {"action": "inspect-runtime"}, expected_runtime=expected)["detail"]
         runtime = result["runtime_identity"]
-        broker.verify_runtime_files(runtime)
+        # control_call already verified these files when it was given the expected runtime.
+        if expected is None:
+            broker.verify_runtime_files(runtime)
         observed = process(result["pid"], runtime["protocol"])
         require(observed["started"] == result["pid_started"] and observed["executable"] == runtime["interpreter"]
                 and runtime["entry"] == self.candidate["tools"]["broker"],
@@ -948,13 +962,15 @@ def validation_grade(evidence):
     return "local" if evidence["native_policy"] == "unverified" else "native"
 
 
-def live_binding(ctx, rt, current, provider=None, observed_broker=None):
+def live_binding(ctx, rt, current, provider=None, observed_broker=None, admitted=None):
     require(current is not None, "ORCHESTRATOR_BINDING_UNAVAILABLE", "protected launch is absent")
     record = current["record"]
     if provider:
         require(record["seat"]["provider"] == provider, "PROVIDER_MISMATCH", "existing session is unchanged")
     require(record["state"] == "ready", "LAUNCH_NOT_READY", record["state"])
-    admitted_profile(ctx, record["seat"]["provider"], record["profile_hash"])
+    # admission_guard has just admitted this exact profile snapshot; do not repeat it.
+    if admitted is None or admitted["sha256"] != record["profile_hash"]:
+        admitted_profile(ctx, record["seat"]["provider"], record["profile_hash"])
     require(rt.at_root() == [{"session": record["seat"]["session"], "root": str(ctx.root),
                              "incarnation": record["seat"]["incarnation"], "session_id": record["seat"]["session_id"]}],
             "LAUNCH_IDENTITY_MISMATCH", "live session set differs")
@@ -972,6 +988,15 @@ def live_binding(ctx, rt, current, provider=None, observed_broker=None):
 
 
 def admission_guard(ctx, session, observed_broker=None):
+    global _ADMISSION_PASS
+    outer, _ADMISSION_PASS = _ADMISSION_PASS, ({} if _ADMISSION_PASS is None else _ADMISSION_PASS)
+    try:
+        return _admission_guard(ctx, session, observed_broker)
+    finally:
+        _ADMISSION_PASS = outer
+
+
+def _admission_guard(ctx, session, observed_broker=None):
     current = ctx.store.current()
     if current is None:
         broker.TMUX_SOCKET = broker.tmux_socket_from_context(os.environ.get("TMUX", ""))
@@ -987,7 +1012,8 @@ def admission_guard(ctx, session, observed_broker=None):
         return {"admission": "legacy", "role": "orchestrator", "provider": "claude"}
     require(current["record"]["seat"]["session"] == session, "LAUNCH_IDENTITY_MISMATCH", "resolved session differs")
     profile = admitted_profile(ctx, snapshot=current["record"]["profile_hash"])
-    return live_binding(ctx, Runtime(ctx, profile["profile"]["candidate"]), current, observed_broker=observed_broker)
+    return live_binding(ctx, Runtime(ctx, profile["profile"]["candidate"]), current, observed_broker=observed_broker,
+                        admitted=profile)
 
 
 def legacy_ensure(ctx, session, provider):
