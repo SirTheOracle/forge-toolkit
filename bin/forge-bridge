@@ -4945,9 +4945,10 @@ import re, sys
 target_ts = """$target_ts"""
 escaped_response = """$response""".replace('\\\\', '\\\\\\\\').replace('"', '\\\\"')
 files_data = """$files_yaml"""
-# Preserve the leading newline that separates `files:` from the first list
-# item; an inline `files:- path:` is malformed YAML. Keep trailing whitespace
-# trimmed only.
+# Preserve the leading newline that separates 'files:' from the first list
+# item; an inline 'files:- path:' is malformed YAML. Keep trailing whitespace
+# trimmed only. (No backticks here: this heredoc is unquoted, so the shell
+# would run them as commands.)
 files_data = files_data.rstrip()
 
 # Match the entry by its timestamp anchor; replace ONLY its response: null

@@ -1875,11 +1875,16 @@ echo "== stale-alert D1 ask-archival / D2 orphan-audit =="
 mkS(){ local d="$WORK/$1"; mkdir -p "$d/.claude" "$d/.dev/proposals/$2" "$d/.dev/forge-tmp/callbacks" "$d/.dev/attention/archive"; printf 'name: %s\nforge:\n  expected_root: %s\n' "$1" "$d" > "$d/.claude/forge-project.yml"; printf '%s' "$d"; }
 seed_ask(){ printf '{"schema":"cc-attention/1","event":"ask","variant":"ask","session":"forge-1","root":"%s","emitted_at":"2026-07-20T00:00:00Z","ask_id":"%s","mode":"stage","slug":"%s","stage":"%s","worker":"codex-a","question_snippet":"q"}\n' "$1" "$2" "$3" "$4" > "$1/.dev/attention/$2.json"; }
 
+# These closes are headless by design. Run from inside an operator's tmux pane, the
+# inherited TMUX/TMUX_PANE made the bridge refuse them (identity MISMATCH against the
+# fixture root): D1 and D2 failed, and the gate-negative "passed" only because nothing ran.
+HEADLESS="env -u TMUX -u TMUX_PANE -u TMUX_SESSION"
+
 # D1: a terminal DONE close archives a resolved ask (no other open pending).
 SD1="$(mkS sd1 s1)"
 printf 'pipeline: s1\nentries:\n  - timestamp: "2026-07-20T00:00:00Z"\n    stage: coding\n    to: codex-a\n    response: null\n' > "$SD1/.dev/proposals/s1/forge-log.yml"
 seed_ask "$SD1" ask-d1 s1 coding
-( cd "$SD1" && FORGE_WATCH_TRIGGER=0 "$BRIDGE" log-response --slug s1 --response "FORGE_DONE: coding" --to codex-a --stage coding ) >/dev/null 2>&1
+( cd "$SD1" && FORGE_WATCH_TRIGGER=0 $HEADLESS "$BRIDGE" log-response --slug s1 --response "FORGE_DONE: coding" --to codex-a --stage coding ) >"$WORK/sd1.out" 2>&1
 if [ ! -f "$SD1/.dev/attention/ask-d1.json" ] && [ -f "$SD1/.dev/attention/archive/ask-d1.json" ]; then
     ok "T-D1-ARCHIVE-ON-CLOSE resolved ask archived on terminal close"
 else bad "T-D1-ARCHIVE-ON-CLOSE"; fi
@@ -1888,8 +1893,9 @@ else bad "T-D1-ARCHIVE-ON-CLOSE"; fi
 SD1N="$(mkS sd1n s1)"
 printf 'pipeline: s1\nentries:\n  - timestamp: "2026-07-20T00:00:00Z"\n    stage: coding\n    to: codex-a\n    response: null\n  - timestamp: "2026-07-20T00:05:00Z"\n    stage: coding\n    to: codex-a\n    response: null\n' > "$SD1N/.dev/proposals/s1/forge-log.yml"
 seed_ask "$SD1N" ask-d1n s1 coding
-( cd "$SD1N" && FORGE_WATCH_TRIGGER=0 "$BRIDGE" log-response --slug s1 --response "FORGE_DONE: coding" --to codex-a --stage coding ) >/dev/null 2>&1
-if [ -f "$SD1N/.dev/attention/ask-d1n.json" ] && [ ! -f "$SD1N/.dev/attention/archive/ask-d1n.json" ]; then
+( cd "$SD1N" && FORGE_WATCH_TRIGGER=0 $HEADLESS "$BRIDGE" log-response --slug s1 --response "FORGE_DONE: coding" --to codex-a --stage coding ) >"$WORK/sd1n.out" 2>&1
+if grep -q '^Updated: s1 ' "$WORK/sd1n.out" && ! grep -q 'command not found' "$WORK/sd1.out" \
+   && [ -f "$SD1N/.dev/attention/ask-d1n.json" ] && [ ! -f "$SD1N/.dev/attention/archive/ask-d1n.json" ]; then
     ok "T-D1-GATE-NEGATIVE ask NOT archived while an open pending remains"
 else bad "T-D1-GATE-NEGATIVE (ask archived despite open pending)"; fi
 
@@ -1898,7 +1904,7 @@ else bad "T-D1-GATE-NEGATIVE (ask archived despite open pending)"; fi
 SD2="$(mkS sd2 s2)"
 printf 'pipeline: s2\nentries:\n  - timestamp: "2026-07-19T16:17:29Z"\n    stage: fix-code\n    to: claude\n    response: null\n  - timestamp: "2026-07-19T16:19:50Z"\n    stage: fix-code\n    to: claude-sonnet\n    response: null\n' > "$SD2/.dev/proposals/s2/forge-log.yml"
 : > "$SD2/.dev/forge-tmp/orchestrator-events.log"
-( cd "$SD2" && FORGE_WATCH_TRIGGER=0 "$BRIDGE" log-response --slug s2 --response "FORGE_DONE: fix-code" --to claude-sonnet --stage fix-code ) >/dev/null 2>&1
+( cd "$SD2" && FORGE_WATCH_TRIGGER=0 $HEADLESS "$BRIDGE" log-response --slug s2 --response "FORGE_DONE: fix-code" --to claude-sonnet --stage fix-code ) >"$WORK/sd2.out" 2>&1
 n_orphan_open=$(grep -c 'response: null' "$SD2/.dev/proposals/s2/forge-log.yml")
 if grep -q 'WARN_ORPHAN_PENDING: pipeline=s2 stage=fix-code .*orphan_ts=2026-07-19T16:17:29Z' "$SD2/.dev/forge-tmp/orchestrator-events.log" \
    && [ "$n_orphan_open" = 1 ]; then
