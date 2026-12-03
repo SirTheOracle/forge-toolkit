@@ -12,7 +12,7 @@ supported:
   locales: ["en-US"]
 codex-a: &codex
   family: codex
-  idle_prompt_anchor: '^\s{2}gpt-[0-9][\w.\-]*(?:\s+\w+(?:\s+fast)?)?\s+·\s+(?:\S.*?)?(?:\s+·\s+\S.*)?$'
+  idle_prompt_anchor: '^\s{2}(?i:gpt)-[0-9][\w.\-]*(?:\s+\w+(?:\s+fast)?)?\s+·\s+(?:\S.*?)?(?:\s+·\s+\S.*)?$'
   active_work_marker: '^•\s+Working\s+\(\d+'
   past_work_marker: '^─\s+Worked\s+for\s+\d+'
   approval_prompt: '(?ms)^(?:⚠\s+)?(?:Would you like to run the following command\?|Do you want to allow .+?)\s*$[\s\S]{0,1200}?^\s*[›❯>]?\s*1\.\s+(?:Yes|Allow|Run)(?:,|\s|$)'
