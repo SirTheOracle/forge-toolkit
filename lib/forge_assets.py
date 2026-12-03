@@ -81,10 +81,42 @@ def latest_qa(root, slug):
     return worker
 
 
+def source_prompt_stage(stage, *, tree=TREE):
+    """A stage with a capability class but no template: dispatched only with --source-prompt."""
+    cfg = json.loads((tree / "config/codex-forge-runtime.json").read_text())
+    return stage not in manifest(tree)["stages"] and stage in cfg["stage_capabilities"]
+
+
+def select_source_prompt_route(stage, *, tree, rollout, worker, assigned, unavailable):
+    """Ad-hoc work has no tier or skill contract; the operator names the worker."""
+    requested = worker or assigned
+    if not requested:
+        raise ValueError("stage has no default route; name a worker with --worker: " + stage)
+    lane = capability_lane(stage, requested, rollout, tree=tree)
+    result = {"stage": stage, "tier": None, "contract": "source-prompt", "requested_worker": requested,
+              "selected_worker": None, "eligible_workers": [], "rejected_workers": {}, "rollout": rollout}
+    if requested.startswith("codex") and lane["lane"] == "reviewed-host":
+        return dict(result, status="refused", reason="reviewed-host-required",
+                    rejected_workers={requested: "reviewed-host-required"})
+    result["eligible_workers"] = [requested]
+    if requested in unavailable:
+        return dict(result, status="wait", reason="assigned-worker-unavailable" if assigned else "requested-worker-unavailable")
+    return dict(result, status="selected", selected_worker=requested,
+                reason="assigned" if assigned else "explicit", **lane)
+
+
 def select_route(stage, *, tree=TREE, rollout="contain", worker=None, assigned=None,
                  unavailable=(), qa_worker=None):
     """Read-only selection. Availability is an observation, never dispatch authority."""
     spec = manifest(tree)
+    if source_prompt_stage(stage, tree=tree):
+        if any(w not in WORKERS for w in (*unavailable, *([worker] if worker else []),
+                                         *([assigned] if assigned else []))):
+            raise ValueError("unknown worker")
+        if worker and assigned and worker != assigned:
+            raise ValueError("assigned worker cannot be substituted")
+        return select_source_prompt_route(stage, tree=tree, rollout=rollout, worker=worker,
+                                          assigned=assigned, unavailable=unavailable)
     if stage not in spec["stages"]:
         raise ValueError("stage has no advertised asset contract: " + stage)
     if any(w not in WORKERS for w in (*unavailable, *([worker] if worker else []),
@@ -273,7 +305,7 @@ def snapshot_findings(root, slug, stage):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("check", "route", "select", "lane", "snapshot-findings"))
+    parser.add_argument("action", choices=("check", "route", "select", "lane", "contract", "snapshot-findings"))
     parser.add_argument("--tree", type=Path, default=TREE)
     parser.add_argument("--stage")
     parser.add_argument("--worker")
@@ -293,6 +325,9 @@ def main():
             return bool(errors)
         if args.action == "snapshot-findings":
             print(snapshot_findings(args.root.resolve(), args.slug, args.stage))
+            return 0
+        if args.action == "contract":
+            print("source-prompt" if source_prompt_stage(args.stage, tree=args.tree) else "asset")
             return 0
         if args.action in ("select", "lane"):
             rollout = os.environ.get("FORGE_CODEX_ROLLOUT", "contain")

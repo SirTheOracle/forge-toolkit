@@ -5956,6 +5956,11 @@ _stage_assets() {
         python3 "$(dirname "$sibling")/../lib/forge_assets.py" route --stage "$1" --worker "$2"
 }
 
+_stage_contract() {
+    local sibling="$(_forge_sibling_bin)"
+    python3 "$(dirname "$sibling")/../lib/forge_assets.py" contract --stage "$1" 2>/dev/null
+}
+
 _snapshot_qa_findings() {
     case "$1" in qa-retry|fix-qa-retry) ;; *) return 0 ;; esac
     # Legacy/custom templates without the snapshot contract retain their behavior.
@@ -6283,7 +6288,11 @@ cmd_dispatch() {
 
     # Candidate routes are checked before reset, supersede, pending or send.
     if [ "${FORGE_ASSETS_REQUIRED:-0}" = 1 ]; then
-        _stage_assets "$stage" "$worker_canonical" >/dev/null || return 2
+        # An ad-hoc stage has no template or worker skill to verify: raw --source-prompt
+        # bytes are its whole contract. The route check below still enforces its lane.
+        if [ -z "$source_prompt" ] || [ "$(_stage_contract "$stage")" != source-prompt ]; then
+            _stage_assets "$stage" "$worker_canonical" >/dev/null || return 2
+        fi
         local route_check
         route_check="$("$FORGE_FORGE_BIN" route --root "$project_root" --slug "$slug" --stage "$stage" --worker "$worker_canonical")" || {
             printf '%s\n' "$route_check" >&2

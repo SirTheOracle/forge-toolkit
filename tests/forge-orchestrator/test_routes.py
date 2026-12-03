@@ -251,6 +251,49 @@ yaml_escape() { printf '%s' "$1"; }
         self.assertIn("latest-qa-worker", result.stderr)
         self.assertFalse((self.root / "MUTATED").exists())
 
+    def test_adhoc_routes_to_the_named_worker_without_an_asset_contract(self):
+        for worker in assets.WORKERS:
+            result = assets.select_route("adhoc", worker=worker)
+            self.assertEqual((result["status"], result["selected_worker"], result["reason"]),
+                             ("selected", worker, "explicit"))
+            self.assertEqual(result["contract"], "source-prompt")
+            self.assertEqual(result["capability_class"], "workspace")
+        with self.assertRaisesRegex(ValueError, "name a worker"):
+            assets.select_route("adhoc")
+        with self.assertRaisesRegex(ValueError, "unknown worker"):
+            assets.select_route("adhoc", worker="claude")
+        self.assertEqual(assets.select_route("adhoc", worker="codex-a", unavailable=("codex-a",))["status"], "wait")
+        # A capability outside the contained Codex lane stays refused; unknown stages too.
+        self.assertEqual(assets.select_route("pr-review", worker="codex-a")["reason"], "reviewed-host-required")
+        with self.assertRaisesRegex(ValueError, "no advertised asset contract"):
+            assets.select_route("made-up", worker="codex-a")
+        self.assertTrue(assets.source_prompt_stage("adhoc"))
+        self.assertFalse(assets.source_prompt_stage("qa"))
+
+    def test_protected_dispatch_admits_adhoc_only_with_a_source_prompt(self):
+        prompt = self.root / ".dev/forge-tmp/adhoc.txt"
+        prompt.parent.mkdir(parents=True, exist_ok=True)
+        prompt.write_text("read-only check\n")
+        setup = ('\n_stage_assets() { echo "ASSET_REQUIRED: $1" >&2; return 2; }\n'
+                 '_stage_contract() { python3 "' + str(TREE / "lib/forge_assets.py") + '" contract --stage "$1"; }\n'
+                 '_work_start_guard() { touch "$ROOT/MUTATED"; return 1; }\n')
+        refused = self.bridge_function("cmd_dispatch", setup, "cmd_dispatch --slug sample --stage adhoc --worker codex-a",
+                                       FORGE_ASSETS_REQUIRED="1")
+        self.assertEqual(refused.returncode, 2, refused.stderr)
+        self.assertIn("ASSET_REQUIRED", refused.stderr)
+        self.assertFalse((self.root / "MUTATED").exists())
+        templated = self.bridge_function("cmd_dispatch", setup,
+                                         f"cmd_dispatch --slug sample --stage review --worker codex-a --source-prompt {prompt}",
+                                         FORGE_ASSETS_REQUIRED="1")
+        self.assertEqual(templated.returncode, 2, templated.stderr)
+        self.assertFalse((self.root / "MUTATED").exists())
+        admitted = self.bridge_function("cmd_dispatch", setup,
+                                        f"cmd_dispatch --slug sample --stage adhoc --worker codex-a --source-prompt {prompt}",
+                                        FORGE_ASSETS_REQUIRED="1")
+        self.assertNotIn("ASSET_REQUIRED", admitted.stderr)
+        self.assertNotIn("ROUTE_REFUSED", admitted.stderr)
+        self.assertTrue((self.root / "MUTATED").exists(), admitted.stderr)
+
     def test_protected_local_qa_refuses_unheld_lock_before_row_birth(self):
         for stage in ("qa", "qa-retry"):
             result = self.bridge_function("cmd_log", "\n_infra_lock_owned_by_me() { return 1; }\n",

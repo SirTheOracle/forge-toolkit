@@ -16,6 +16,10 @@ exit nonzero and authorize no dispatch. The route output is not a capability
 grant; ordinary identity, asset, policy, lock, constraints, pending, and
 delivery guards still apply at dispatch.
 
+Ad-hoc work (`--stage adhoc`) has no template, tier, or default worker: route it
+with the `--worker` the user named, then dispatch with `--source-prompt FILE`.
+A route without `--worker`, or a dispatch without `--source-prompt`, is refused.
+
 Use `--worker` for an explicit user request. Never replace an ineligible explicit
 request. Use `--assigned-worker` after assignment: an unavailable assigned worker
 halts/waits. Do not mark a worker unavailable merely because its lane is
