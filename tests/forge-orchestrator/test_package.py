@@ -37,6 +37,30 @@ class Package(unittest.TestCase):
     def tearDownClass(cls):
         cls.temp.cleanup()
 
+    def test_candidate_snapshots_installed_operator_runtime_state(self):
+        """Legacy reads ~/.config/forge; the repo seeds refuse every dispatch (reset unproven)."""
+        home = Path(tempfile.mkdtemp(dir=self.root.parent))
+        self.addCleanup(shutil.rmtree, home, True)
+        installed = home / ".config/forge"
+        installed.mkdir(parents=True)
+        self.assertEqual(package.operator_runtime(home), {})
+        proven = (TREE / "config/reset-capability.yml").read_bytes().replace(b"proven: false", b"proven: true")
+        (installed / "reset-capability.yml").write_bytes(proven)
+        (installed / "idle-prompts.yml").write_text("not the idle prompt schema\n")
+        os.symlink(installed / "reset-capability.yml", installed / "extra.yml")
+        self.assertEqual(package.operator_runtime(home), {"reset-capability.yml": proven})
+        root = Path(tempfile.mkdtemp(dir=self.root.parent)).resolve()
+        self.addCleanup(shutil.rmtree, root, True)
+        subprocess.run(["git", "init", "-q", str(root)], check=True)
+        with patch.object(package, "operator_runtime", lambda: {"reset-capability.yml": proven}):
+            staged = package.stage(package.host.Context(str(root)), "codex", "/bin/echo", "fixture-no-native-qualification")
+        path = Path(staged["package"])
+        self.assertEqual((path / "config/reset-capability.yml").read_bytes(), proven)
+        self.assertEqual((path / "config/idle-prompts.yml").read_bytes(), (TREE / "config/idle-prompts.yml").read_bytes())
+        receipt = package.verify(path)
+        self.assertEqual(receipt["definition"]["operator_runtime"],
+                         {"reset-capability.yml": hashlib.sha256(proven).hexdigest()})
+
     def test_repeat_and_distinct_explicit_entry(self):
         again = package.stage(self.ctx, "codex", "/bin/echo", "fixture-no-native-qualification")
         self.assertEqual(self.result, again)

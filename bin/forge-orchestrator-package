@@ -238,8 +238,35 @@ def authenticate(package, *, status=False):
     return cp.returncode
 
 
+# Installed operator state -> the top-level key that identifies a usable file.
+OPERATOR_RUNTIME = {"reset-capability.yml": "families:", "idle-prompts.yml": "schema: forge-idle-prompts/"}
+
+
+def operator_runtime(home=None):
+    """Snapshot the operator's installed runtime state for the candidate.
+
+    Legacy forge-bridge reads the reset proofs and idle anchors from
+    ~/.config/forge; the repository copies are fail-closed seeds (reset
+    `proven: false`). A candidate that pinned the seeds refused every dispatch
+    on a machine whose operator had already passed the live reset gate.
+    Absent, unsafe or unrecognisable files fall back to the seeds.
+    """
+    base = Path(home or pwd.getpwuid(os.getuid()).pw_dir) / ".config/forge"
+    found = {}
+    for name, marker in OPERATOR_RUNTIME.items():
+        try:
+            data = host.file_bytes(base / name)
+            lines = data[:1024 * 1024].decode().splitlines()
+        except (OSError, ValueError, host.Refusal):
+            continue
+        if len(data) <= 1024 * 1024 and any(line.startswith(marker) for line in lines):
+            found[name] = data
+    return found
+
+
 def stage(ctx, provider, binary, model):
     files = source_files()
+    overlay = operator_runtime()
     binary = Path(binary or shutil.which(provider) or "").resolve(strict=True)
     executable = host.file_identity(binary)
     version = subprocess.check_output([str(binary), "--version"], text=True, timeout=15).strip()
@@ -254,6 +281,8 @@ def stage(ctx, provider, binary, model):
                   "native_discovery": discovery_inputs(auth_env),
                   "runtime_inputs_sha256": host.records.digest(runtime.inputs()),
                   "os_build": runtime.os_identity()}
+    if overlay:
+        definition["operator_runtime"] = {name: hashlib.sha256(data).hexdigest() for name, data in sorted(overlay.items())}
     identity = host.records.digest(definition)
     base = ctx.store.path / "candidates" / identity
     package = base / "package"
@@ -268,20 +297,24 @@ def stage(ctx, provider, binary, model):
     finally:
         os.close(parent)
     try:
-        return stage_contents(ctx, provider, binary, model, files, worker_binaries, definition, identity, base, package)
+        return stage_contents(ctx, provider, binary, model, files, worker_binaries, definition, identity, base, package,
+                              overlay)
     except BaseException:
         # Only this invocation's exclusive, unpublished candidate is removable.
         shutil.rmtree(base)
         raise
 
 
-def stage_contents(ctx, provider, binary, model, files, worker_binaries, definition, identity, base, package):
+def stage_contents(ctx, provider, binary, model, files, worker_binaries, definition, identity, base, package,
+                   overlay=None):
     package.mkdir(mode=0o700)
     for item in files:
         relative = Path(item["path"]).relative_to(TREE)
         data = host.file_bytes(item["path"])
         host.require(hashlib.sha256(data).hexdigest() == item["sha256"],
                      "SOURCE_CHANGED", item["path"] + " changed during staging")
+        if relative.parent == Path("config") and relative.name in (overlay or {}):
+            data = overlay[relative.name]
         write(package / relative, data, 0o500 if relative.parts[0] == "bin" else 0o400)
     metadata = runtime.stage(package)
     for path in (package / "bin").iterdir():
