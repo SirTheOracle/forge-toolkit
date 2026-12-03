@@ -1105,11 +1105,11 @@ for f in "$ROOT/skills/forge-orchestrator/SKILL.md"; do
     "stale generation coverage" \
     "reset-idle --worker" \
     "Pane 0 is OBSERVED, never reset" \
-    'Pane 0: `claude --model claude-opus-5` (NO acceptEdits' \
-    'Pane 1: `claude --model claude-opus-5 --permission-mode acceptEdits`' \
+    'Pane 0: `claude --model claude-opus-5-5` (NO acceptEdits' \
+    'Pane 1: `claude --model claude-opus-5-5 --permission-mode acceptEdits`' \
     'Pane 2: `claude --model claude-sonnet-5 --permission-mode acceptEdits`' \
-    'Pane 3: `codex -m gpt-5.6-sol -c model_reasoning_effort=high' \
-    'Pane 4: `codex -m gpt-5.6-sol -c model_reasoning_effort=medium' \
+    'Pane 3: `codex -m gpt-6.2-sol -c model_reasoning_effort=high' \
+    'Pane 4: `codex -m gpt-6.2-sol -c model_reasoning_effort=medium' \
     "Batch planning (two or more tasks)" \
     "in \`observe\` mode, and on the orchestrator (pane 0)." \
     "FORGE_ORCHESTRATOR_ALERT_HEADROOM"; do

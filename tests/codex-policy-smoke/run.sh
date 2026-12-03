@@ -31,7 +31,7 @@ for spec in '3 high' '4 medium'; do
   read -r pane effort <<<"$spec"
   launch="$("$ROOT/bin/forge" codex-launch --root "$ROOT" --session test --pane "$pane" --effort "$effort" --print)"
   grep -F -- '--ask-for-approval never' <<<"$launch"
-  grep -F -- "-m gpt-5.6-sol -c model_reasoning_effort=$effort" <<<"$launch"
+  grep -F -- "-m gpt-6.2-sol -c model_reasoning_effort=$effort" <<<"$launch"
 done
 if [ "${1:-}" != "--live" ]; then echo "policy smoke: hermetic PASS (live gates skipped)"; exit 0; fi
 doctor="$($ROOT/bin/forge codex-doctor "$ROOT" || true)"

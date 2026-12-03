@@ -37,7 +37,7 @@ class WorkerModelTests(unittest.TestCase):
                         capture_output=True, text=True, timeout=15)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     argv = result.stdout.splitlines()
-                    self.assertEqual(argv[argv.index("-m") + 1], "gpt-5.6-sol")
+                    self.assertEqual(argv[argv.index("-m") + 1], "gpt-6.2-sol")
                     self.assertIn("model_reasoning_effort=" + effort, argv)
                     self.assertIn("--strict-config", argv)
                     self.assertEqual(argv[argv.index("--sandbox") + 1], "workspace-write")

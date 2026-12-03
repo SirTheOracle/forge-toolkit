@@ -300,8 +300,8 @@ tmux set -g mouse on
 # Launch CLIs in each pane (verified by Phase 2 Step 0 V7). ${_RP*} are EMPTY in
 # plain mode (byte-identical to the historical strings); populate mode prepends the
 # per-pane FORGE_ROLE stamp (P1d). Codex panes 3/4 are hook-invisible → no role.
-tmux send-keys -t "$SESSION:.0" "${_RP0}claude --model claude-opus-5" Enter
-tmux send-keys -t "$SESSION:.1" "${_RP1}claude --model claude-opus-5 --permission-mode acceptEdits" Enter
+tmux send-keys -t "$SESSION:.0" "${_RP0}claude --model claude-opus-5-5" Enter
+tmux send-keys -t "$SESSION:.1" "${_RP1}claude --model claude-opus-5-5 --permission-mode acceptEdits" Enter
 tmux send-keys -t "$SESSION:.2" "${_RP2}claude --model claude-sonnet-5 --permission-mode acceptEdits" Enter
 tmux send-keys -t "$SESSION:.3" "forge codex-launch --root '$PHYSICAL_ROOT' --session '$SESSION' --pane 3 --effort high" Enter
 tmux send-keys -t "$SESSION:.4" "forge codex-launch --root '$PHYSICAL_ROOT' --session '$SESSION' --pane 4 --effort medium" Enter

@@ -163,7 +163,7 @@ case "$1" in codex-doctor) echo launch_ready=true ;; esac
         result = self.invoke("start", ["sample", "--here", "--orchestrator", "claude"])
         self.assertEqual(result.returncode, 0, result.stderr)
         log = self.log.read_text()
-        self.assertIn("tmux send-keys -t sample:.0 claude --model claude-opus-5 Enter", log)
+        self.assertIn("tmux send-keys -t sample:.0 claude --model claude-opus-5-5 Enter", log)
         self.assertNotIn("respawn-pane", log)
         self.assertNotIn("attach-session", log)
 
@@ -171,13 +171,13 @@ case "$1" in codex-doctor) echo launch_ready=true ;; esac
         result = self.invoke("start", ["--here", "sample"],
                              FORGE_ORCHESTRATOR_PROVIDER="codex", FORGE_ORCHESTRATOR_REQUEST_VERSION="1")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("claude --model claude-opus-5", self.log.read_text())
+        self.assertIn("claude --model claude-opus-5-5", self.log.read_text())
 
     def test_populate_valid_transport_keeps_existing_positional_argv(self):
         result = self.invoke("start", ["--populate-existing", "sample"], P2_HAS="0", P2_LAST_PANE="0",
                              FORGE_ORCHESTRATOR_PROVIDER="claude", FORGE_ORCHESTRATOR_REQUEST_VERSION="1")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("FORGE_ROLE=orchestrator claude --model claude-opus-5", self.log.read_text())
+        self.assertIn("FORGE_ROLE=orchestrator claude --model claude-opus-5-5", self.log.read_text())
 
     def test_spawn_builtin_receives_versioned_stamp_and_same_positional_args(self):
         result = self.invoke("spawn", ["sample", "--orchestrator", "claude"])
