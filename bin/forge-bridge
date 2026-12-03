@@ -6934,6 +6934,12 @@ PYRE
     fi
     if [ "$registration_rc" -ne 0 ] || [ -z "$DELIVERY_JSON" ]; then
         _emit_event BROKER_REGISTRATION_FAILED "$slug" "stage=$stage worker=$worker_canonical delivery_id=${blocking_delivery:-unknown}"
+        # The broker's refusal is on stdout (--json). Say it: a silent exit 1 here reads
+        # as "nothing happened" and hides whether the reply was lost or refused.
+        echo "BROKER_REGISTRATION_FAILED: worker=$worker_canonical rc=$registration_rc $(printf '%s' "$DELIVERY_JSON" | python3 -c 'import json,sys
+try:
+    d=json.load(sys.stdin); print(str(d.get("code",""))+": "+str(d.get("detail",""))[:300])
+except Exception: print("no broker reply")' 2>/dev/null) — nothing was sent." >&2
         _worker_unlock "$worker_canonical"; return 1
     fi
     delivery_id="$(printf '%s' "$DELIVERY_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["delivery_id"])')"

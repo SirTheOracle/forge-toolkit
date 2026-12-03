@@ -608,6 +608,32 @@ def broker_lock_held(protected: Path) -> bool:
             os.close(fd)
 
 
+CONTROL_TIMEOUT_S = 60
+
+
+def abandon_registration(root: Path, protected: Path, request, reply: dict, error: str) -> None:
+    """A registration whose reply never reached the caller must not hold the pane.
+
+    The caller treats the lost reply as a failed dispatch and sends nothing, so an
+    open delivery would block that pane until it expired.
+    """
+    event = {"event": "CONTROL_REPLY_ABANDONED", "detail": error, "at": utc()}
+    try:
+        if (isinstance(request, dict) and request.get("action") == "register-delivery"
+                and reply.get("status") == "ok" and isinstance(reply.get("detail"), dict)):
+            delivery_id = str(reply["detail"].get("delivery_id", ""))
+            delivery = load_json(protected / "deliveries" / f"{delivery_id}.json")
+            if delivery.get("state") == "open":
+                transition_delivery(root, protected, delivery, "cancelled")
+                event.update(delivery_id=delivery_id, rolled_back=True)
+    except (Refusal, OSError, ValueError, KeyError) as exc:
+        event.update(rollback_error=str(exc))
+    try:
+        atomic_json(protected / "audit" / f"{uuid.uuid4().hex}.json", event)
+    except OSError:
+        pass
+
+
 def control_call(protected: Path, request: dict, expected_runtime: str | None = None) -> dict:
     # Control rides authenticated loopback: contained Codex panes have an
     # attested network-deny sandbox. Authenticate the server before disclosing
@@ -618,7 +644,10 @@ def control_call(protected: Path, request: dict, expected_runtime: str | None = 
         raise Refusal("CONTROL_ENDPOINT_INVALID", repr((host, port)))
     token = (protected / "control.token").read_text(encoding="ascii").strip()
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    sock.settimeout(180 if request.get("action") == "submit-operation" else 3)
+    # The daemon serves one request at a time and a registration re-verifies the
+    # runtime and the host admission (seconds). Four panes dispatched together queue
+    # behind each other, so the wait covers the queue, not one request.
+    sock.settimeout(180 if request.get("action") == "submit-operation" else CONTROL_TIMEOUT_S)
     try:
         fault = os.environ.get("FORGE_BROKER_TEST_CONNECT_FAULT") if os.environ.get("FORGE_BROKER_TEST_ENABLE") == "1" else ""
         if fault == "EPERM":
@@ -1648,6 +1677,7 @@ def serve(args: argparse.Namespace) -> int:
             conn = None
         if conn is not None:
             with conn:
+                request = None
                 try:
                     nonce = secrets.token_bytes(32)
                     server_proof = hmac.new(token.encode("ascii"), b"forge-server\0" + nonce,
@@ -1672,11 +1702,7 @@ def serve(args: argparse.Namespace) -> int:
                 try:
                     conn.sendall(json.dumps(reply, separators=(",", ":")).encode() + b"\n")
                 except OSError as exc:
-                    try:
-                        atomic_json(protected / "audit" / f"{uuid.uuid4().hex}.json",
-                                    {"event": "CONTROL_REPLY_ABANDONED", "detail": str(exc), "at": utc()})
-                    except OSError:
-                        pass
+                    abandon_registration(root, protected, request, reply, str(exc))
         for path in sorted(requests.glob("*.request.json")):
             claim = path.with_name(path.name + f".claimed.{os.getpid()}")
             try:
