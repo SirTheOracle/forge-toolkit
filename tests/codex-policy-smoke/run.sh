@@ -33,6 +33,10 @@ for spec in '3 high' '4 medium'; do
   grep -F -- '--ask-for-approval never' <<<"$launch"
   grep -F -- "-m gpt-6.2-sol -c model_reasoning_effort=$effort" <<<"$launch"
 done
+# --print and exec are separate argv strings in cmd_codex_launch. Pin both to the
+# same model so a half-edit cannot ship a launch that prints one and runs another.
+[ "$(grep -c -- '-m gpt-6.2-sol ' "$ROOT/bin/forge")" -eq 2 ]
+! grep -qE -- '-m gpt-5\.(5|6-sol) ' "$ROOT/bin/forge"
 if [ "${1:-}" != "--live" ]; then echo "policy smoke: hermetic PASS (live gates skipped)"; exit 0; fi
 doctor="$($ROOT/bin/forge codex-doctor "$ROOT" || true)"
 # Do NOT pin the installed version to the last recorded one: Homebrew moves
