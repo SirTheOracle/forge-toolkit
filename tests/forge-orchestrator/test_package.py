@@ -87,6 +87,18 @@ class Package(unittest.TestCase):
                                  env=env, capture_output=True, text=True)
         self.assertNotEqual(escaped.returncode, 0)
 
+    def test_watcher_invocation_leaves_discovery_inputs_frozen(self):
+        """`forge parked` runs forge-watch, which creates its config directory."""
+        receipt = package.verify(self.path)
+        env = receipt["environment"]
+        home = Path(env["HOME"])
+        self.assertNotIn(home / ".config", Path(env["FORGE_WATCH_CONFIG_DIR"]).parents)
+        subprocess.run([str(self.path / "bin/forge-watch"), "no-such-command"],
+                       env=env, capture_output=True, text=True, timeout=60)
+        self.assertTrue(Path(env["FORGE_WATCH_CONFIG_DIR"]).is_dir())
+        self.assertFalse((home / ".config").exists())
+        package.verify(self.path)
+
     def test_git_executable_and_native_helper_directory_are_inventoried(self):
         receipt = package.verify(self.path)
         metadata = json.loads((self.path / "runtime/runtime.json").read_text())

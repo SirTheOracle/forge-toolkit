@@ -226,6 +226,10 @@ def environment(package, home, *, tmux=None, pane=None):
                FORGE_CODEX_DOCTOR_BIN=str(package / "bin/forge"),
                CODEX_HOME=str(home / ".codex"), CLAUDE_CONFIG_DIR=str(home / ".claude"),
                DISABLE_AUTOUPDATER="1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
+    # forge-watch creates its config directory on every invocation (`forge parked`
+    # runs it). HOME/.config is a frozen discovery input, so the watcher's mutable
+    # state lives beside its cache, outside every admitted namespace.
+    env["FORGE_WATCH_CONFIG_DIR"] = str(home / ".cache/forge-watch/config")
     for key in ("USER", "LOGNAME"):
         if key in os.environ:
             env[key] = os.environ[key]
