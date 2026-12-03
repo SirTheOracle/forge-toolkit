@@ -2459,6 +2459,23 @@ REGISTRY = [
   {"schema": "cc-spawn/1", "event": "spawn-state", "scope": "session",
    "filename_re": r"^spawn-(?P<session>.+)-(?P<state>[a-z-]+)\.json$", "session_field": "session",
    "timestamp_field": "emitted_at", "payload_refs": []},
+  # Orchestrator-view observations (command-center-orchestrator-view). They live ONLY in the
+  # dedicated attention/turns/ directory, which scan_one_root's top-level glob never enumerates.
+  # scope "never" additionally keeps a stray copy out of prompt/Stop grouping and crash-recovery
+  # candidates (classify() returns root-scoped before reading the body). Body uses `kind`, not
+  # `event`. payload_refs are declared for survivor ownership (gc_root protects them).
+  {"schema": "cc-orchestrator-turn/1", "event": None, "kind": "orchestrator-turn",
+   "scope": "never", "directory": "turns",
+   "filename_re": r"^turn\.(?P<id>t\d{8}T\d{12}Z-[0-9a-f]{8})\.json$",
+   "session_field": "session", "timestamp_field": "started_at",
+   "identity_fields": ["root", "session", "session_id", "session_created", "pane_index"],
+   "payload_refs": ["owner_payload", "assistant_payload"]},
+  {"schema": "cc-orchestrator-current/1", "event": None, "kind": "orchestrator-current",
+   "scope": "never", "directory": "turns",
+   "filename_re": r"^current\.(?P<inc>[0-9a-f]{16})\.json$",
+   "session_field": "session", "timestamp_field": "updated_at",
+   "identity_fields": ["root", "session", "session_id", "session_created"],
+   "payload_refs": []},
   {"schema": "cc-codex-register/1", "event": None, "scope": "root",
    "filename_re": r"^codex-register\.json$", "session_field": None,
    "timestamp_field": None, "payload_refs": []},

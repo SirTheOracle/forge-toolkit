@@ -12,7 +12,7 @@
 # INVIOLABLE: permissionrequest exits 0 with ZERO stdout so the dialog survives
 # (fail-open). Host lifecycle files are restricted to the orchestrator (pane 0).
 # Worker events use separate per-turn files and never mark the initiative done.
-import sys, os, json, re, glob, hashlib, secrets, datetime, subprocess
+import sys, os, json, re, glob, hashlib, secrets, datetime, subprocess, fcntl, stat, time
 from pathlib import Path
 
 def done():
@@ -32,9 +32,13 @@ if event not in ('userpromptsubmit', 'stop', 'permissionrequest', 'notification'
     done()
 
 # --- structural resolution (pane_index / session / root) -----------------
-# Test seam: FORGE_CC_PANE_META bypasses tmux. Two forms are accepted:
+# Test seam: FORGE_CC_PANE_META bypasses tmux. Three forms are accepted:
 #   "index<TAB>session<TAB>path"                   — legacy 3-field; window_panes = ''
-#   "index<TAB>session<TAB>path<TAB>window_panes"  — current 4-field
+#   "index<TAB>session<TAB>path<TAB>window_panes"  — legacy 4-field
+#   "…<TAB>window_panes<TAB>session_id<TAB>session_created" — current 6-field (live tmux query)
+# Only a well-formed 6-field tuple (`$N` + numeric creation stamp) is EXACT physical-session
+# proof; the orchestrator-view turn bookkeeping runs only with it. 3/4-field seams keep
+# today's output byte-for-byte.
 # With the legacy form the structural orchestrator role degrades to worker, because
 # an empty window_panes cannot corroborate a multi-pane window.
 meta = os.environ.get('FORGE_CC_PANE_META')
@@ -44,16 +48,20 @@ if meta is None:
         try:
             meta = subprocess.run(
                 ['tmux', '-u', 'display-message', '-p', '-t', pane,
-                 '#{pane_index}\t#{session_name}\t#{session_path}\t#{window_panes}'],
+                 '#{pane_index}\t#{session_name}\t#{session_path}\t#{window_panes}'
+                 '\t#{session_id}\t#{session_created}'],
                 capture_output=True, text=True, timeout=5).stdout.strip()
         except (OSError, subprocess.SubprocessError):
             meta = None
+tmux_sid = tmux_created = ''   # exact identity; set ONLY from a well-formed 6-field tuple
 if meta:
     parts = meta.split('\t')
-    if len(parts) not in (3, 4):
+    if len(parts) not in (3, 4, 6):
         done()
     pane_index, session, root = parts[0], parts[1], os.path.realpath(parts[2])
-    window_panes = parts[3] if len(parts) == 4 else ''
+    window_panes = parts[3] if len(parts) >= 4 else ''
+    if len(parts) == 6 and re.fullmatch(r'\$\d+', parts[4]) and parts[5].isdigit():
+        tmux_sid, tmux_created = parts[4], parts[5]
 elif codex:
     # Codex fail-open (Gate 3: $TMUX_PANE is normally inherited; this covers when it is not).
     # Pane precision is NOT required — the agent tag classifies it. Root from cwd walk-up to .dev;
@@ -242,15 +250,413 @@ def atomic(path, obj):
         try: os.remove(tmp)
         except OSError: pass
 
+# --- orchestrator-view turn bookkeeping (command-center-orchestrator-view, plan Step 1) ---------
+# One isolated record per observed pane-0 turn under attention/turns/ (schema
+# cc-orchestrator-turn/1, `kind`, NO `event`). forge-watch, the web feed/ask readers and
+# `forge recover` enumerate only top-level attention/*.json, so they never see it. Runs ONLY for
+# the orchestrator seat with EXACT 6-field identity, and is FAIL-OPEN and INDEPENDENT of the
+# legacy prompt/Stop path: every caller wraps it in try/except and the legacy writes happen anyway.
+# LOCKSTEP: bin/forge-watch _HARNESS_TAG — same tags, same anchoring, applied after lstrip().
+# Pinned by tests/forge-cc/run.sh "orchestrator-view: harness tag lockstep".
+_HARNESS_TAG = re.compile(
+    r'^<(ta«redacted»|task-notification|agent-message|system-reminder'
+    r'|command-name|local-command)')
+TURN_SCHEMA = 'cc-orchestrator-turn/1'
+CURRENT_SCHEMA = 'cc-orchestrator-current/1'
+TURN_TEXT_MAX = 64 * 1024        # redacted UTF-8 bytes per owner or assistant message
+TURN_DUP_WINDOW_S = 2.0          # same prompt bytes + no native id within this window = duplicate event
+TURN_RECENT_MAX = 8              # bounded recent-capture list on the current reference (no history scan)
+# PROBE-GATED switches (plan Step 0 decision table A1-A9). Defaults are the conservative reading.
+TURN_CAPTURE_AGENTS = ('claude', 'codex')     # remove a provider the probe cannot capture reliably
+NATIVE_PAIRING_AGENTS = ('claude', 'codex')   # providers whose Stop turn_id proves the pairing
+CLAUDE_PAIR_AFTER_OVERLAP = False             # A3: pair a local Stop after an overlapping prompt?
+NATIVE_SAME_TURN_MERGE = False                # A9: a 2nd prompt with the SAME native turn id merges in place?
+HARNESS_MIDTURN_SAME_TURN = True              # A6: a LOCAL Stop still pairs after a mid-turn harness prompt (PROVED by the 2026-12-03 probe, S6)
+HARNESS_TURNS = True                          # A8: an idle harness prompt opens a distinct turn (PROVED by the 2026-12-03 probe, S7)
+EXACT = (role == 'orchestrator' and pane_index == ORCH_PANE_INDEX and agent in TURN_CAPTURE_AGENTS
+         and bool(tmux_sid) and bool(tmux_created))
+# Exact identity stamped on pane-0 lifecycle/permission records (plan Step 5.1); empty otherwise,
+# so 3/4-field seams and workers stay byte-identical.
+ident_fields = ({'session_id': tmux_sid, 'session_created': tmux_created} if EXACT else {})
+TDIR = os.path.join(adir, 'turns')
+PDIR = os.path.join(adir, 'payloads')
+# LOCKSTEP: web/backend/src/forge_web/orchestrator.py inc_key().
+INC_KEY = hashlib.sha256('\x00'.join((root, session, tmux_sid, tmux_created))
+                         .encode('utf-8')).hexdigest()[:16]
+CURRENT_PATH = os.path.join(TDIR, f'current.{INC_KEY}.json')
+CAPTURE_RE = re.compile(r'^t\d{8}T\d{12}Z-[0-9a-f]{8}$')
+
+def now_precise():
+    return datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%fZ')
+
+def _epoch(stamp):
+    try:
+        return datetime.datetime.fromisoformat(str(stamp).replace('Z', '+00:00')).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+def mint_capture_id():
+    # Sub-second UTC stamp + 32 random bits: collision-resistant, filesystem-safe, sortable.
+    return ('t' + datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
+            + '-' + secrets.token_hex(4))
+
+def clip_redacted(text, cap=TURN_TEXT_MAX):
+    # Redact FIRST, then clip on a valid UTF-8 boundary. → (text, state, stored_bytes, raw_bytes)
+    raw = text or ''
+    raw_bytes = len(raw.encode('utf-8', 'replace'))
+    red = redact(raw)
+    enc = red.encode('utf-8', 'replace')
+    if len(enc) <= cap:
+        return red, 'full', len(enc), raw_bytes
+    kept = enc[:cap].decode('utf-8', 'ignore')
+    return kept, 'truncated', len(kept.encode('utf-8')), raw_bytes
+
+def write_private(path, text):
+    # 0600 from creation (no umask window) + atomic replace. Raises OSError to the caller.
+    tmp = f"{path}.tmp.{os.getpid()}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        try: os.remove(tmp)
+        except OSError: pass
+        raise
+
+def turn_path(cid):
+    return os.path.join(TDIR, f'turn.{cid}.json')
+
+def payload_rel(cid, side):
+    return os.path.join('.dev', 'attention', 'payloads', f'turn.{cid}.{side}.txt')
+
+def same_incarnation(rec):
+    return (isinstance(rec, dict) and rec.get('root') == root and rec.get('session') == session
+            and rec.get('session_id') == tmux_sid and rec.get('session_created') == tmux_created)
+
+def read_turn(cid):
+    if not isinstance(cid, str) or not CAPTURE_RE.match(cid):
+        return None
+    try:
+        with open(turn_path(cid)) as f:
+            rec = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if (same_incarnation(rec) and rec.get('schema') == TURN_SCHEMA
+            and rec.get('kind') == 'orchestrator-turn' and rec.get('capture_id') == cid):
+        return rec
+    return None
+
+def read_current():
+    try:
+        with open(CURRENT_PATH) as f:
+            cur = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return cur if same_incarnation(cur) and cur.get('schema') == CURRENT_SCHEMA else None
+
+class turn_lock:
+    # Serializes transcript bookkeeping for ONE incarnation. Bounded wait (~2 s) so a stuck
+    # holder cannot stall the hook; on timeout the caller skips bookkeeping (fail-open).
+    # The lock file is .txt so the ordinary attention TTL sweep reclaims it after the session.
+    def __enter__(self):
+        os.makedirs(TDIR, exist_ok=True)
+        lp = os.path.join(TDIR, f'lock.{INC_KEY}.txt')
+        self.fd = os.open(lp, os.O_WRONLY | os.O_CREAT, 0o600)
+        for _ in range(40):
+            try:
+                fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                os.utime(lp)
+                return self
+            except BlockingIOError:
+                time.sleep(0.05)
+        os.close(self.fd)
+        raise TimeoutError('turn lock busy')
+    def __exit__(self, *exc):
+        try:
+            fcntl.flock(self.fd, fcntl.LOCK_UN)
+        finally:
+            os.close(self.fd)
+        return False
+
+def backed_dispatch_ids(raw_ids):
+    # Only markers backed by a cc-dispatch/1 record for THIS physical pane-0 session. Every
+    # identity field present must agree; a limited (CLI, pre-identity) record must be stamped
+    # strictly after this session's creation. Dry runs never link.
+    out = []
+    for did in dict.fromkeys(raw_ids):
+        try:
+            with open(os.path.join(adir, f'dispatch-{did}.json')) as f:
+                rec = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if (not isinstance(rec, dict) or rec.get('schema') != 'cc-dispatch/1'
+                or rec.get('dispatch_id') != did or rec.get('session') != session
+                or os.path.realpath(str(rec.get('root') or '')) != root
+                or str(rec.get('target_pane', 0)) != '0' or rec.get('dry_run')):
+            continue
+        if any(rec.get(k) is not None and str(rec.get(k)) != v for k, v in
+               (('session_id', tmux_sid), ('session_created', tmux_created),
+                ('incarnation', tmux_created))):
+            continue
+        if rec.get('session_id') is None or rec.get('session_created') is None:
+            t = _epoch(rec.get('dispatched_at'))
+            if t is None or t <= int(tmux_created):
+                continue
+        out.append(did)
+    return out
+
+def append_owner_text(rec, prompt):
+    # Direct terminal text only (dispatch text lives in the dispatch display copy).
+    cid = rec['capture_id']
+    shown, state, nbytes, raw = clip_redacted(prompt)
+    if rec.get('owner_payload') == payload_rel(cid, 'owner'):
+        try:
+            with open(os.path.join(root, rec['owner_payload']), encoding='utf-8') as f:
+                prior = f.read(TURN_TEXT_MAX + 4)
+        except OSError:
+            prior = ''
+        if prior:   # same native turn, second input: append; re-redaction is idempotent
+            shown, state2, nbytes, _ = clip_redacted(prior + '\n\n' + shown)
+            if 'truncated' in (state, state2, rec.get('owner_text_state')):
+                state = 'truncated'
+            raw += int(rec.get('owner_raw_bytes') or 0)
+    os.makedirs(PDIR, exist_ok=True)
+    write_private(os.path.join(root, payload_rel(cid, 'owner')), shown)
+    rec.update(owner_payload=payload_rel(cid, 'owner'), owner_text_state=state,
+               owner_bytes=nbytes, owner_raw_bytes=raw)
+
+def fill_assistant(rec, body, is_q, q_text):
+    cid = rec['capture_id']
+    if body:
+        shown, state, nbytes, raw = clip_redacted(body)
+        os.makedirs(PDIR, exist_ok=True)
+        write_private(os.path.join(root, payload_rel(cid, 'assistant')), shown)
+        rec.update(assistant_payload=payload_rel(cid, 'assistant'), assistant_text_state=state,
+                   assistant_bytes=nbytes, assistant_raw_bytes=raw)
+    else:
+        rec.update(assistant_payload=None, assistant_text_state='unavailable',
+                   assistant_bytes=None, assistant_raw_bytes=0)
+    rec.update(looks_like_question=bool(is_q),
+               question_snippet=(snip_tail(q_text, 200) if is_q else None))
+
+def new_turn_record(cid, origin, ids, sha, now, ntid, nsid, overlap):
+    # LITERAL schema string on purpose: tests/forge-cc/run.sh lockstep 1 greps writer literals
+    # (`'schema': 'cc-…/N'`) and requires each in the recover REGISTRY. A constant would hide it.
+    rec = {'schema': 'cc-orchestrator-turn/1', 'kind': 'orchestrator-turn', 'capture_id': cid,
+           'turn_id': ntid or None, 'native_session_id': nsid or None,
+           'root': root, 'session': session, 'session_id': tmux_sid,
+           'session_created': tmux_created, 'pane_index': 0,
+           'started_at': now, 'completed_at': None, 'updated_at': now,
+           'state': 'working', 'origin': origin, 'dispatch_ids': ids, 'prompt_sha256': sha,
+           'owner_payload': None, 'owner_text_state': None, 'owner_bytes': None,
+           'owner_raw_bytes': None, 'assistant_payload': None,
+           'assistant_text_state': 'unavailable', 'assistant_bytes': None,
+           'assistant_raw_bytes': None, 'looks_like_question': False, 'question_snippet': None,
+           'association': None, 'stop_count': 0, 'stop_sha256': None, 'overlap': overlap}
+    for key in ('provider', 'provider_observation', 'launch_id', 'incarnation'):
+        if host_fields.get(key):
+            rec[key] = host_fields[key]
+    return rec
+
+def write_current(cur, cid, state, origin, ntid, overlap, now, harness_mid=False):
+    recent = [r for r in ((cur or {}).get('recent') or []) if isinstance(r, dict)]
+    if cid and not any(r.get('capture_id') == cid for r in recent):
+        recent.append({'capture_id': cid, 'turn_id': ntid or None})
+    atomic(CURRENT_PATH, {'schema': 'cc-orchestrator-current/1', 'kind': 'orchestrator-current',
+                          'root': root, 'session': session, 'session_id': tmux_sid,
+                          'session_created': tmux_created, 'capture_id': cid,
+                          'turn_id': ntid or None, 'state': state, 'origin': origin,
+                          'overlap': overlap, 'updated_at': now,
+                          # A harness prompt arrived while THIS capture was open (sticky per capture).
+                          'harness_mid_turn': bool(harness_mid or (cid and cid == (cur or {}).get('capture_id')
+                                                                   and (cur or {}).get('harness_mid_turn'))),
+                          # An idle harness prompt is pending its Stop (cleared when a capture opens).
+                          'harness_idle_at': ((cur or {}).get('harness_idle_at')
+                                              if cid == (cur or {}).get('capture_id') else None),
+                          # Current pane-0 permission files, newest first (bounded pointer list:
+                          # the reader never lists the directory to find them).
+                          'open_perms': [n for n in ((cur or {}).get('open_perms') or [])
+                                         if isinstance(n, str)][:16],
+                          'stop_sha256': (cur or {}).get('stop_sha256') if cid == (cur or {}).get('capture_id') else None,
+                          'unmatched_sha256': (cur or {}).get('unmatched_sha256'),
+                          'recent': recent[-TURN_RECENT_MAX:]})
+
+def turn_prompt(prompt, raw_ids):
+    """→ capture_id of the turn this prompt opened or updated, else None. Never raises past
+    the caller's try (fail-open); never touches the legacy prompt record."""
+    harness = bool(_HARNESS_TAG.match(prompt.lstrip()))   # BEFORE the owner/dispatch decision
+    sha = hashlib.sha256(prompt.encode('utf-8', 'replace')).hexdigest()
+    ntid = host_fields.get('native_turn_id')
+    nsid = host_fields.get('native_session_id')
+    with turn_lock():
+        cur = read_current()
+        open_rec = (read_turn(cur.get('capture_id'))
+                    if cur is not None and cur.get('state') == 'working' else None)
+        if open_rec is not None and open_rec.get('state') != 'working':
+            open_rec = None
+        now = now_precise()
+        if open_rec is not None:
+            same_native = bool(ntid) and open_rec.get('turn_id') == ntid
+            dup = open_rec.get('prompt_sha256') == sha and (same_native or (
+                not ntid and not open_rec.get('turn_id')
+                and (_epoch(now) or 0.0) - (_epoch(open_rec.get('started_at')) or 0.0)
+                <= TURN_DUP_WINDOW_S))
+            if dup:
+                return open_rec['capture_id']          # duplicate event: no second turn
+            if harness:
+                # Cannot open or supersede an owner turn, count as a reply, or be owner text.
+                # It IS noted on the current reference: until Step 0 proves the provider absorbs
+                # a mid-turn harness input into the running turn (HARNESS_MIDTURN_SAME_TURN), the
+                # next LOCAL Stop may be the harness input's answer, so it is not paired.
+                write_current(cur, cur.get('capture_id'), cur.get('state'), cur.get('origin'),
+                              cur.get('turn_id'), bool(cur.get('overlap')), now, harness_mid=True)
+                return None
+            if same_native and NATIVE_SAME_TURN_MERGE:
+                # Probe-confirmed same native turn (steering input): update in place.
+                ids = backed_dispatch_ids(raw_ids)
+                open_rec['dispatch_ids'] = list(dict.fromkeys(
+                    [d for d in open_rec.get('dispatch_ids') or [] if isinstance(d, str)] + ids))
+                if not ids and open_rec.get('origin') != 'harness':
+                    append_owner_text(open_rec, prompt)
+                open_rec['merged_prompts'] = int(open_rec.get('merged_prompts') or 0) + 1
+                open_rec['updated_at'] = now
+                atomic(turn_path(open_rec['capture_id']), open_rec)
+                return open_rec['capture_id']
+            # A new owner/dispatch prompt while a turn is open: the earlier turn ends INCOMPLETE
+            # (Esc, interruption or overlap — Step 0 decides which); it is never paired locally.
+            open_rec.update(state='incomplete', incomplete_reason='superseded', updated_at=now)
+            atomic(turn_path(open_rec['capture_id']), open_rec)
+        elif harness and not HARNESS_TURNS:
+            # Unproved boundary: no turn. Note it so the Stop that follows (with no owner turn
+            # open) is recognised as harness traffic and omitted (plan 1.2 / R6).
+            cur = dict(cur or {})
+            cur['harness_idle_at'] = now
+            write_current(cur, cur.get('capture_id'), cur.get('state') or 'idle', cur.get('origin'),
+                          cur.get('turn_id'), bool(cur.get('overlap')), now)
+            return None
+        ids = [] if harness else backed_dispatch_ids(raw_ids)
+        origin = 'harness' if harness else ('dispatch' if ids else 'terminal')
+        cid = mint_capture_id()
+        rec = new_turn_record(cid, origin, ids, sha, now, ntid, nsid, open_rec is not None)
+        if origin == 'terminal':
+            append_owner_text(rec, prompt)
+        atomic(turn_path(cid), rec)
+        write_current(cur, cid, 'working', origin, ntid, open_rec is not None, now)
+        return cid
+
+def turn_stop(body, is_q, q_text):
+    """→ capture_id of the turn this Stop PROVABLY completed, else None. Decided independently of
+    the legacy parent-prompt correlation; ambiguous Stops keep their text as unmatched_stop."""
+    ntid = host_fields.get('native_turn_id') if agent in NATIVE_PAIRING_AGENTS else None
+    nsid = host_fields.get('native_session_id')
+    bsha = hashlib.sha256(body.encode('utf-8', 'replace')).hexdigest()
+    with turn_lock():
+        cur = read_current()
+        now = now_precise()
+        target = None
+        if (cur is not None and not ntid and cur.get('state') == 'complete'
+                and cur.get('stop_sha256') == bsha):
+            return cur.get('capture_id')               # repeated local Stop: dedup
+        if cur is not None:
+            if ntid:
+                # Native identity pairs exactly — including a turn a later prompt superseded.
+                cands = [r.get('capture_id') for r in (cur.get('recent') or [])
+                         if isinstance(r, dict) and r.get('turn_id') == ntid]
+                target = read_turn(cands[-1]) if cands else None
+            elif (cur.get('state') == 'working' and not cur.get('turn_id')
+                    and (CLAUDE_PAIR_AFTER_OVERLAP or not cur.get('overlap'))
+                    and (HARNESS_MIDTURN_SAME_TURN or not cur.get('harness_mid_turn'))):
+                target = read_turn(cur.get('capture_id'))
+                if target is not None and target.get('state') != 'working':
+                    target = None
+            if (target is not None and nsid and target.get('native_session_id')
+                    and target.get('native_session_id') != nsid):
+                target = None
+            if target is not None and target.get('state') == 'complete':
+                if target.get('stop_sha256') == bsha:
+                    return target['capture_id']        # repeated Stop for a proved turn: dedup
+                target = None                          # a second, different Stop: unpaired
+        if target is not None:
+            fill_assistant(target, body, is_q, q_text)
+            target.update(state='complete', completed_at=now, updated_at=now,
+                          association='proved', stop_sha256=bsha,
+                          stop_count=int(target.get('stop_count') or 0) + 1)
+            atomic(turn_path(target['capture_id']), target)
+            if cur.get('capture_id') == target['capture_id']:
+                cur['stop_sha256'] = bsha
+                write_current(cur, target['capture_id'], 'complete', cur.get('origin'),
+                              cur.get('turn_id'), bool(cur.get('overlap')), now)
+            return target['capture_id']
+        # AMBIGUOUS: the open turn (if any) stays INCOMPLETE; keep independently attributable text.
+        # A NATIVE Stop that names ANOTHER turn says nothing about the open one: it stays working.
+        foreign_native = bool(ntid) and bool(cur and cur.get('turn_id')) and cur.get('turn_id') != ntid
+        if cur is not None and cur.get('state') == 'working' and not foreign_native:
+            open_rec = read_turn(cur.get('capture_id'))
+            if open_rec is not None and open_rec.get('state') == 'working':
+                open_rec.update(state='incomplete', incomplete_reason='ambiguous-stop',
+                                updated_at=now)
+                atomic(turn_path(open_rec['capture_id']), open_rec)
+        if not body or (cur is not None and cur.get('unmatched_sha256') == bsha):
+            if cur is not None and cur.get('state') == 'working' and not foreign_native:
+                write_current(cur, cur.get('capture_id'), 'incomplete', cur.get('origin'),
+                              cur.get('turn_id'), bool(cur.get('overlap')), now)
+            return None
+        if cur is not None and cur.get('state') != 'working' and cur.get('harness_idle_at'):
+            # The Stop of an idle harness prompt: harness traffic, omitted. The legacy Stop record
+            # is still written by the unchanged Step 6 caller.
+            cur = dict(cur); cur['harness_idle_at'] = None; cur['unmatched_sha256'] = bsha
+            write_current(cur, cur.get('capture_id'), cur.get('state'), cur.get('origin'),
+                          cur.get('turn_id'), bool(cur.get('overlap')), now)
+            return None
+        cid = mint_capture_id()
+        rec = new_turn_record(cid, 'unmatched_stop', [], None, now, ntid, nsid, False)
+        rec.update(state='complete', completed_at=now, association='unresolved',
+                   stop_sha256=bsha, stop_count=1)
+        fill_assistant(rec, body, is_q, q_text)
+        atomic(turn_path(cid), rec)
+        cur = dict(cur or {})
+        cur['unmatched_sha256'] = bsha
+        write_current(cur, cur.get('capture_id'),
+                      ('incomplete' if cur.get('state') == 'working' and not foreign_native
+                       else (cur.get('state') or 'idle')),
+                      cur.get('origin'), cur.get('turn_id'), bool(cur.get('overlap')), now)
+        return None
+
+TAIL_MAX_BYTES = 256 * 1024     # plan Step 1.7: seek from the end, read at most this much
+TAIL_MAX_RECORDS = 40           # ...and consider at most this many complete trailing records
+
 def tail_transcript(tp):
-    # Fallback for the undocumented, non-contractual last_assistant_message.
-    if not tp or not os.path.exists(tp):
+    # Fallback for the undocumented, non-contractual last_assistant_message. BOUNDED: refuses
+    # non-regular files (a FIFO can no longer block the hook), reads <=256 KiB from the end,
+    # skips the leading partial record, keeps <=40 complete records. '' = gap (fail-open).
+    if not tp or not isinstance(tp, str):
         return ''
     try:
-        with open(tp) as f:
-            lines = f.readlines()[-40:]
+        fd = os.open(tp, os.O_RDONLY | os.O_NONBLOCK)
     except OSError:
         return ''
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return ''
+        start = max(0, st.st_size - TAIL_MAX_BYTES)
+        os.lseek(fd, start, os.SEEK_SET)
+        blob, want = b'', st.st_size - start
+        while len(blob) < want:
+            chunk = os.read(fd, min(65536, want - len(blob)))
+            if not chunk:
+                break
+            blob += chunk
+    except OSError:
+        return ''
+    finally:
+        os.close(fd)
+    if start > 0:
+        cut = blob.find(b'\n')
+        blob = blob[cut + 1:] if cut >= 0 else b''      # skip the leading partial record
+    lines = [ln for ln in blob.decode('utf-8', 'replace').split('\n')
+             if ln.strip()][-TAIL_MAX_RECORDS:]
     for ln in reversed(lines):
         try:
             obj = json.loads(ln)
@@ -450,13 +856,38 @@ if event == 'userpromptsubmit':
         ids = [i for i in raw if os.path.exists(os.path.join(adir, f'dispatch-{i}.json'))]
     except OSError:
         ids = list(raw)
+    capture = None
+    if EXACT:
+        try:
+            capture = turn_prompt(prompt, raw)
+        except Exception:
+            capture = None      # fail-open: the legacy prompt record below is unaffected
     atomic(os.path.join(adir, f'prompt.{session}.json'),
            envelope('dispatch-accept',
                     {'dispatch_id': (ids[0] if ids else (raw[0] if raw else None)),
                      'dispatch_ids': ids,
                      'prompt_snippet': snip(prompt),
-                     'prompt_sha256': hashlib.sha256(prompt.encode('utf-8', 'replace')).hexdigest()}))
+                     'prompt_sha256': hashlib.sha256(prompt.encode('utf-8', 'replace')).hexdigest(),
+                     **ident_fields,
+                     **({'capture_id': capture} if capture else {})}))
 elif event == 'stop':
+    lam = data.get('last_assistant_message')
+    if lam:
+        src, msg = 'last_assistant_message', lam
+    else:
+        msg, src = tail_transcript(data.get('transcript_path')), 'transcript_tail'
+    body = (msg or '').strip()
+    q_text = trailing_question(body)
+    is_q = q_text is not None
+    # Transcript pairing is decided BEFORE and INDEPENDENTLY of the legacy parent-prompt
+    # correlation below (plan Step 1.5): a legacy done() can no longer skip it, and its outcome
+    # never changes what the legacy path writes.
+    stop_capture = None
+    if EXACT:
+        try:
+            stop_capture = turn_stop(body, is_q, q_text)
+        except Exception:
+            stop_capture = None
     try:
         with open(os.path.join(adir, f'prompt.{session}.json')) as f:
             parent_prompt = json.load(f)
@@ -466,14 +897,6 @@ elif event == 'stop':
                     done()
     except (OSError, ValueError):
         pass
-    lam = data.get('last_assistant_message')
-    if lam:
-        src, msg = 'last_assistant_message', lam
-    else:
-        msg, src = tail_transcript(data.get('transcript_path')), 'transcript_tail'
-    body = (msg or '').strip()
-    q_text = trailing_question(body)
-    is_q = q_text is not None
     # response payload(s), keyed by the dispatch_id(s) this turn answers. Fail-open:
     # a new cross-event read of prompt.<session>.json + payload writes, all wrapped;
     # any failure -> omit pointers, still write the lifecycle event, exit 0.
@@ -518,6 +941,8 @@ elif event == 'stop':
                     {'snippet': snip(body, 400), 'snippet_source': src,
                      'looks_like_question': is_q,
                      'question_snippet': (snip_tail(q_text, 200) if is_q else None),
+                     **ident_fields,
+                     **({'capture_id': stop_capture} if stop_capture else {}),
                      **resp}))
 elif event == 'permissionrequest':
     tn = data.get('tool_name', '') or ''
@@ -529,7 +954,23 @@ elif event == 'permissionrequest':
                     {'state': 'needs-input', 'tool_name': tn,
                      'command': snip(cmd, 300), 'command_hash': h,
                      'permission_suggestions': data.get('permission_suggestions') or [],
-                     **question_fields(tn, ti)}))
+                     **question_fields(tn, ti),
+                     **ident_fields,
+                     **({'emitted_at_precise': now_precise()} if EXACT else {})}))
+    if EXACT:
+        # Point the web reader at this current permission file (plan 5 R1 "prioritize current
+        # permission files", bounded: no directory listing). Fail-open; zero stdout preserved.
+        try:
+            with turn_lock():
+                _cur = read_current() or {}
+                _pname = f'perm.{session}.{h}.json'
+                _cur['open_perms'] = ([_pname] + [n for n in _cur.get('open_perms') or []
+                                                   if isinstance(n, str) and n != _pname])[:16]
+                write_current(_cur, _cur.get('capture_id'), _cur.get('state') or 'idle',
+                              _cur.get('origin'), _cur.get('turn_id'), bool(_cur.get('overlap')),
+                              now_precise())
+        except Exception:
+            pass
     fire_watch_check(event)
     done()  # explicit: no stdout, dialog left intact
 elif event == 'posttooluse':
@@ -557,6 +998,8 @@ elif event == 'notification':
     atomic(os.path.join(adir, f'notify.{session}.json'),
            envelope('notification',
                     {'notification_type': data.get('notification_type', ''),
-                     'message': snip(data.get('message', ''), 200)}))
+                     'message': snip(data.get('message', ''), 200),
+                     **ident_fields,
+                     **({'emitted_at_precise': now_precise()} if EXACT else {})}))
 fire_watch_check(event)
 done()

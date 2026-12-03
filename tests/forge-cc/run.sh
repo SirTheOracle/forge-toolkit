@@ -1179,4 +1179,440 @@ if [ -f "$DEPLOYED_FIXCODER" ]; then
     || ok "T-DELEGATION-REF deployed fix-coder no longer licenses local work"
 fi
 
+echo "── orchestrator-view: pane-0 turn capture (command-center-orchestrator-view) ──"
+# 6-field seam = exact identity: pane, session, path, window_panes, $N, created.
+meta6(){ printf '%s\t%s\t%s\t%s\t%s\t%s' "$1" "forge-x" "$2" "${3:-5}" '$7' '1700000000'; }
+cat > "$WORK/ovlib.py" <<'PY'
+import glob, hashlib, json, os, stat
+def turns(root):
+    out = [json.load(open(p)) for p in glob.glob(os.path.join(root, ".dev/attention/turns/turn.*.json"))]
+    return sorted(out, key=lambda r: (r["started_at"], r["capture_id"]))
+def current(root):
+    c = glob.glob(os.path.join(root, ".dev/attention/turns/current.*.json"))
+    assert len(c) <= 1, c
+    return json.load(open(c[0])) if c else None
+def text(root, rel):
+    return open(os.path.join(root, rel), encoding="utf-8").read()
+def rec(root, name):
+    return json.load(open(os.path.join(root, ".dev/attention", name)))
+def mode(root, rel):
+    return stat.S_IMODE(os.stat(os.path.join(root, rel)).st_mode)
+def inc_key(root, sid="$7", created="1700000000", session="forge-x"):
+    return hashlib.sha256("\x00".join((os.path.realpath(root), session, sid, created)).encode()).hexdigest()[:16]
+PY
+ov(){ python3 - "$R" "$WORK" "$@"; }   # heredoc body: sys.path.insert(0, sys.argv[2]); from ovlib import *
+up(){ printf '%s' "$2" | FORGE_CC_PANE_META="$(meta6 0 "$R")" "$HOOK" ${3:-} userpromptsubmit; }
+st(){ python3 -c 'import json,sys;print(json.dumps(dict(json.loads(sys.argv[1]))))' "$2" \
+        | FORGE_CC_PANE_META="$(meta6 0 "$R")" "$HOOK" ${3:-} stop; }
+
+# T-OV-META-LEGACY: 3/4-field seams and a malformed 6-field tuple stay byte-compatible.
+new_root ov0
+printf '{"prompt":"hi"}' | FORGE_CC_PANE_META="$(meta 0 "$R")" "$HOOK" userpromptsubmit
+printf '{"last_assistant_message":"ok"}' | FORGE_CC_PANE_META="$(meta 0 "$R")" "$HOOK" stop
+printf '{"prompt":"hi"}' | FORGE_CC_PANE_META="$(printf '0\tforge-x\t%s\t5\t7\t1700000000' "$R")" "$HOOK" userpromptsubmit
+ov <<'PY' && ok "T-OV-META-LEGACY 3/4-field + malformed 6-field: no turns/, no new keys" || bad "T-OV-META-LEGACY legacy seam changed"
+import sys, os; sys.path.insert(0, sys.argv[2]); from ovlib import *
+root = sys.argv[1]
+assert not os.path.exists(os.path.join(root, ".dev/attention/turns"))
+p, s = rec(root, "prompt.forge-x.json"), rec(root, "stop.forge-x.json")
+for r in (p, s):
+    assert not ({"capture_id", "session_id", "session_created"} & set(r)), r
+PY
+
+# T-OV-START / T-OV-0600 / T-OV-INCKEY
+new_root ov1
+up 0 '{"prompt":"hello there"}'
+ov <<'PY' && ok "T-OV-START terminal turn recorded working; prompt record carries capture_id + identity" || bad "T-OV-START"
+import sys; sys.path.insert(0, sys.argv[2]); from ovlib import *
+root = sys.argv[1]; t = turns(root)
+assert len(t) == 1, t
+t = t[0]
+assert t["schema"] == "cc-orchestrator-turn/1" and t["kind"] == "orchestrator-turn" and "event" not in t
+assert t["state"] == "working" and t["origin"] == "terminal" and t["pane_index"] == 0
+assert (t["session"], t["session_id"], t["session_created"]) == ("forge-x", "$7", "1700000000")
+assert text(root, t["owner_payload"]) == "hello there" and t["owner_text_state"] == "full"
+p = rec(root, "prompt.forge-x.json")
+assert p["capture_id"] == t["capture_id"] and p["session_id"] == "$7" and p["session_created"] == "1700000000"
+PY
+ov <<'PY' && ok "T-OV-0600 owner payload created 0600; T-OV-INCKEY current.<inc>.json name matches the web lockstep" || bad "T-OV-0600/INCKEY"
+import sys, os; sys.path.insert(0, sys.argv[2]); from ovlib import *
+root = sys.argv[1]; t = turns(root)[0]
+assert mode(root, t["owner_payload"]) == 0o600
+assert os.path.exists(os.path.join(root, ".dev/attention/turns/current.%s.json" % inc_key(root)))
+PY
+
+# T-OV-COMPLETE (Claude local pairing, no overlap)  [PROBE A1]
+st 0 '{"last_assistant_message":"All done. Ready to continue?"}'
+ov <<'PY' && ok "T-OV-COMPLETE Stop completes the exact current turn; legacy stop fields intact" || bad "T-OV-COMPLETE"
+import sys; sys.path.insert(0, sys.argv[2]); from ovlib import *
+root = sys.argv[1]; t = turns(root)
+assert len(t) == 1 and t[0]["state"] == "complete" and t[0]["association"] == "proved", t
+assert text(root, t[0]["assistant_payload"]) == "All done. Ready to continue?"
+assert t[0]["looks_like_question"] is True and t[0]["question_snippet"]
+assert mode(root, t[0]["assistant_payload"]) == 0o600
+s = rec(root, "stop.forge-x.json")
+assert s["capture_id"] == t[0]["capture_id"] and s["looks_like_question"] is True
+assert s["response_paths"] and s["snippet"].startswith("All done")      # legacy return path kept
+PY
+
+# T-OV-DUP-STOP / unmatched dedup  [PROBE A5]
+st 0 '{"last_assistant_message":"All done. Ready to continue?"}'
+st 0 '{"last_assistant_message":"a different late stop"}'
+st 0 '{"last_assistant_message":"a different late stop"}'
+ov <<'PY' && ok "T-OV-DUP-STOP repeated Stop dedups; a different late Stop is ONE unmatched_stop" || bad "T-OV-DUP-STOP"
+import sys; sys.path.insert(0, sys.argv[2]); from ovlib import *
+root = sys.argv[1]; t = turns(root)
+assert [r["origin"] for r in t] == ["terminal", "unmatched_stop"], [r["origin"] for r in t]
+assert t[0]["stop_count"] == 1
+u = t[1]
+assert u["association"] == "unresolved" and u["state"] == "complete" and u["dispatch_ids"] == []
+assert text(root, u["assistant_payload"]) == "a different late stop"
+PY
+
+# T-OV-DUP-PROMPT: the same prompt bytes twice within the window = one turn.
+new_root ov2
+up 0 '{"prompt":"same words"}'; up 0 '{"prompt":"same words"}'
+ov <<'PY' && ok "T-OV-DUP-PROMPT duplicate UserPromptSubmit does not open a second turn" || bad "T-OV-DUP-PROMPT"
+import sys; sys.path.insert(0, sys.argv[2]); from ovlib import *
+t = turns(sys.argv[1]); assert len(t) == 1 and t[0]["state"] == "working", t
+PY
+
+# T-OV-OVERLAP: second prompt before Stop → first incomplete; ambiguous Stop never pairs. [PROBE A3/A4]
+new_root ov3
+up 0 '{"prompt":"first request"}'; up 0 '{"prompt":"second request"}'
+st 0 '{"last_assistant_message":"which one did I answer"}'
+ov <<'PY' && ok "T-OV-OVERLAP superseded=incomplete, overlapped Stop unpaired, text kept as unmatched_stop" || bad "T-OV-OVERLAP"
+import sys; sys.path.insert(0, sys.argv[2]); from ovlib import *
+root = sys.argv[1]; t = turns(root)
+o = [r["origin"] for r in t]
+assert o == ["terminal", "terminal", "unmatched_stop"], o
+assert t[0]["state"] == "incomplete" and t[0]["incomplete_reason"] == "superseded"
+assert t[1]["state"] == "incomplete" and t[1]["incomplete_reason"] == "ambiguous-stop" and t[1]["overlap"] is True
+assert t[0]["assistant_payload"] is None and t[1]["assistant_payload"] is None
+assert text(root, t[2]["assistant_payload"]) == "which one did I answer"
+assert "capture_id" not in rec(root, "stop.forge-x.json")
+assert current(root)["state"] == "incomplete"
+PY
+
+# T-OV-NATIVE (Codex): Stop pairs by native turn id, even a superseded turn; legacy
+# parent-prompt mismatch still drops the LEGACY stop record (independence).  [PROBE A2]
+new_root ov4
+up 0 '{"prompt":"codex one","session_id":"S1","turn_id":"T1"}' --codex
+up 0 '{"prompt":"codex two","session_id":"S1","turn_id":"T2"}' --codex
+st 0 '{"last_assistant_message":"answer one","session_id":"S1","turn_id":"T1"}' --codex
+ov <<'PY' && ok "T-OV-NATIVE native turn id pairs T1 exactly; legacy stop record not written for the stale turn" || bad "T-OV-NATIVE T1"
+import sys, os; sys.path.insert(0, sys.argv[2]); from ovlib import *
+root = sys.argv[1]; t = {r["turn_id"]: r for r in turns(root)}
+assert t["T1"]["state"] == "complete" and text(root, t["T1"]["assistant_payload"]) == "answer one"
+assert t["T2"]["state"] == "working"
+assert not os.path.exists(os.path.join(root, ".dev/attention/stop.forge-x.json"))
+PY
+st 0 '{"last_assistant_message":"answer two","session_id":"S1","turn_id":"T2"}' --codex
+ov <<'PY' && ok "T-OV-NATIVE T2 paired by its own id; foreign native session never pairs" || bad "T-OV-NATIVE T2"
+import sys; sys.path.insert(0, sys.argv[2]); from ovlib import *
+root = sys.argv[1]; t = {r["turn_id"]: r for r in turns(root)}
+assert t["T2"]["state"] == "complete" and text(root, t["T2"]["assistant_payload"]) == "answer two"
+assert rec(root, "stop.forge-x.json")["capture_id"] == t["T2"]["capture_id"]
+PY
+
+# T-OV-HARNESS: every watcher tag (after lstrip, incl. legacy mangled form) is ignored mid-turn.  [PROBE A6]
+new_root ov5
+up 0 '{"prompt":"owner asks"}'
+for tag in 'ta«redacted»' task-notification agent-message system-reminder command-name local-command; do
+  python3 -c 'import json,sys;print(json.dumps({"prompt":"  \n<"+sys.argv[1]+"> harness body"}))' "$tag" \
+    | FORGE_CC_PANE_META="$(meta6 0 "$R")" "$HOOK" userpromptsubmit
+done
+st 0 '{"last_assistant_message":"owner answered"}'
+ov <<'PY' && ok "T-OV-HARNESS 6 harness tags mid-turn: no new/superseded turn, never owner text; the LOCAL Stop pairs the owner turn (HARNESS_MIDTURN_SAME_TURN=True, probe S6)" || bad "T-OV-HARNESS"
+import sys; sys.path.insert(0, sys.argv[2]); from ovlib import *
+root = sys.argv[1]; t = turns(root)
+assert [r["origin"] for r in t] == ["terminal"], t
+assert text(root, t[0]["owner_payload"]) == "owner asks"          # harness text never owner text
+assert t[0]["state"] == "complete" and t[0]["association"] == "proved"
+assert text(root, t[0]["assistant_payload"]) == "owner answered"
+assert rec(root, "stop.forge-x.json")["capture_id"] == t[0]["capture_id"]
+PY
+
+# T-OV-HARNESS-IDLE: an idle harness prompt opens a distinct `harness` turn that its own Stop completes (HARNESS_TURNS=True, probe S7).  [PROBE A8]
+up 0 '{"prompt":"<task-notification> bg agent finished"}'
+st 0 '{"last_assistant_message":"noted the background result"}'
+ov <<'PY' && ok "T-OV-HARNESS-IDLE idle harness prompt opens ONE harness turn (HARNESS_TURNS=True); its Stop completes it, harness text is never owner text, legacy Stop kept" || bad "T-OV-HARNESS-IDLE"
+import sys; sys.path.insert(0, sys.argv[2]); from ovlib import *
+root = sys.argv[1]; t = turns(root)
+assert [r["origin"] for r in t] == ["terminal", "harness"], t
+assert t[1]["state"] == "complete" and t[1]["association"] == "proved"
+assert t[1]["owner_payload"] is None                                                  # the notification is never owner text
+assert text(root, t[1]["assistant_payload"]) == "noted the background result"       # the reply is kept, not dropped
+assert rec(root, "stop.forge-x.json")["snippet"] == "noted the background result"   # legacy output preserved
+assert current(root)["harness_idle_at"] is None
+PY
+
+# T-OV-NATIVE-SAME: a 2nd prompt with the SAME native turn id supersedes (NATIVE_SAME_TURN_MERGE=False).  [PROBE A9]
+new_root ov5b
+up 0 '{"prompt":"codex first","session_id":"S1","turn_id":"T9"}' --codex
+up 0 '{"prompt":"codex steer","session_id":"S1","turn_id":"T9"}' --codex
+st 0 '{"last_assistant_message":"steered answer","session_id":"S1","turn_id":"T9"}' --codex
+ov <<'PY' && ok "T-OV-NATIVE-SAME same native id: no merge; earlier capture superseded, native Stop pairs the newest capture" || bad "T-OV-NATIVE-SAME"
+import sys; sys.path.insert(0, sys.argv[2]); from ovlib import *
+root = sys.argv[1]; t = turns(root)
+assert [(r["origin"], r["state"]) for r in t] == [("terminal", "incomplete"), ("terminal", "complete")], t
+assert t[0]["incomplete_reason"] == "superseded" and "merged_prompts" not in t[0]
+assert text(root, t[0]["owner_payload"]) == "codex first" and text(root, t[1]["owner_payload"]) == "codex steer"
+assert text(root, t[1]["assistant_payload"]) == "steered answer" and t[1]["association"] == "proved"
+PY
+
+# T-OV-HARNESS-NATIVE: a mid-turn harness prompt never blocks EXACT native pairing (Codex).
+new_root ov5c
+up 0 '{"prompt":"codex owner","session_id":"S1","turn_id":"T5"}' --codex
+up 0 '{"prompt":"<task-notification> bg","session_id":"S1","turn_id":"T5"}' --codex
+st 0 '{"last_assistant_message":"native answer","session_id":"S1","turn_id":"T5"}' --codex
+ov <<'PY' && ok "T-OV-HARNESS-NATIVE harness mid-turn ignored; native turn id still pairs exactly" || bad "T-OV-HARNESS-NATIVE"
+import sys; sys.path.insert(0, sys.argv[2]); from ovlib import *
+root = sys.argv[1]; t = turns(root)
+assert len(t) == 1 and t[0]["state"] == "complete" and t[0]["association"] == "proved", t
+assert text(root, t[0]["owner_payload"]) == "codex owner"
+PY
+
+# T-OV-NATIVE-FOREIGN: a native Stop naming ANOTHER turn leaves the open turn working.
+new_root ov5d
+up 0 '{"prompt":"codex open","session_id":"S1","turn_id":"T2"}' --codex
+st 0 '{"last_assistant_message":"from elsewhere","session_id":"S1","turn_id":"TX"}' --codex
+ov <<'PY' && ok "T-OV-NATIVE-FOREIGN foreign native Stop: open turn stays working, text kept unpaired" || bad "T-OV-NATIVE-FOREIGN"
+import sys; sys.path.insert(0, sys.argv[2]); from ovlib import *
+root = sys.argv[1]; t = turns(root)
+assert [(r["origin"], r["state"]) for r in t] == [("terminal", "working"), ("unmatched_stop", "complete")], t
+assert current(root)["state"] == "working"
+PY
+
+# T-OV-SCHEMA-LITERAL: both new writer schemas are LITERALS, so lockstep 1 (writer literals ⊆
+# recover REGISTRY) actually sees them.
+python3 - "$ROOT/bin/forge-cc-hook" <<'PY' && ok "T-OV-SCHEMA-LITERAL turn + current schema literals visible to lockstep 1" || bad "T-OV-SCHEMA-LITERAL"
+import re, sys
+found = set(re.findall(r'''["']schema["']\s*:\s*["'](cc-[a-z-]+/\d+)["']''', open(sys.argv[1]).read()))
+assert {"cc-orchestrator-turn/1", "cc-orchestrator-current/1"} <= found, found
+PY
+
+# T-TURN-PROBE: replay every committed Step-0 trace through the CURRENT hook and require sound
+# pairing and exactly-once reply rendering against the live run's synthetic tokens. Missing
+# evidence FAILS (Step 0 is gating); a replay never counts as a skip.
+shopt -s nullglob; ev=( "$ROOT"/tests/forge-orchestrator/evidence/*-pane0-turn-probe-*.json ); shopt -u nullglob
+if [ "${#ev[@]}" -eq 0 ]; then bad "T-TURN-PROBE no Step-0 evidence committed (Step 0 is gating)"; fi
+for f in "${ev[@]}"; do
+  new_root "probe-$(basename "$f" .json)"
+  python3 - "$f" "$R" "$HOOK" <<'PY' && ok "T-TURN-PROBE $(basename "$f") sound pairing, every live reply exactly once" || bad "T-TURN-PROBE $(basename "$f")"
+import datetime, glob, json, os, re, subprocess, sys
+ev, root, hook = sys.argv[1:]
+rep = json.load(open(ev)); prov = rep["provider"]
+
+adir = os.path.join(root, ".dev/attention"); os.makedirs(adir, exist_ok=True)
+env = dict(os.environ, FORGE_WATCH_TRIGGER="0",
+           FORGE_CC_PANE_META="0\tforge-x\t%s\t5\t$7\t1700000000" % root)
+now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+for e in rep["events"]:                       # back every recorded dispatch marker (exact identity)
+    for did in e.get("dispatch_ids") or []:
+        json.dump({"schema": "cc-dispatch/1", "event": "dispatch", "dispatch_id": did, "session": "forge-x",
+                   "root": root, "target_pane": 0, "dispatched_at": now, "sender": "seat",
+                   "session_id": "$7", "session_created": "1700000000"},
+                  open(os.path.join(adir, "dispatch-%s.json" % did), "w"))
+for i, e in enumerate(rep["events"]):
+    name = {"UserPromptSubmit": "userpromptsubmit", "Stop": "stop"}.get(e.get("event"))
+    if not name:
+        continue
+    body = {}
+    if e.get("session_id_h8"):
+        body["session_id"] = e["session_id_h8"]
+    if e.get("has_turn_id"):
+        body["turn_id"] = e["turn_id_h8"]
+    if name == "userpromptsubmit":
+        words = " ".join(e.get("prompt_tokens") or []) or "probe-%d" % i
+        if e.get("prompt_tag"):
+            words = "<%s> %s" % (e["prompt_tag"], words)
+        body["prompt"] = words + "".join(" [dispatch_id:%s]" % d for d in e.get("dispatch_ids") or [])
+    else:
+        body["last_assistant_message"] = " ".join(e.get("ack_tokens") or []) or ("reply-%d" % i if e.get("reply_bytes") else "")
+    argv = [hook] + (["--codex"] if prov == "codex" else []) + [name]
+    subprocess.run(argv, input=json.dumps(body).encode(), env=env, capture_output=True, timeout=30)
+PTOK = re.compile(r"PROBE-S\d+-([0-9a-f]{6})"); ATOK = re.compile(r"ACK-S\d+-([0-9a-f]{6})")
+def body(t, side):
+    rel = t.get(side + "_payload")
+    return open(os.path.join(root, rel), encoding="utf-8").read() if rel else ""
+got = [json.load(open(p)) for p in glob.glob(os.path.join(root, ".dev/attention/turns/turn.*.json"))]
+rendered = []
+for t in got:
+    acks = ATOK.findall(body(t, "assistant"))
+    rendered += acks
+    if t["state"] == "complete" and t.get("association") == "proved" and t["origin"] == "terminal":
+        owner = set(PTOK.findall(body(t, "owner")))
+        # Sound = the reply acknowledges THIS turn's prompt. A reply may ALSO carry the token of an
+        # earlier prompt that never got its own completion (Esc / overlap: the model answers both
+        # in the later turn), so extra tokens are not a mis-pairing. A reply that carries tokens
+        # but none of this turn's is. (Subset equality here failed a correctly native-paired
+        # synthetic overlap trace; see Section 1b, finding 12.)
+        assert not acks or not owner or owner & set(acks), ("mis-paired turn", t["capture_id"], sorted(owner), acks)
+live = {a for e in rep["events"] if e.get("event") == "Stop"
+        for tok in e.get("ack_tokens") or [] for a in ATOK.findall(tok)}
+assert len(rendered) == len(set(rendered)), ("a reply rendered twice", rendered)
+assert set(rendered) == live, ("reply text lost or invented", sorted(live ^ set(rendered)))
+PY
+done
+
+# T-OV-HARNESS-LOCKSTEP: the three _HARNESS_TAG copies compile to the same pattern.
+python3 - "$ROOT" <<'PY' && ok "T-OV-HARNESS-LOCKSTEP forge-watch == forge-cc-hook == web orchestrator.py" || bad "T-OV-HARNESS-LOCKSTEP drift"
+import ast, re, sys
+root = sys.argv[1]
+def pattern(path):
+    src = open(path, encoding="utf-8").read()
+    m = re.search(r"_HARNESS_TAG = re\.compile\(\s*((?:r?'[^']*'\s*)+)\)", src)
+    assert m, path
+    return "".join(ast.literal_eval(p) for p in re.findall(r"r?'[^']*'", m.group(1)))
+import os
+# The web copy is created in Commit 3. Commits 1-2 pin the two copies that exist; from Commit 3 on
+# all three are compared, and web/backend/tests/test_orchestrator.py pins the web copy
+# unconditionally (test_the_harness_tag_matches_the_hook_copy), so absence can never pass silently.
+web = "web/backend/src/forge_web/orchestrator.py"
+pats = {p: pattern(root + "/" + p) for p in ("bin/forge-watch", "bin/forge-cc-hook", web)
+        if p != web or os.path.exists(root + "/" + p)}
+assert len(pats) >= 2 and len(set(pats.values())) == 1, pats
+PY
+
+# T-OV-DISPATCH-LINK: only backed, identity-matched pane-0 dispatch markers link.
+new_root ov6
+python3 - "$R" <<'PY'
+import json, os, sys, datetime
+root = sys.argv[1]; adir = os.path.join(root, ".dev/attention"); os.makedirs(adir, exist_ok=True)
+now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+base = {"schema": "cc-dispatch/1", "event": "dispatch", "session": "forge-x", "root": root,
+        "target_pane": 0, "dispatched_at": now, "sender": "seat"}
+cases = {"cc-a": {"session_id": "$7", "session_created": "1700000000"},   # exact
+         "cc-b": {},                                                        # limited, after creation
+         "cc-c": {"session_id": "$8", "session_created": "1700000000"},   # other incarnation
+         "cc-d": {"dry_run": True},
+         "cc-e": {"dispatched_at": "2020-01-01T00:00:00Z"},                # before creation
+         "cc-f": {"root": "/elsewhere"},
+         "cc-g": {"session_id": "$7", "session_created": "1699999999"},   # contradictory tuple
+         "cc-h": {"incarnation": "1"}}                                       # binding of another incarnation
+for did, extra in cases.items():
+    json.dump({**base, "dispatch_id": did, **extra}, open(os.path.join(adir, f"dispatch-{did}.json"), "w"))
+PY
+up 0 '{"prompt":"do [dispatch_id:cc-a] [dispatch_id:cc-b] [dispatch_id:cc-c] [dispatch_id:cc-d] [dispatch_id:cc-e] [dispatch_id:cc-f] [dispatch_id:cc-g] [dispatch_id:cc-h] [dispatch_id:cc-zz]"}'
+ov <<'PY' && ok "T-OV-DISPATCH-LINK links exact+limited only; foreign/dry/pre-creation/other-root/fake refused; legacy ids unchanged" || bad "T-OV-DISPATCH-LINK"
+import sys; sys.path.insert(0, sys.argv[2]); from ovlib import *
+root = sys.argv[1]; t = turns(root)[0]
+assert t["origin"] == "dispatch" and t["dispatch_ids"] == ["cc-a", "cc-b"], t["dispatch_ids"]
+assert t["owner_payload"] is None                       # dispatch text lives in the display copy
+assert rec(root, "prompt.forge-x.json")["dispatch_ids"] == ["cc-a", "cc-b", "cc-c", "cc-d", "cc-e", "cc-f", "cc-g", "cc-h"]
+PY
+
+# T-OV-REDACT-UTF8: redact first, clip 64 KiB on a UTF-8 boundary, raw size separate.
+new_root ov7
+python3 -c 'import json;print(json.dumps({"prompt":"key sk-abcdef1234567890 "+"é"*40000}))' \
+  | FORGE_CC_PANE_META="$(meta6 0 "$R")" "$HOOK" userpromptsubmit
+ov <<'PY' && ok "T-OV-REDACT-UTF8 redacted, clipped <=65536 on a char boundary, raw bytes recorded" || bad "T-OV-REDACT-UTF8"
+import sys, os; sys.path.insert(0, sys.argv[2]); from ovlib import *
+root = sys.argv[1]; t = turns(root)[0]
+raw = open(os.path.join(root, t["owner_payload"]), "rb").read()
+raw.decode("utf-8")                                        # strict: no split character
+assert b"sk-abcdef" not in raw and "«redacted»".encode() in raw
+assert len(raw) <= 65536 and t["owner_text_state"] == "truncated" and t["owner_bytes"] == len(raw)
+assert t["owner_raw_bytes"] == len(("key sk-abcdef1234567890 " + "é" * 40000).encode())
+PY
+
+# T-OV-LWW: later turns overwrite the LWW prompt/stop records, never an earlier turn's text.
+new_root ov8
+up 0 '{"prompt":"turn A"}'; st 0 '{"last_assistant_message":"reply A"}'
+up 0 '{"prompt":"turn B"}'; st 0 '{"last_assistant_message":"reply B"}'
+ov <<'PY' && ok "T-OV-LWW turn A text survives the LWW overwrite by turn B" || bad "T-OV-LWW"
+import sys; sys.path.insert(0, sys.argv[2]); from ovlib import *
+root = sys.argv[1]; a, b = turns(root)
+assert text(root, a["assistant_payload"]) == "reply A" and text(root, b["assistant_payload"]) == "reply B"
+assert rec(root, "stop.forge-x.json")["snippet"].startswith("reply B")
+PY
+
+# T-OV-TAIL-BOUND / PARTIAL / FIFO (bounded transcript fallback)
+new_root ov9
+python3 - "$WORK/tx-big.jsonl" "$WORK/tx-partial.jsonl" <<'PY'
+import json, sys
+big, part = sys.argv[1], sys.argv[2]
+with open(big, "w") as f:
+    for i in range(3000):
+        f.write(json.dumps({"type": "user", "pad": "x" * 100, "i": i}) + "\n")   # ~330 KiB
+    f.write(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "TAILTEXT"}]}}) + "\n")
+inner = json.dumps({"role": "assistant", "content": "PARTIAL"})
+pad_line = json.dumps({"type": "user", "pad": ""})
+need = 262144 - len(inner) - 1                     # bytes that must follow the partial record
+filler = json.dumps({"type": "user", "pad": "y" * (need - len(pad_line) - 1)}) + "\n"
+assert len(filler) == need, (len(filler), need)
+with open(part, "w") as f:
+    f.write("{}\n" * 10 + "z" * 5000 + inner + "\n" + filler)
+PY
+st 0 "$(printf '{"transcript_path":"%s"}' "$WORK/tx-big.jsonl")"
+python3 -c 'import json,sys;assert json.load(open(sys.argv[1]))["snippet"]=="TAILTEXT"' "$R/.dev/attention/stop.forge-x.json" \
+  && ok "T-OV-TAIL-BOUND >256 KiB transcript: last record found from a bounded tail" || bad "T-OV-TAIL-BOUND"
+st 0 "$(printf '{"transcript_path":"%s"}' "$WORK/tx-partial.jsonl")"
+python3 -c 'import json,sys;assert "PARTIAL" not in json.load(open(sys.argv[1]))["snippet"]' "$R/.dev/attention/stop.forge-x.json" \
+  && ok "T-OV-TAIL-PARTIAL the leading partial record of the window is skipped" || bad "T-OV-TAIL-PARTIAL parsed a partial record"
+mkfifo "$WORK/tx.fifo"
+( st 0 "$(printf '{"transcript_path":"%s"}' "$WORK/tx.fifo")" ) & tpid=$!
+for _ in $(seq 1 50); do kill -0 "$tpid" 2>/dev/null || break; sleep 0.1; done
+if kill -0 "$tpid" 2>/dev/null; then kill "$tpid"; bad "T-OV-TAIL-FIFO hook blocked on a FIFO transcript"; else ok "T-OV-TAIL-FIFO non-regular transcript refused without blocking"; fi
+
+# T-OV-FAILOPEN: a broken turns/ path never changes the legacy path or stdout.
+new_root ov10
+mkdir -p "$R/.dev/attention"      # new_root creates only .dev/forge-broker; without this the redirect fails and turns/ is created normally
+printf 'not a dir' > "$R/.dev/attention/turns"
+o1=$(up 0 '{"prompt":"still works"}'); o2=$(st 0 '{"last_assistant_message":"still answers"}')
+ov <<PY && ok "T-OV-FAILOPEN bookkeeping failure: legacy prompt/stop written, zero stdout" || bad "T-OV-FAILOPEN"
+import sys; sys.path.insert(0, sys.argv[2]); from ovlib import *
+root = sys.argv[1]
+assert "$o1$o2" == ""
+p, s = rec(root, "prompt.forge-x.json"), rec(root, "stop.forge-x.json")
+assert p["prompt_snippet"] == "still works" and "capture_id" not in p
+assert s["snippet"] == "still answers" and "capture_id" not in s
+PY
+
+# T-OV-LOCK: a held incarnation lock bounds the wait (~2 s) and skips bookkeeping.  [PROBE A7]
+# Timing is measured RELATIVE to an unlocked baseline: the orchestrator-host observe subprocess
+# runs on every pane-0 event and its cost varies by host.
+new_root ov11b
+b0=$(python3 -c 'import time;print(time.time())'); up 0 '{"prompt":"baseline"}'; b1=$(python3 -c 'import time;print(time.time())')
+new_root ov11
+mkdir -p "$R/.dev/attention/turns"
+LK="$R/.dev/attention/turns/lock.$(python3 -c 'import sys;sys.path.insert(0,sys.argv[1]);from ovlib import inc_key;print(inc_key(sys.argv[2]))' "$WORK" "$R").txt"
+python3 -c 'import fcntl,os,sys,time;fd=os.open(sys.argv[1],os.O_WRONLY|os.O_CREAT,0o600);fcntl.flock(fd,fcntl.LOCK_EX);open(sys.argv[2],"w").close();time.sleep(30)' "$LK" "$WORK/locked" & lpid=$!
+for _ in $(seq 1 30); do [ -f "$WORK/locked" ] && break; sleep 0.1; done
+t0=$(python3 -c 'import time;print(time.time())'); up 0 '{"prompt":"under lock"}'
+t1=$(python3 -c 'import time;print(time.time())'); kill "$lpid" 2>/dev/null; wait "$lpid" 2>/dev/null
+ov <<PY && ok "T-OV-LOCK held lock: bounded extra wait (<3 s over baseline), legacy prompt written, no turn" || bad "T-OV-LOCK"
+import sys; sys.path.insert(0, sys.argv[2]); from ovlib import *
+root = sys.argv[1]
+extra = ($t1 - $t0) - ($b1 - $b0)
+assert extra < 3.0, extra
+assert turns(root) == [] and rec(root, "prompt.forge-x.json")["prompt_snippet"] == "under lock"
+PY
+
+# T-OV-PERM: exact identity on pane-0 permission records; zero stdout; legacy seam unchanged.
+new_root ov12
+o=$(printf '{"tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Pick?","options":[{"label":"A"},{"label":"B"}]}]}}' \
+    | FORGE_CC_PANE_META="$(meta6 0 "$R")" "$HOOK" permissionrequest)
+printf '{"message":"needs attention"}' | FORGE_CC_PANE_META="$(meta6 0 "$R")" "$HOOK" notification
+printf '{"tool_name":"Bash","tool_input":{"command":"ls"}}' | FORGE_CC_PANE_META="$(meta 0 "$R")" "$HOOK" permissionrequest
+ov <<PY && ok "T-OV-PERM perm/notify carry session_id+session_created+emitted_at_precise; 4-field perm does not" || bad "T-OV-PERM"
+import sys, glob, json; sys.path.insert(0, sys.argv[2]); from ovlib import *
+root = sys.argv[1]
+assert "$o" == ""
+recs = [json.load(open(p)) for p in glob.glob(root + "/.dev/attention/perm.forge-x.*.json")]
+ask = [r for r in recs if r["tool_name"] == "AskUserQuestion"][0]
+bash = [r for r in recs if r["tool_name"] == "Bash"][0]
+assert ask["session_id"] == "\$7" and ask["session_created"] == "1700000000" and ask["emitted_at_precise"]
+assert ask["question_options"] == ["A", "B"] and ask["question_count"] == 1
+assert not ({"session_id", "session_created", "emitted_at_precise"} & set(bash))
+n = rec(root, "notify.forge-x.json"); assert n["session_id"] == "\$7"
+assert current(root)["open_perms"] == ["perm.forge-x.%s.json" % ask["command_hash"]]   # exact perm only
+PY
+
+# T-OV-WORKER: worker panes never write turn records, even with the 6-field seam.
+new_root ov13
+printf '{"prompt":"worker turn"}' | FORGE_CC_PANE_META="$(meta6 1 "$R")" "$HOOK" userpromptsubmit
+test ! -e "$R/.dev/attention/turns" && ok "T-OV-WORKER pane 1 writes no turns/" || bad "T-OV-WORKER worker wrote turns/"
+
 echo "═══ PASS: $PASS  FAIL: $FAIL ═══"; [ "$FAIL" -eq 0 ]
