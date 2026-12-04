@@ -298,6 +298,134 @@ class FleetSnapshot(Strict):
     spawn_roots: list[SpawnRoot] = Field(default_factory=list)
 
 
+# ── orchestrator view (command-center-orchestrator-view, plan Step 4) ─────────
+
+
+class TextState(str, enum.Enum):
+    FULL = "full"
+    TRUNCATED = "truncated"
+    SNIPPET = "snippet"
+    UNAVAILABLE = "unavailable"
+    #: A legacy reply whose truncation metadata was overwritten (rule 1 at the top of this
+    #: file: an unknown is a real state, never a defaulted "full").
+    UNKNOWN = "unknown"
+
+
+class TranscriptRole(str, enum.Enum):
+    OWNER = "owner"
+    ORCHESTRATOR = "orchestrator"
+    SENDER = "sender"
+
+
+class TranscriptOrigin(str, enum.Enum):
+    DISPATCH = "dispatch"
+    TERMINAL = "terminal"
+    LEGACY = "legacy"
+
+
+class DeliveryState(str, enum.Enum):
+    ACCEPTED = "accepted"           # a validated prompt/turn link proves pane 0 received it
+    QUEUED = "queued"               # bridge delivery succeeded; acceptance not yet proved
+    UNCONFIRMED = "unconfirmed"     # staged, interrupted, ambiguous or legacy
+    FAILED = "failed"               # known injection failure
+
+
+class TranscriptMessage(Strict):
+    message_id: str = Field(max_length=128)
+    role: TranscriptRole
+    sender_label: str | None = Field(default=None, max_length=64)
+    text: str = ""
+    text_state: TextState
+    #: Writer-stamped occurrence time; None means UNKNOWN (legacy overwrite), never "now".
+    occurred_at: str | None = None
+    time_uncertain: bool = False
+    #: A stable id tie-break never proves order; this flags items whose order is a guess.
+    order_uncertain: bool = False
+    turn_id: str | None = None
+    dispatch_ids: list[str] = Field(default_factory=list)
+    origin: TranscriptOrigin
+    delivery: DeliveryState | None = None
+    association: Literal["proved", "unresolved", "legacy"] = "proved"
+    turn_state: Literal["working", "complete", "incomplete"] | None = None
+    identity: Literal["exact", "limited"] = "exact"
+    #: Opaque, lexicographically sortable; the client merges pages on message_id + sort_key.
+    sort_key: str = Field(max_length=160)
+
+    @field_validator("text")
+    @classmethod
+    def _bounded_text(cls, value: str) -> str:
+        if len(value.encode("utf-8")) > TEXT_MAX_BYTES:
+            raise ValueError("message text exceeds %d bytes" % TEXT_MAX_BYTES)
+        return value
+
+
+class AwaitingOwner(Strict):
+    kind: Literal["message", "ask", "terminal"]
+    text: str = Field(max_length=4096)
+    pane_label: str | None = Field(default=None, max_length=64)
+    question: str | None = Field(default=None, max_length=4096)
+    options: list[Annotated[str, Field(max_length=60)]] = Field(default_factory=list, max_length=8)
+    question_count: int | None = None
+    tool_name: str | None = Field(default=None, max_length=64)
+    command: str | None = Field(default=None, max_length=300)
+    ask_key: Handle | None = None
+    evidence: Literal["exact", "limited", "board", "record"] = "exact"
+    detail: str = Field(default="", max_length=400)
+
+
+class StageProgress(Strict):
+    phase: Literal["running", "returned", "pending", "completed", "unconfirmed"]
+    text: str = Field(max_length=400)
+    slug: str | None = None
+    stage: str | None = None
+    worker: str | None = None
+    started_at: str | None = None
+    source_at: str | None = None
+    fresh: bool = True
+
+
+class LatestUpdate(Strict):
+    text: str = Field(max_length=4096)
+    occurred_at: str | None = None
+    age: str | None = None
+    text_state: TextState
+    #: True while a NEWER turn is open: the UI labels this "Last completed turn".
+    predates_open_turn: bool = False
+    association: Literal["proved", "unresolved", "legacy"] = "proved"
+    legacy: bool = False
+
+
+class OrchestratorSummary(Strict):
+    state: Literal["queued", "working", "waiting_owner", "waiting_terminal", "idle", "unknown"]
+    activity: str = Field(max_length=400)
+    progress: StageProgress | None = None
+    latest_update: LatestUpdate | None = None
+    awaiting_owner: list[AwaitingOwner] = Field(default_factory=list)
+    queued_count: int = 0
+    evidence_at: str | None = None
+    fresh: bool = False
+    evidence: Literal["exact", "legacy", "none"] = "none"
+
+
+class TranscriptPage(Strict):
+    messages: list[TranscriptMessage] = Field(default_factory=list)
+    has_older: bool = False
+    older_cursor: Handle | None = None
+    coverage: Literal["complete", "retained", "loading"]
+    coverage_note: str
+    transcript_revision: str
+
+
+class OrchestratorView(Strict):
+    summary: OrchestratorSummary
+    transcript_messages: int = 0
+    transcript_coverage: Literal["complete", "retained", "loading"] = "loading"
+    transcript_coverage_note: str = ""
+    #: Changes only on material content/delivery/coverage changes — never on a bare poll.
+    transcript_revision: str = "0" * 16
+    collection: Literal["ok", "stale"] = "ok"
+
+
 class SessionDetailView(Strict):
     revision: int
     generated_at: str
@@ -319,6 +447,11 @@ class SessionDetailView(Strict):
     #: a separate /ack-scope route would be a sixth GET the plan does not authorise.
     ack_scope: "AckScope | None" = None
     ack_scopes: dict[str, "AckScope"] = Field(default_factory=dict)
+    #: command-center-orchestrator-view: the owner-facing Summary plus transcript revision and
+    #: coverage. Dialogue is NOT carried on this two-second route (4 KiB excerpt + bounded
+    #: obligations only); it is paged through GET /api/sessions/{key}/transcript. None only when
+    #: the projection itself failed for this session.
+    orchestrator: OrchestratorView | None = None
 
 
 # ── requests ─────────────────────────────────────────────────────────────────

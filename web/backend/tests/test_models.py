@@ -63,3 +63,21 @@ def test_source_state_has_a_distinct_value_for_every_failure_mode():
     assert {s.value for s in SourceState} == {
         "ok", "stale", "unavailable", "oversized", "malformed", "absent"
     }
+
+
+def test_the_orchestrator_view_is_on_the_detail_contract():
+    from forge_web.models import TranscriptMessage
+    props = SessionDetailView.model_json_schema()["properties"]
+    assert "orchestrator" in props
+    with pytest.raises(ValidationError):
+        TranscriptMessage(message_id="m", role="owner", text="x" * (65 * 1024), text_state="full",
+                          origin="terminal", sort_key="k")
+    with pytest.raises(ValidationError):
+        TranscriptMessage(message_id="m", role="owner", text="", text_state="full", origin="terminal",
+                          sort_key="k", surprise=1)
+
+
+def test_awaiting_owner_bounds_its_options():
+    from forge_web.models import AwaitingOwner
+    with pytest.raises(ValidationError):
+        AwaitingOwner(kind="terminal", text="t", options=["o"] * 9)

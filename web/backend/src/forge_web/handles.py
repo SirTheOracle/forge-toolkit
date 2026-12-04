@@ -40,6 +40,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import threading
 import time
 import uuid
 from collections import OrderedDict
@@ -108,6 +109,9 @@ class HandleTable:
         self._max = maxsize
         self._clock = clock
         self._entries: OrderedDict[str, _Entry] = OrderedDict()
+        #: issue/resolve run on the event loop, the collector executor AND (transcript cursors)
+        #: the GET threadpool; one re-entrant lock keeps the OrderedDict consistent.
+        self._lock = threading.RLock()
         self.evicted = 0
         self.expired = 0
 
@@ -124,13 +128,18 @@ class HandleTable:
         key = self.compute_key(kind, session_key, natural_id, version)
         ref = ObjectRef(kind=kind, session_key=session_key, natural_id=natural_id,
                         version=version, payload=dict(payload or {}))
-        now = self._clock()
-        self._entries[key] = _Entry(ref=ref, touched=now)
-        self._entries.move_to_end(key)
-        self._sweep(now)
+        with self._lock:
+            now = self._clock()
+            self._entries[key] = _Entry(ref=ref, touched=now)
+            self._entries.move_to_end(key)
+            self._sweep(now)
         return key
 
     def resolve(self, key: str, *, expect_kind: str | None = None) -> ObjectRef:
+        with self._lock:
+            return self._resolve_locked(key, expect_kind)
+
+    def _resolve_locked(self, key: str, expect_kind: str | None) -> ObjectRef:
         now = self._clock()
         self._sweep(now)
         entry = self._entries.get(key)

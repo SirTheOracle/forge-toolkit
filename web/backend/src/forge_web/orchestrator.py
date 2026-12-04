@@ -1,0 +1,892 @@
+"""Orchestrator-centric session view (command-center-orchestrator-view, plan Steps 5-6).
+
+READ-ONLY. Builds, per PHYSICAL session (root + name + `$N` + created), a bounded conversation
+index from the writer-owned records under `.dev/attention/` and projects the owner-facing Summary.
+Nothing here writes a file, spawns a process or reads a directory on a GET path: the collector
+calls `ConversationIndex.refresh()` on its tick and publishes an immutable snapshot; the transcript
+route pages that snapshot and reads only the named, validated payload files.
+
+Evidence classes (rule 2): EXACT records carry `session_id` + `session_created` equal to the live
+`$N` / creation stamp. LIMITED records carry neither but match name + physical root and are stamped
+strictly after creation. Anything else - another incarnation, another root, a stamp at or before
+creation - is excluded. A LIMITED record never proves exact identity, current activity or delivery.
+"""
+from __future__ import annotations
+
+import datetime
+import hashlib
+import json
+import os
+import re
+import time
+from dataclasses import dataclass, field
+from typing import Any
+
+from . import readers
+from .discovery import LiveSession
+from .handles import HandleError, HandleTable
+from .models import (
+    AskCard,
+    AwaitingOwner,
+    BoardItem,
+    DeliveryState,
+    FeedEntry,
+    FeedSource,
+    LatestUpdate,
+    OrchestratorSummary,
+    OrchestratorView,
+    StageFacts,
+    StageProgress,
+    TextState,
+    TranscriptMessage,
+    TranscriptOrigin,
+    TranscriptPage,
+    TranscriptRole,
+)
+
+# ── bounds (plan Step 6) ─────────────────────────────────────────────────────
+NEWEST_PAGE_MESSAGES = 20
+NEWEST_PAGE_BYTES = 64 * 1024
+OLDER_PAGE_MESSAGES = 100
+OLDER_PAGE_BYTES = 512 * 1024
+MESSAGE_TEXT_MAX = 64 * 1024
+SUMMARY_EXCERPT_BYTES = 4 * 1024
+RECORD_MAX = 64 * 1024             # a turn/current/dispatch/prompt/stop/perm record is small
+LIVENESS_S = 600                   # plan Step 5.3: ten minutes
+TURN_NAMES_PER_TICK = 64
+ATTENTION_NAMES_PER_TICK = 128
+INDEX_MAX = 2000                   # per physical session; the coverage note says when it bites
+PERM_NAMES_PER_TICK = 16           # current pane-0 permission files (hook pointer list) read FIRST every tick
+MILESTONES_MAX = 32                # latest corroborated DISPATCH/CALLBACK per (slug, stage, kind)
+PERM_FRESH_S = 7 * 86400           # parity with bin/forge-watch ZOMBIE_AGE_S
+TTL_S = float(os.environ.get("FORGE_ATTENTION_TTL_D", "7") or 7) * 86400
+
+CAPTURE_RE = re.compile(r"^t\d{8}T\d{12}Z-[0-9a-f]{8}$")
+TURN_NAME_RE = re.compile(r"^turn\.(t\d{8}T\d{12}Z-[0-9a-f]{8})\.json$")
+DISPATCH_NAME_RE = re.compile(r"^dispatch-([A-Za-z0-9._-]{1,96})\.json$")   # message_id <= 128
+DID_RE = re.compile(r"^[A-Za-z0-9._-]{1,96}$")
+SID_RE = re.compile(r"^\$\d+$")
+WORKER_PANE_RE = re.compile(r" p(\d+) — ")
+# LOCKSTEP (3 copies): bin/forge-watch _HARNESS_TAG, bin/forge-cc-hook _HARNESS_TAG, here.
+# Pinned by tests/forge-cc/run.sh "orchestrator-view: harness tag lockstep".
+_HARNESS_TAG = re.compile(
+    r'^<(ta«redacted»|task-notification|agent-message|system-reminder'
+    r'|command-name|local-command)')
+
+PAYLOAD_DIR = os.path.join(".dev", "attention", "payloads")
+
+
+def inc_key(root: str, name: str, sid: str, created: str) -> str:
+    """LOCKSTEP: bin/forge-cc-hook INC_KEY (the per-incarnation current-reference name)."""
+    return hashlib.sha256("\x00".join((root, name, sid, created)).encode("utf-8")).hexdigest()[:16]
+
+
+def _epoch(stamp: Any) -> float | None:
+    if not isinstance(stamp, str) or not stamp:
+        return None
+    try:
+        parsed = datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed.timestamp() if parsed.tzinfo is not None else None
+
+
+def _iso(epoch: float | None) -> str | None:
+    if epoch is None:
+        return None
+    return datetime.datetime.fromtimestamp(epoch, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _hhmm(epoch: float) -> str:
+    return datetime.datetime.fromtimestamp(epoch, datetime.timezone.utc).strftime("%H:%M")
+
+
+def _ago(seconds: float) -> str:
+    seconds = max(0, int(seconds))
+    if seconds < 60:
+        return "%ds ago" % seconds
+    if seconds < 3600:
+        return "%dm ago" % (seconds // 60)
+    if seconds < 86400:
+        return "%dh ago" % (seconds // 3600)
+    return "%dd ago" % (seconds // 86400)
+
+
+def clip_utf8(text: str, cap: int) -> tuple[str, bool]:
+    raw = text.encode("utf-8")
+    if len(raw) <= cap:
+        return text, False
+    return raw[:cap].decode("utf-8", "ignore"), True
+
+
+def identity_of(record: Any, session: LiveSession, *stamps: str) -> str | None:
+    """'exact' | 'limited' | None (excluded). Rule 2."""
+    if not isinstance(record, dict):
+        return None
+    if record.get("session") != session.name:
+        return None
+    if os.path.realpath(str(record.get("root") or "")) != os.path.realpath(session.root):
+        return None
+    sid, created = record.get("session_id"), record.get("session_created")
+    for key in ("incarnation", "session_incarnation"):
+        if record.get(key) is not None and str(record.get(key)) != session.created:
+            return None
+    if sid is not None or created is not None:
+        if str(sid) == session.session_id and str(created) == session.created:
+            return "exact"
+        return None
+    if not session.created.isdigit():
+        return None
+    for key in stamps:
+        at = _epoch(record.get(key))
+        if at is not None:
+            return "limited" if at > int(session.created) else None
+    return None
+
+
+def _read_record(path: str) -> tuple[str, Any]:
+    result = readers.read_json(path, RECORD_MAX)
+    return result.state, (result.data if result.state == "ok" else None)
+
+
+# ── index items ──────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class _Item:
+    """One renderable message. Body text is NOT held here; the page read loads it."""
+
+    message_id: str
+    role: str
+    sender_label: str | None
+    payload_rel: str | None          # validated relative path under .dev/attention/payloads
+    inline_text: str | None          # only for legacy snippets that have no payload
+    text_state: str
+    occurred_at: str | None
+    epoch: float                     # sort time; legacy unknown times sort by their record mtime
+    seq: int                         # 0 = owner/sender side, 1 = assistant side of one turn
+    time_uncertain: bool
+    order_uncertain: bool
+    turn_id: str | None
+    dispatch_ids: tuple[str, ...]
+    origin: str
+    delivery: str | None
+    association: str
+    turn_state: str | None
+    identity: str
+    material: str                    # what the revision hashes
+
+    @property
+    def sort_key(self) -> str:
+        return "%020.6f|%d|%s" % (self.epoch, self.seq, self.message_id)
+
+
+@dataclass(frozen=True)
+class Published:
+    """Immutable; swapped by reference. Everything a GET needs and nothing more."""
+
+    root: str
+    items: tuple[_Item, ...]
+    revision: str
+    coverage: str                    # complete | retained | loading
+    coverage_note: str
+    epoch: int                       # index generation; a cursor from another epoch is refused
+    open_turn: dict[str, Any] | None
+    turns: tuple[dict[str, Any], ...]          # validated non-harness turn records, oldest first
+    #: completed notification-started turns that carry a reply (O6). Kept OUT of `turns` so they
+    #: can never set or clear a question, prove a dispatch link or count as owner activity.
+    harness_replies: tuple[dict[str, Any], ...]
+    harness_open: bool
+    perms: tuple[dict[str, Any], ...]          # validated pane-0 permission records
+    notify: dict[str, Any] | None
+    prompt: dict[str, Any] | None
+    stop: dict[str, Any] | None
+    dispatches: tuple[dict[str, Any], ...]
+    accepted: frozenset[str] = frozenset()     # dispatch ids the transcript renders as accepted
+
+
+@dataclass
+class ConversationIndex:
+    session: LiveSession
+    turns: dict[str, dict[str, Any]] = field(default_factory=dict)     # filename -> record
+    dispatches: dict[str, dict[str, Any]] = field(default_factory=dict)
+    perms: dict[str, dict[str, Any]] = field(default_factory=dict)
+    malformed: set[str] = field(default_factory=set)
+    turn_pass_done: bool = False
+    attention_pass_done: bool = False
+    turn_seen: set[str] = field(default_factory=set)
+    attention_seen: set[str] = field(default_factory=set)
+    cap_hit: bool = False
+    epoch: int = field(default_factory=time.monotonic_ns)
+    published: Published | None = None
+    #: Plan Step 7 "store only the latest corroborated milestones per run": the newest
+    #: session-proved bridge DISPATCH / CALLBACK per (slug, stage, kind), so stage progress
+    #: survives the bounded diagnostic feed rotating the event out.
+    milestones: dict[tuple[str, str, str], FeedEntry] = field(default_factory=dict)
+
+    @property
+    def key(self) -> str:
+        return self.session.root + "\x00" + self.session.identity_version
+
+    # -- refresh (collector thread only) ----------------------------------------------------
+
+    def refresh(self) -> Published:
+        s = self.session
+        adir = os.path.join(s.root, ".dev", "attention")
+        tdir = os.path.join(adir, "turns")
+        # Priority reads every tick: the current reference, its turn, prompt/stop/notify.
+        current = None
+        state, rec = _read_record(os.path.join(tdir, "current.%s.json" % inc_key(
+            os.path.realpath(s.root), s.name, s.session_id, s.created)))
+        if state == "ok" and identity_of(rec, s, "updated_at") == "exact" \
+                and rec.get("schema") == "cc-orchestrator-current/1":
+            current = rec
+            for ref in [current.get("capture_id")] + [r.get("capture_id") for r in
+                                                      (current.get("recent") or []) if isinstance(r, dict)]:
+                if isinstance(ref, str) and CAPTURE_RE.match(ref):
+                    self._load_turn(tdir, "turn.%s.json" % ref)
+        # Current permission files FIRST (rule 1: "prioritize ... current permission files"):
+        # the hook keeps a bounded pointer list on the current reference, so no directory is
+        # listed. Limited (pre-6-field) permission records are still found by the rotation.
+        perm_name_re = re.compile(r"^perm\.%s\.[0-9a-f]{8}\.json$" % re.escape(s.name))
+        for name in ((current or {}).get("open_perms") or [])[:PERM_NAMES_PER_TICK]:
+            if isinstance(name, str) and perm_name_re.match(name):
+                self._load_perm(adir, name)           # missing -> dropped by the re-stat below
+        # Bounded rotation over turns/ and the top-level attention dir.
+        names = readers.rotating_names(tdir, TURN_NAMES_PER_TICK, "turns:" + self.key)
+        for name in names:
+            self.turn_seen.add(name)
+            if TURN_NAME_RE.match(name):
+                self._load_turn(tdir, name)
+        if len(names) < TURN_NAMES_PER_TICK:
+            self._end_pass(self.turns, tdir, self.turn_seen)
+            self.turn_pass_done = True
+        names = readers.rotating_names(adir, ATTENTION_NAMES_PER_TICK, "orch:" + self.key)
+        for name in names:
+            self.attention_seen.add(name)
+            if DISPATCH_NAME_RE.match(name):
+                self._load_dispatch(adir, name)
+            elif name.startswith("perm.%s." % s.name) and name.endswith(".json"):   # _load_perm checks the exact name
+                self._load_perm(adir, name)
+        if len(names) < ATTENTION_NAMES_PER_TICK:
+            self._end_pass(self.dispatches, adir, self.attention_seen)
+            self._end_pass(self.perms, adir, self.attention_seen)
+            self.attention_pass_done = True
+        # Re-stat cached perms every tick: a resolved permission (posttooluse archives it) must
+        # disappear on the next tick, not after a full rotation.
+        for name in list(self.perms):
+            if not os.path.isfile(os.path.join(adir, name)):
+                self.perms.pop(name, None)
+        prompt = self._lww(adir, "prompt")
+        stop = self._lww(adir, "stop")
+        notify = self._lww(adir, "notify")
+        self.published = self._build(current, prompt, stop, notify)
+        return self.published
+
+    def note_milestones(self, entries: list[FeedEntry]) -> list[FeedEntry]:
+        """Record the newest corroborated milestones and return the feed for project_view:
+        the recent entries newest-first (observation order, unchanged) followed by any stored
+        milestone the bounded feed no longer holds."""
+        for e in entries:
+            if (e.source == FeedSource.EVENT_LOG and e.session_proof
+                    and e.kind in ("DISPATCH", "CALLBACK") and e.slug and e.stage):
+                k = (e.slug, e.stage, e.kind)
+                old = self.milestones.get(k)
+                if old is None or (_epoch(e.occurred_at) or 0.0) >= (_epoch(old.occurred_at) or 0.0):
+                    self.milestones[k] = e
+        if len(self.milestones) > MILESTONES_MAX:
+            keep = sorted(self.milestones.items(), key=lambda kv: _epoch(kv[1].occurred_at) or 0.0)
+            self.milestones = dict(keep[-MILESTONES_MAX:])
+        recent = list(reversed(entries))
+        ids = {e.entry_id for e in recent}
+        older = sorted((m for m in self.milestones.values() if m.entry_id not in ids),
+                       key=lambda m: _epoch(m.occurred_at) or 0.0, reverse=True)
+        return recent + older
+
+    def _end_pass(self, cache: dict[str, Any], directory: str, seen: set[str]) -> None:
+        # Prune only entries whose file is GONE (an entry merely not yet revisited stays).
+        for name in list(cache):
+            if name not in seen and not os.path.isfile(os.path.join(directory, name)):
+                cache.pop(name, None)
+        seen.clear()
+
+    def _admit(self, cache: dict[str, Any], name: str) -> bool:
+        if name in cache or len(self.turns) + len(self.dispatches) < INDEX_MAX:
+            return True
+        self.cap_hit = True
+        return False
+
+    def _load_turn(self, tdir: str, name: str) -> None:
+        match = TURN_NAME_RE.match(name)
+        if not match or not self._admit(self.turns, name):
+            return
+        state, rec = _read_record(os.path.join(tdir, name))
+        if state == "absent":
+            self.turns.pop(name, None)
+            self.malformed.discard(name)
+            return
+        if (state != "ok" or not isinstance(rec, dict)
+                or rec.get("schema") != "cc-orchestrator-turn/1"
+                or rec.get("kind") != "orchestrator-turn"
+                or rec.get("capture_id") != match.group(1)
+                or str(rec.get("pane_index")) != "0"
+                or rec.get("state") not in ("working", "complete", "incomplete")
+                or identity_of(rec, self.session, "started_at") != "exact"):
+            if state != "ok" or (isinstance(rec, dict) and rec.get("session") == self.session.name):
+                self.malformed.add(name)      # ours but invalid: a coverage gap, not silence
+            self.turns.pop(name, None)
+            return
+        self.malformed.discard(name)
+        self.turns[name] = rec
+
+    def _load_dispatch(self, adir: str, name: str) -> None:
+        did = DISPATCH_NAME_RE.match(name).group(1)
+        if not self._admit(self.dispatches, name):
+            return
+        state, rec = _read_record(os.path.join(adir, name))
+        if state == "absent":
+            self.dispatches.pop(name, None)
+            return
+        if (state != "ok" or not isinstance(rec, dict) or rec.get("schema") != "cc-dispatch/1"
+                or rec.get("dispatch_id") != did or str(rec.get("target_pane", 0)) != "0"):
+            self.dispatches.pop(name, None)
+            return
+        ident = identity_of(rec, self.session, "dispatched_at")
+        if ident is None:
+            self.dispatches.pop(name, None)
+            return
+        self.dispatches[name] = {**rec, "_identity": ident}
+
+    def _load_perm(self, adir: str, name: str) -> None:
+        state, rec = _read_record(os.path.join(adir, name))
+        # forge-cc-hook envelope: event = hook name ("permissionrequest"), variant = "permission".
+        if not re.match(r"^perm\.%s\.[0-9a-f]{8}\.json$" % re.escape(self.session.name), name):
+            self.perms.pop(name, None)                # another session's prefix or a stray name
+            return
+        if state != "ok" or not isinstance(rec, dict) or rec.get("variant") != "permission" \
+                or rec.get("schema") != "cc-attention/1" or rec.get("event") != "permissionrequest" \
+                or str(rec.get("pane_index", "0")) != "0" or rec.get("role", "orchestrator") != "orchestrator":
+            self.perms.pop(name, None)
+            return
+        ident = identity_of(rec, self.session, "emitted_at")
+        if ident is None:
+            self.perms.pop(name, None)
+            return
+        self.perms[name] = {**rec, "_identity": ident}
+
+    def _lww(self, adir: str, kind: str) -> dict[str, Any] | None:
+        state, rec = _read_record(os.path.join(adir, "%s.%s.json" % (kind, self.session.name)))
+        if state != "ok":
+            return None
+        ident = identity_of(rec, self.session, "emitted_at")
+        return {**rec, "_identity": ident} if ident else None
+
+    # -- build ------------------------------------------------------------------------------
+
+    def _payload_ok(self, rel: Any, expected: str) -> str | None:
+        """Only the exact derived name, contained under .dev, regular file (read checks type)."""
+        if not isinstance(rel, str) or rel != os.path.join(PAYLOAD_DIR, expected):
+            return None
+        path = os.path.join(self.session.root, rel)
+        return rel if readers.contained(self.session.root, path) else None
+
+    def _build(self, current, prompt, stop, notify) -> Published:
+        s = self.session
+        turns = sorted(self.turns.values(), key=lambda r: (_epoch(r.get("started_at")) or 0.0,
+                                                          r.get("capture_id")))
+        dispatches = {r["dispatch_id"]: r for r in self.dispatches.values() if not r.get("dry_run")}
+        items: list[_Item] = []
+        accepted: set[str] = set()
+        captured_dispatch_text: set[str] = set()
+        missing_bodies = 0
+        for t in turns:
+            if t.get("origin") == "harness":
+                continue
+            for did in t.get("dispatch_ids") or []:
+                if isinstance(did, str):
+                    accepted.add(did)
+                    if t.get("state") == "complete" and t.get("assistant_payload"):
+                        captured_dispatch_text.add(did)
+        if (prompt and prompt.get("_identity") == "exact"
+                and not _HARNESS_TAG.match(str(prompt.get("prompt_snippet") or "").lstrip())):
+            for did in prompt.get("dispatch_ids") or []:
+                if isinstance(did, str):
+                    accepted.add(did)
+
+        for did, d in dispatches.items():
+            at = _epoch(d.get("dispatched_at_precise")) or _epoch(d.get("dispatched_at"))
+            rel = self._payload_ok(d.get("display_path"), "display.%s.txt" % did)
+            legacy_record = "delivery" not in d
+            if did in accepted:
+                delivery = "accepted"
+            elif d.get("delivery") in ("queued", "unconfirmed", "failed"):
+                delivery = d["delivery"]
+            else:
+                delivery = "unconfirmed"
+            sender = str(d.get("sender") or "")
+            if rel is None:
+                missing_bodies += 0 if legacy_record else 1
+            items.append(_Item(
+                message_id="d:" + did, role="owner" if sender == "seat" else "sender",
+                sender_label=None if sender == "seat" else (sender[:64] or "unknown sender"),
+                payload_rel=rel, inline_text=None if rel else str(d.get("instruction_snippet") or ""),
+                text_state=(str(d.get("display_state") or "full") if rel else
+                            ("snippet" if d.get("instruction_snippet") else "unavailable")),
+                occurred_at=_iso(at), epoch=at or 0.0, seq=0,
+                time_uncertain=d.get("dispatched_at_precise") is None,
+                order_uncertain=d.get("dispatched_at_precise") is None,
+                turn_id=None, dispatch_ids=(did,), origin="dispatch", delivery=delivery,
+                association="legacy" if legacy_record else "proved", turn_state=None,
+                identity=d["_identity"], material="d|%s|%s|%s" % (did, delivery, rel)))
+
+        for t in turns:
+            origin = t.get("origin")
+            if origin == "harness" and not (t.get("state") == "complete" and t.get("assistant_payload")):
+                continue               # rule 6: a notification with no reply is not conversation
+            # Operator decision O6 (2026-12-03): the REPLY of a notification-started turn is shown
+            # as an unpaired orchestrator message. The notification text itself is never stored
+            # as owner text (the hook writes no owner payload for it) and is never shown.
+            cid = t["capture_id"]
+            started = _epoch(t.get("started_at"))
+            if origin == "terminal":
+                rel = self._payload_ok(t.get("owner_payload"), "turn.%s.owner.txt" % cid)
+                if rel is None:
+                    missing_bodies += 1
+                items.append(_Item(
+                    message_id="t:%s:owner" % cid, role="owner", sender_label=None,
+                    payload_rel=rel, inline_text=None,
+                    text_state=str(t.get("owner_text_state") or "full") if rel else "unavailable",
+                    occurred_at=t.get("started_at"), epoch=started or 0.0, seq=0,
+                    time_uncertain=False, order_uncertain=bool(t.get("overlap")),
+                    turn_id=cid, dispatch_ids=tuple(t.get("dispatch_ids") or ()),
+                    origin="terminal", delivery=None, association="proved",
+                    turn_state=t.get("state"), identity="exact",
+                    material="o|%s|%s|%s" % (cid, t.get("state"), t.get("owner_bytes"))))
+            if t.get("state") == "complete" or origin == "unmatched_stop":
+                done = _epoch(t.get("completed_at")) or started
+                rel = self._payload_ok(t.get("assistant_payload"), "turn.%s.assistant.txt" % cid)
+                if rel is None and t.get("assistant_text_state") != "unavailable":
+                    missing_bodies += 1
+                unresolved = origin in ("unmatched_stop", "harness") or t.get("association") == "unresolved"
+                items.append(_Item(
+                    message_id="t:%s:assistant" % cid, role="orchestrator", sender_label=None,
+                    payload_rel=rel, inline_text=None,
+                    text_state=str(t.get("assistant_text_state") or "unavailable") if rel else "unavailable",
+                    occurred_at=t.get("completed_at"), epoch=done or 0.0, seq=1,
+                    time_uncertain=False, order_uncertain=unresolved,
+                    turn_id=None if unresolved else cid,
+                    dispatch_ids=() if unresolved else tuple(t.get("dispatch_ids") or ()),
+                    origin="terminal" if (unresolved or origin == "terminal") else "dispatch",
+                    delivery=None, association="unresolved" if unresolved else "proved",
+                    turn_state=t.get("state"), identity="exact",
+                    material="a|%s|%s|%s" % (cid, t.get("state"), t.get("assistant_bytes"))))
+
+        # Rule 7: legacy reconstruction ONLY for dispatches no captured turn observed. A dispatch a
+        # turn record links is owned by the turn bookkeeping (paired, or kept as unmatched_stop);
+        # the LWW stop.<session>.json may have attributed a different turn's text to it.
+        turn_linked = {did for t in turns if t.get("origin") != "harness"
+                       for did in (t.get("dispatch_ids") or []) if isinstance(did, str)}
+        legacy = 0
+        stop_matched = set()
+        if stop and stop.get("_identity"):
+            stop_matched = {d for d in stop.get("response_dispatch_ids") or [] if isinstance(d, str)}
+        for did, d in dispatches.items():
+            if did in turn_linked or did in captured_dispatch_text or not DID_RE.match(did):
+                continue
+            rel = os.path.join(PAYLOAD_DIR, "response.%s.txt" % did)
+            path = os.path.join(s.root, rel)
+            if not readers.contained(s.root, path) or not os.path.isfile(path):
+                continue
+            legacy += 1
+            matched = did in stop_matched
+            at = _epoch(stop.get("emitted_at")) if matched else None
+            items.append(_Item(
+                message_id="r:" + did, role="orchestrator", sender_label=None, payload_rel=rel,
+                inline_text=None, text_state=("truncated" if matched and stop.get("truncated")
+                                              else "full" if matched else "unknown"),
+                occurred_at=_iso(at) if at else None,
+                epoch=(at if at else ((_epoch(d.get("dispatched_at")) or 0.0) + 0.000001)), seq=1,
+                time_uncertain=at is None, order_uncertain=True, turn_id=None,
+                dispatch_ids=(did,), origin="legacy", delivery=None, association="legacy",
+                turn_state="incomplete", identity=d["_identity"],
+                material="r|%s|%s" % (did, matched)))
+
+        items.sort(key=lambda i: (i.epoch, i.seq, i.message_id))
+        revision = hashlib.sha256("\n".join(i.material for i in items).encode()).hexdigest()[:16]
+        loading = not (self.turn_pass_done and self.attention_pass_done)
+        reasons = []
+        if legacy:
+            reasons.append("%d reply(ies) reconstructed from legacy records; times and pairing are uncertain" % legacy)
+        if self.malformed:
+            reasons.append("%d malformed turn record(s) skipped" % len(self.malformed))
+        if self.cap_hit:
+            reasons.append("the %d-record index limit was reached; older records are not shown" % INDEX_MAX)
+        if missing_bodies:
+            reasons.append("%d message body(ies) unavailable" % missing_bodies)
+        if s.created.isdigit() and time.time() - int(s.created) > TTL_S:
+            reasons.append("this session is older than the %d-day attention retention window" % int(TTL_S // 86400))
+        coverage = "loading" if loading else ("retained" if reasons else "complete")
+        note = ("Still loading retained history." if loading else
+                ("Retained transcript: " + "; ".join(reasons) + "." if reasons else
+                 "Beginning of this session."))
+        open_turn = None
+        if current and current.get("state") == "working":
+            ref = current.get("capture_id")
+            open_turn = next((t for t in turns if t.get("capture_id") == ref
+                              and t.get("state") == "working"), None)
+        harness_open = bool(open_turn and open_turn.get("origin") == "harness")
+        return Published(
+            root=s.root, items=tuple(items), revision=revision, coverage=coverage,
+            coverage_note=note, epoch=self.epoch, open_turn=open_turn,
+            turns=tuple(t for t in turns if t.get("origin") != "harness"),
+            harness_replies=tuple(t for t in turns if t.get("origin") == "harness"
+                                  and t.get("state") == "complete" and t.get("assistant_payload")),
+            harness_open=harness_open,
+            perms=tuple(self.perms.values()), notify=notify, prompt=prompt, stop=stop,
+            dispatches=tuple(dispatches.values()), accepted=frozenset(accepted))
+
+
+# ── transcript pages (plan Step 6) ───────────────────────────────────────────
+
+
+def _message(pub: Published, item: _Item) -> TranscriptMessage:
+    text, state = item.inline_text or "", item.text_state
+    if item.payload_rel:
+        result = readers.read_prefix(os.path.join(pub.root, item.payload_rel), MESSAGE_TEXT_MAX)
+        if result.state == "ok":
+            text, clipped = clip_utf8(result.text or "", MESSAGE_TEXT_MAX)
+            if clipped or result.limit_hit:
+                state = "truncated"
+        else:
+            text, state = "", "unavailable"
+    elif not text:
+        state = "unavailable"
+    return TranscriptMessage(
+        message_id=item.message_id, role=TranscriptRole(item.role), sender_label=item.sender_label,
+        text=text, text_state=TextState(state), occurred_at=item.occurred_at,
+        time_uncertain=item.time_uncertain, order_uncertain=item.order_uncertain,
+        turn_id=item.turn_id, dispatch_ids=list(item.dispatch_ids),
+        origin=TranscriptOrigin("terminal" if item.origin == "unmatched_stop" else item.origin),
+        delivery=DeliveryState(item.delivery) if item.delivery else None,
+        association=item.association, turn_state=item.turn_state, identity=item.identity,
+        sort_key=item.sort_key)
+
+
+def page(pub: Published, handles: HandleTable, session_key: str, server_instance: str,
+         cursor: str | None) -> TranscriptPage:
+    """Keyset pagination over the immutable snapshot. Raises HandleError('cursor_invalid')."""
+    if cursor:
+        try:
+            ref = handles.resolve(cursor, expect_kind="transcript-cursor")
+        except HandleError:
+            raise HandleError("cursor_invalid", "transcript cursor expired or unknown to this "
+                              "server instance; reload the newest page")
+        if (ref.session_key != session_key or ref.payload.get("instance") != server_instance
+                or ref.payload.get("epoch") != str(pub.epoch)):
+            raise HandleError("cursor_invalid", "transcript cursor belongs to another session, "
+                              "incarnation or server instance; reload the newest page")
+        boundary = ref.payload.get("boundary") or ""
+        pool = [i for i in pub.items if i.sort_key < boundary]
+        limit_n, limit_b = OLDER_PAGE_MESSAGES, OLDER_PAGE_BYTES
+    else:
+        pool = list(pub.items)
+        limit_n, limit_b = NEWEST_PAGE_MESSAGES, NEWEST_PAGE_BYTES
+    chosen: list[TranscriptMessage] = []
+    used = 0
+    for item in reversed(pool):
+        if len(chosen) >= limit_n:
+            break
+        msg = _message(pub, item)
+        size = len(msg.text.encode("utf-8"))
+        if chosen and used + size > limit_b:
+            break
+        chosen.append(msg)
+        used += size
+    chosen.reverse()
+    has_older = len(chosen) < len(pool)
+    older = None
+    if has_older and chosen:
+        boundary = chosen[0].sort_key
+        older = handles.issue("transcript-cursor", session_key, boundary, pub.revision,
+                              payload={"boundary": boundary, "instance": server_instance,
+                                       "epoch": str(pub.epoch)})
+    coverage, note = pub.coverage, pub.coverage_note
+    if not has_older and coverage == "complete":
+        note = "Beginning of this session."
+    elif has_older:
+        note = pub.coverage_note if coverage != "complete" else "Older messages available."
+    return TranscriptPage(messages=chosen, has_older=has_older, older_cursor=older,
+                          coverage=coverage, coverage_note=note,
+                          transcript_revision=pub.revision)
+
+
+# ── summary projection (plan Step 5) ─────────────────────────────────────────
+
+
+def _excerpt(pub: Published, rel: str | None) -> tuple[str, bool]:
+    if not rel:
+        return "", False
+    result = readers.read_prefix(os.path.join(pub.root, rel), SUMMARY_EXCERPT_BYTES + 4)
+    if result.state != "ok":
+        return "", False
+    return clip_utf8(result.text or "", SUMMARY_EXCERPT_BYTES)
+
+
+def _sp(**kw: Any) -> StageProgress:
+    # text is built from unbounded slug/stage/worker strings; the model caps it at 400.
+    kw["text"] = str(kw.get("text") or "")[:400]
+    return StageProgress(**kw)
+
+
+def _stage_progress(facts: StageFacts, feed: list[FeedEntry], now: float) -> StageProgress | None:
+    pending = facts.current_pending
+    if pending is None:
+        if facts.last_stage_completed and facts.active_pipeline:
+            return _sp(phase="completed", slug=facts.active_pipeline,
+                                 stage=facts.last_stage_completed, worker=facts.last_worker,
+                                 source_at=facts.context_updated_at,
+                                 text="%s completed for %s (context file)" % (
+                                     facts.last_stage_completed, facts.active_pipeline))
+        return None
+    start = _epoch(pending.timestamp)
+    dispatch = callback = None
+    for entry in feed:                          # newest first (collector passes reversed)
+        if (entry.source != FeedSource.EVENT_LOG or not entry.session_proof
+                or entry.slug != pending.slug or entry.stage != pending.stage):
+            continue
+        at = _epoch(entry.occurred_at)
+        if at is None or start is None or at < start:
+            continue                            # an earlier run of the same stage
+        pts = _epoch(entry.detail.get("pending_timestamp"))
+        if pts is not None and abs(pts - start) > 1:
+            continue                            # bound to another run
+        if entry.kind == "CALLBACK" and callback is None:
+            callback = entry
+        elif entry.kind == "DISPATCH" and dispatch is None:
+            dispatch = entry
+    worker = (dispatch.detail.get("worker") if dispatch else None) or pending.worker
+    src = callback or dispatch
+    source_at = src.occurred_at if src else pending.timestamp
+    fresh = bool(src) and (now - (_epoch(source_at) or 0.0)) <= LIVENESS_S
+    if callback is not None and (dispatch is None or (_epoch(callback.occurred_at) or 0)
+                                 >= (_epoch(dispatch.occurred_at) or 0)):
+        return _sp(phase="returned", slug=pending.slug, stage=pending.stage,
+                             worker=worker, started_at=pending.timestamp, source_at=source_at,
+                             fresh=fresh,
+                             text="%s returned · stage result pending" % pending.stage)
+    if dispatch is not None:
+        age = _ago(now - (start or now))
+        on = (" on %s" % worker) if worker else ""
+        return _sp(phase="running", slug=pending.slug, stage=pending.stage,
+                             worker=worker, started_at=pending.timestamp, source_at=source_at,
+                             fresh=fresh, text="%s is running for %s%s · started %s" % (
+                                 pending.stage, pending.slug, on, age))
+    return _sp(phase="pending", slug=pending.slug, stage=pending.stage,
+                         worker=pending.worker, started_at=pending.timestamp,
+                         source_at=pending.timestamp, fresh=False,
+                         text="%s is pending · running status unconfirmed." % pending.stage)
+
+
+def project_view(pub: Published | None, *, asks: list[AskCard], rows: list[BoardItem],
+                 facts: StageFacts, feed: list[FeedEntry], board_fresh: bool,
+                 now: float | None = None) -> OrchestratorView:
+    now = time.time() if now is None else now
+    if pub is None:
+        return unavailable_view()
+    awaiting: list[AwaitingOwner] = []
+    open_turn = pub.open_turn
+    open_at = _epoch(open_turn.get("started_at")) if open_turn else None
+
+    # ── 1. obligations ───────────────────────────────────────────────────────────
+    stop_at = _epoch(pub.stop.get("emitted_at")) if pub.stop else None
+    last_done = max((_epoch(t.get("completed_at")) or 0.0 for t in pub.turns
+                     if t.get("state") == "complete"), default=0.0)
+    exact_perm = False
+    live_perms: list[tuple[float, dict[str, Any]]] = []
+    for perm in pub.perms:
+        at = _epoch(perm.get("emitted_at_precise")) or _epoch(perm.get("emitted_at"))
+        if at is None or now - at > PERM_FRESH_S:
+            continue
+        if (stop_at is not None and stop_at > at) or last_done > at:
+            continue                            # a later Stop / completion ended the dialog
+        live_perms.append((at, perm))
+    live_perms.sort(key=lambda pair: pair[0])
+    # A pane holds at most ONE open permission dialog (bin/forge-cc-hook states this and supersedes
+    # older worker wperm files). Pane-0 perm files have no supersede step, and a DENIED request is
+    # never archived (posttooluse only fires for a tool that ran), so an older record cannot be the
+    # open dialog once a newer one exists: only the newest is an obligation.
+    for at, perm in live_perms[-1:]:
+        tool = str(perm.get("tool_name") or "")
+        question = perm.get("question_snippet")
+        options = [str(o)[:60] for o in perm.get("question_options") or []][:8]
+        ident = perm["_identity"]
+        exact_perm = exact_perm or ident == "exact"
+        awaiting.append(AwaitingOwner(
+            kind="terminal", pane_label="pane 0", tool_name=tool[:64] or None,
+            command=(str(perm.get("command") or "")[:300] or None),
+            question=question, options=options,
+            question_count=perm.get("question_count") if isinstance(perm.get("question_count"), int) else None,
+            evidence=ident,
+            text=("The orchestrator is asking in the terminal: %s" % question if question
+                  else "The orchestrator needs terminal permission for %s." % (tool or "a tool")),
+            detail="Answer in the terminal. This is not a Forge ask; the browser cannot approve it."
+                   + ("" if ident == "exact" else " (identity limited: no tmux session id on the record)")))
+    if board_fresh:
+        for row in rows:
+            if row.condition != "NEEDS-PERMISSION":
+                continue                        # acked is ignored: ack never dismisses a dialog
+            m = WORKER_PANE_RE.search(row.msg)
+            if m is None or m.group(1) == "0":
+                # Pane-0 dialogs come ONLY from their records above. The watcher writes pane-0
+                # rows as "<label> · <sess> — …" (no pane token), so a row without ` p<N> — `
+                # has no established worker provenance and is not a worker notice (plan 5.1).
+                continue
+            label = "pane %s" % m.group(1)
+            awaiting.append(AwaitingOwner(
+                kind="terminal", pane_label=label, evidence="board",
+                text="A worker (%s) is waiting for terminal permission." % label,
+                detail="Answer in that pane's terminal. Worker notices never mean the orchestrator is waiting."))
+    for ask in asks:
+        if ask.actionable:
+            awaiting.append(AwaitingOwner(
+                kind="ask", ask_key=ask.object_key,
+                question=((ask.question_text or ask.snippet or "")[:4096] or None),
+                evidence="record", text="Forge ask %s: %s" % (ask.ask_id, ask.snippet[:300]),
+                detail=ask.text_label[:400]))
+
+    # Conversational question (rule 2): newest PROVED human-facing completion; cleared only by
+    # a later terminal or seat-dispatch turn start.
+    seat_dids = {d["dispatch_id"] for d in pub.dispatches if d.get("sender") == "seat"}
+    def human_facing(t: dict[str, Any]) -> bool:
+        # Plan S2: an automation sender cannot establish or clear the obligation. A dispatch turn
+        # is human-facing only when EVERY linked dispatch was sent by the seat.
+        if t.get("origin") == "terminal":
+            return True
+        ids = [d for d in t.get("dispatch_ids") or [] if isinstance(d, str)]
+        return t.get("origin") == "dispatch" and bool(ids) and all(d in seat_dids for d in ids)
+    question_turn = next((t for t in reversed(pub.turns) if t.get("state") == "complete"
+                          and t.get("association") == "proved" and human_facing(t)), None)
+    if question_turn is not None and question_turn.get("looks_like_question"):
+        done_at = _epoch(question_turn.get("completed_at")) or 0.0
+        cleared = any((_epoch(t.get("started_at")) or 0.0) > done_at and human_facing(t)
+                      for t in pub.turns)
+        if not cleared:
+            queued = [d for d in pub.dispatches if d.get("sender") == "seat"
+                      and (_epoch(d.get("dispatched_at_precise")) or _epoch(d.get("dispatched_at")) or 0) > done_at
+                      and d.get("delivery") in ("queued", "unconfirmed")]
+            awaiting.append(AwaitingOwner(
+                kind="message", evidence="exact",
+                question=str(question_turn.get("question_snippet") or "")[:4096] or None,
+                text="May be waiting for your reply.",
+                detail="A reply is queued; delivery not yet confirmed." if queued else
+                       "Reply with the composer below."))
+    elif question_turn is None and board_fresh:
+        for row in rows:                        # legacy hint, only when corroborated
+            if row.condition == "NEEDS-REPLY" and pub.stop and pub.stop.get("looks_like_question"):
+                awaiting.append(AwaitingOwner(kind="message", evidence="board",
+                                              question=pub.stop.get("question_snippet"),
+                                              text="May be waiting for your reply.",
+                                              detail="From the legacy watcher row; turn pairing unproved."))
+                break
+
+    # ── 2-4. state ───────────────────────────────────────────────────────────────
+    exact_any = bool(pub.turns) or open_turn is not None
+    signals = []
+    if open_at:
+        signals.append(open_at)
+    for perm in pub.perms:
+        if perm["_identity"] == "exact":
+            signals.append(_epoch(perm.get("emitted_at_precise")) or _epoch(perm.get("emitted_at")) or 0.0)
+    # (No notify.<session>.json here: Claude's Notification hook also fires for idle "waiting for
+    # your input" prompts. The record does carry `notification_type`, but which values mean
+    # attributable work is unprobed per provider, so it is not used as a liveness signal.)
+    for entry in feed:
+        if entry.source == FeedSource.EVENT_LOG and entry.session_proof and entry.kind == "DISPATCH":
+            signals.append(_epoch(entry.occurred_at) or 0.0)
+            break
+    newest_signal = max(signals, default=0.0)
+    queued_count = sum(1 for d in pub.dispatches if d.get("delivery") == "queued"
+                       and not _accepted(pub, d["dispatch_id"]))
+    progress = _stage_progress(facts, feed, now)
+    evidence_at = _iso(newest_signal) if newest_signal else None
+
+    owed = any(a.kind in ("ask", "message") for a in awaiting)
+    if exact_perm:
+        state, activity = "waiting_terminal", "Waiting for you in the terminal."
+    elif open_turn is not None and not pub.harness_open and now - newest_signal <= LIVENESS_S:
+        # Operator decision O4 (2026-12-03): an open, fresh turn is shown as Working even while
+        # an ask or a conversational question is outstanding. The obligation stays listed and is
+        # named in the activity line. Only a proved pane-0 terminal dialog outranks it, because
+        # then the orchestrator really is blocked.
+        state = "working"
+        activity = progress.text if progress and progress.phase == "running" else "Working on your request."
+        if owed:
+            activity = activity.rstrip(".") + " · also waiting for your reply."
+    elif owed:
+        state, activity = "waiting_owner", "Waiting for your reply."
+    elif open_turn is not None and not pub.harness_open:
+        state = "unknown"
+        activity = "Turn started at %s · current activity unconfirmed." % _hhmm(open_at or now)
+    elif queued_count:
+        state, activity = "queued", "%d message(s) queued for the orchestrator." % queued_count
+    elif exact_any:
+        state, activity = "idle", "Idle · last turn complete."
+    elif board_fresh and any(r.condition == "SESSION-WORKING" for r in rows) and pub.prompt \
+            and now - (_epoch(pub.prompt.get("emitted_at")) or 0.0) <= LIVENESS_S:
+        state, activity = "working", "Working (legacy watcher evidence)."
+    elif board_fresh and any(r.condition == "SESSION-QUEUED" for r in rows):
+        state, activity = "unknown", "Awaiting delivery confirmation."
+    elif board_fresh and any(r.condition == "SESSION-DONE" for r in rows):
+        state, activity = "idle", "Idle (legacy watcher evidence)."
+    else:
+        state, activity = "unknown", "No exact orchestrator activity recorded yet."
+
+    # ── 5. latest update ─────────────────────────────────────────────────────────
+    latest = None
+    by_start = sorted(pub.turns + pub.harness_replies,
+                      key=lambda t: (_epoch(t.get("started_at")) or 0.0, t.get("capture_id")))
+    for t in reversed(by_start):
+        if t.get("state") != "complete":
+            continue
+        rel = t.get("assistant_payload")
+        text, clipped = _excerpt(pub, rel if isinstance(rel, str) and rel == os.path.join(
+            PAYLOAD_DIR, "turn.%s.assistant.txt" % t["capture_id"]) else None)
+        if not text:
+            continue
+        done = _epoch(t.get("completed_at"))
+        latest = LatestUpdate(
+            text=text, occurred_at=t.get("completed_at"), age=_ago(now - done) if done else None,
+            text_state=TextState.TRUNCATED if clipped or t.get("assistant_text_state") == "truncated" else TextState.FULL,
+            predates_open_turn=bool(open_turn and open_at and done and open_at > done),
+            association="unresolved" if t.get("origin") in ("unmatched_stop", "harness") else "proved")
+        break
+    if latest is None and pub.stop and pub.stop.get("_identity"):
+        for rel in pub.stop.get("response_paths") or []:
+            if isinstance(rel, str) and rel.startswith(PAYLOAD_DIR + os.sep + "response."):
+                text, clipped = _excerpt(pub, rel)
+                if text:
+                    latest = LatestUpdate(text=text, occurred_at=pub.stop.get("emitted_at"),
+                                          text_state=TextState.SNIPPET if clipped else TextState.FULL,
+                                          legacy=True, association="legacy")
+                    break
+
+    summary = OrchestratorSummary(
+        state=state, activity=activity[:400], progress=progress, latest_update=latest,
+        awaiting_owner=awaiting[:32], queued_count=queued_count, evidence_at=evidence_at,
+        fresh=bool(newest_signal) and now - newest_signal <= LIVENESS_S,
+        evidence="exact" if exact_any else ("legacy" if rows or pub.stop else "none"))
+    return OrchestratorView(
+        summary=summary, transcript_messages=len(pub.items),
+        transcript_coverage=pub.coverage, transcript_coverage_note=pub.coverage_note,
+        transcript_revision=pub.revision)
+
+
+def _accepted(pub: Published, did: str) -> bool:
+    return did in pub.accepted or any(did in (t.get("dispatch_ids") or []) for t in pub.turns)
+
+
+def unavailable_view() -> OrchestratorView:
+    return OrchestratorView(
+        summary=OrchestratorSummary(state="unknown", activity="Orchestrator view unavailable for this session.",
+                                    evidence="none"),
+        transcript_coverage="loading", transcript_coverage_note="Still loading retained history.")
