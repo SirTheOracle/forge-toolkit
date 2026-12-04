@@ -629,6 +629,11 @@ class Collector:
                 feed=index.note_milestones(state.entries[-200:]), board_fresh=board_ok)
         except Exception:
             orch_view = orchestrator.unavailable_view()
+        summary = orch_view.summary
+        card.status = summary.state
+        card.status_text = summary.activity
+        card.awaiting_count = len(summary.awaiting_owner)
+        card.last_update_age = summary.latest_update.age if summary.latest_update else None
         detail = SessionDetailView(
             revision=self._revision, generated_at=_now_iso(), identity=identity,
             objective_excerpt=objective, objective_source=objective_source, stage=facts,

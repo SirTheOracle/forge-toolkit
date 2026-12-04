@@ -169,6 +169,13 @@ export interface SessionCard {
   sources: SourceStatus[];
   partial_startup: boolean;
   pane_count: number | null;
+  /** The orchestrator Summary's own state, so the list and the session page cannot disagree.
+   * Optional so older fixtures still type-check; the backend always sends it. */
+  status?: "queued" | "working" | "waiting_owner" | "waiting_terminal" | "idle" | "unknown";
+  status_text?: string;
+  /** How many things the Summary says the owner must answer. */
+  awaiting_count?: number;
+  last_update_age?: string | null;
 }
 
 export interface RootNotice {

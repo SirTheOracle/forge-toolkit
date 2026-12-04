@@ -64,13 +64,26 @@ p { margin: .35rem 0; }
 .session[aria-pressed="true"] { background: var(--raised); }
 .session .name { font-weight: 600; font-size: 15px; display: flex; align-items: center; gap: .4rem; }
 .session-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.session .attention { margin-left: auto; flex: none; color: var(--ember); font-weight: 600;
-  font-size: 11.5px; border: 1px solid var(--ember); border-radius: 999px; padding: 0 .45rem; }
+.session .attention { margin-left: auto; flex: none; background: var(--ember); color: #2a1206;
+  font-weight: 600; font-size: 11.5px; border-radius: 999px; padding: 0 .5rem; }
+/* the session's real state, in words, in the same colour as its dot */
+.session .state { margin: .05rem 0 0 1.05rem; font-size: 12px; color: var(--muted); }
+.state-word { font-weight: 600; }
+.state-working .state-word, .state-queued .state-word { color: var(--glow); }
+.state-waiting_owner .state-word, .state-waiting_terminal .state-word { color: var(--ember); }
+.state-idle .state-word { color: var(--quench); }
+.state-unknown .state-word { color: var(--steel); }
+.session .heat-working { animation: breathe 1.8s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .session .heat-working { animation: none; } }
+/* watcher alerts: worth knowing, but not the session's status */
+.session .alerts { margin: .25rem 0 0 1.05rem; font-size: 11.5px; color: var(--glow);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.alert-what { color: var(--muted); }
 .session .slug { margin: .15rem 0 0 1.05rem; font-size: 13px; overflow-wrap: anywhere; }
 .session .quiet { color: var(--steel); }
 .stage-chip { margin-left: .4rem; font-size: 11.5px; color: var(--glow); }
 .session .objective { margin: .15rem 0 0 1.05rem; color: var(--muted); font-size: 12px; line-height: 1.4;
-  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .session .meta { margin: .2rem 0 0 1.05rem; color: var(--steel); font-size: 11.5px;
   overflow-wrap: anywhere; }
 
