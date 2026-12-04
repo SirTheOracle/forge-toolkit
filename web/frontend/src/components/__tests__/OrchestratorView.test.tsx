@@ -86,10 +86,10 @@ describe("SummaryPanel", () => {
     expect(container.querySelector("b")).toBeNull();
   });
 
-  it("says Last completed turn while a newer turn is open, and labels limited evidence", () => {
+  it("says Last reply while a newer turn is open, and labels limited evidence", () => {
     render(<SummaryPanel view={orch({ evidence: "legacy", latest_update: { text: "old", occurred_at: null, age: null,
       text_state: "truncated", predates_open_turn: true, association: "proved", legacy: false } })} />);
-    expect(screen.getByText("Last completed turn")).toBeInTheDocument();
+    expect(screen.getByText("Last reply")).toBeInTheDocument();
     expect(screen.getByText(/Excerpt — the full message is in the Transcript/)).toBeInTheDocument();
     expect(screen.getByText(/Limited evidence/)).toBeInTheDocument();
   });

@@ -47,16 +47,16 @@ it("spawns from an empty fleet and displays the completed ensure result",async()
  const empty=fleet();empty.sessions=[];vi.mocked(api.getFleet).mockResolvedValue(empty);
  vi.mocked(api.postSpawn).mockResolvedValue({...receipt(),action:"spawn",session_key:null});
  vi.mocked(api.getOperation).mockResolvedValue({...receipt("exited"),action:"spawn",summary:"Already active at that root",components:{...receipt().components,spawn_result:"ensured"}});
- mount();await screen.findByText("No live Forge sessions.");fireEvent.change(screen.getByLabelText("Spawn name"),{target:{value:"desired"}});fireEvent.click(screen.getByRole("button",{name:"Spawn"}));
+ mount();await screen.findByText("No live Forge sessions.");fireEvent.change(screen.getByLabelText("Spawn name"),{target:{value:"desired"}});fireEvent.click(screen.getByRole("button",{name:"Start session"}));
  await screen.findByText("Already active at that root");expect(api.postSpawn).toHaveBeenCalledWith(expect.objectContaining({root_key:"root",name:"desired"}));
 });
 it("starts a fresh intent after a completed spawn selected its session",async()=>{
  vi.mocked(api.postSpawn).mockResolvedValue({...receipt(),action:"spawn",session_key:null});
  vi.mocked(api.getOperation).mockResolvedValue({...receipt("exited"),action:"spawn",session_key:null,stdout:"ENSURE @a\n",summary:"Already active at that root",components:{...receipt().components,spawn_result:"ensured"}});
  mount();await screen.findByRole("button",{name:/^a.*Build a/});
- fireEvent.change(screen.getByLabelText("Spawn name"),{target:{value:"a"}});fireEvent.click(screen.getByRole("button",{name:"Spawn"}));
+ fireEvent.change(screen.getByLabelText("Spawn name"),{target:{value:"a"}});fireEvent.click(screen.getByRole("button",{name:"Start session"}));
  await screen.findByText("Already active at that root");await waitFor(()=>expect(window.localStorage.getItem("forge-web.selection")).toBe("a"));
- fireEvent.change(screen.getByLabelText("Spawn name"),{target:{value:"another"}});fireEvent.click(screen.getByRole("button",{name:"Spawn"}));
+ fireEvent.change(screen.getByLabelText("Spawn name"),{target:{value:"another"}});fireEvent.click(screen.getByRole("button",{name:"Start session"}));
  await waitFor(()=>expect(api.postSpawn).toHaveBeenCalledTimes(2));
  const calls=vi.mocked(api.postSpawn).mock.calls;expect(calls[0]?.[0].request_id).not.toBe(calls[1]?.[0].request_id);
 });

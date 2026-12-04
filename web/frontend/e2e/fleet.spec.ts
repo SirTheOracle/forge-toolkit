@@ -7,7 +7,7 @@ test("the fleet renders the fixture session with its physical identity", async (
   await page.goto("/");
   await expect(page.getByRole("button", { name: /^forge-e2e/ })).toBeVisible();
   await page.getByRole("button", { name: /^forge-e2e/ }).click();
-  await expect(page.getByRole("heading", { name: /^forge-e2e.*\$/ })).toBeVisible();
+  await expect(page.getByRole("heading", { name: /^forge-e2e/ })).toBeVisible();
   await expect(page.getByRole("tab", { name: "Summary" })).toHaveAttribute("aria-selected", "true");
   await expandDiagnostics(page);
   await expect(page.getByText("Session pending stage", { exact: true })).toBeVisible();

@@ -69,7 +69,8 @@ export default function SessionDetail(props: Props) {
       <header className="session-head">
         <h3 className="session-heading">
           <span className={`heat heat-${state}`} aria-hidden="true" />
-          {detail.identity.name} <span className="session-id">· {detail.identity.session_id}</span>
+          {detail.identity.name}
+          {stage.active_pipeline && <span className="session-pipeline">{stage.active_pipeline}</span>}
         </h3>
         <div className="tabs" role="tablist">
           <button role="tab" aria-selected={tab === "summary"} onClick={() => setTab("summary")}>Summary</button>
@@ -95,6 +96,7 @@ export default function SessionDetail(props: Props) {
         <button className="disclosure-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
           Session controls and diagnostics
         </button>
+        {!open && <span className="disclosure-hint">Pause or stop, clear alerts, and the raw records behind this page</span>}
         {open && (
           <div className="disclosure-body">
             {outcome && isControl && <OutcomeView outcome={outcome} />}
@@ -121,6 +123,8 @@ export default function SessionDetail(props: Props) {
                   </dd>
                 </>
               )}
+              <dt>tmux session id</dt>
+              <dd>{detail.identity.session_id}</dd>
               <dt>Created</dt>
               <dd>{detail.identity.created}</dd>
             </dl>

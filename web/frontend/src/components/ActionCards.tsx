@@ -34,56 +34,34 @@ interface Props {
   drafts?: ActionDrafts;
 }
 
+const ACTION_LABEL: Record<string, string> = {
+  message: "Message", answer: "Answer", park: "Park", resolve: "Resolve", ack: "Acknowledge",
+  pause: "Pause request", stop: "Stop request", spawn: "New session",
+};
+
+/** The result of one action: a one-line verdict, the server's sentence, and the raw record
+ * folded away unless something needs a second look. */
 export function Receipt({ receipt }: { receipt: OperationReceipt }) {
   const c = receipt.components;
+  const busy = receipt.state === "queued" || receipt.state === "running";
+  const clean = receipt.state === "exited" && receipt.rc === 0 && c.delivered !== false
+    && c.cleanup !== "failed" && !c.offers_redispatch && !receipt.uncertainty;
+  const tone = busy ? "busy" : clean ? "ok" : "warn";
+  const label = ACTION_LABEL[receipt.action] ?? receipt.action;
+  const verdict = busy ? "in progress…"
+    : receipt.state === "refused" ? "refused"
+    : clean ? (c.delivered === true ? "delivered" : "done")
+    : "check the result";
+  const hasFacts = c.delivered !== null || c.cleanup || c.lock_release_state || c.finalize
+    || c.ack_outcome || c.spawn_result || receipt.stdout || receipt.stderr;
   return (
-    <div className="card">
+    <div className={`card receipt receipt-${tone}`}>
       <h3>
-        {receipt.action} · {receipt.state}
+        <span className="receipt-mark" aria-hidden="true" />
+        {label}: {verdict}
         {receipt.duplicate && " · duplicate request (nothing was launched twice)"}
       </h3>
       <p>{receipt.summary}</p>
-      <dl className="fact">
-        {c.delivered !== null && (
-          <>
-            <dt>Delivered</dt>
-            <dd className={c.delivered ? "good" : "bad"}>{String(c.delivered)}</dd>
-          </>
-        )}
-        {c.cleanup && (
-          <>
-            <dt>Callback cleanup</dt>
-            <dd className={c.cleanup === "failed" ? "bad" : ""}>{c.cleanup}</dd>
-          </>
-        )}
-        {c.lock_release_state && (
-          <>
-            <dt>Infra lock release</dt>
-            <dd>{c.lock_release_state}</dd>
-          </>
-        )}
-        {c.finalize && (
-          <>
-            <dt>Finalize</dt>
-            <dd>{c.finalize}</dd>
-          </>
-        )}
-        {c.ack_outcome && (
-          <>
-            <dt>Ack outcome</dt>
-            <dd className={c.ack_outcome === "applied" ? "good" : "stale"}>
-              {c.ack_outcome}
-              {c.ack_applied_count !== null && ` · ${c.ack_applied_count} applied`}
-            </dd>
-          </>
-        )}
-        {c.spawn_result && (
-          <>
-            <dt>Spawn</dt>
-            <dd>{c.spawn_result}</dd>
-          </>
-        )}
-      </dl>
       {c.offers_redispatch && (
         <p className="bad">
           Delivery failed after the answer was recorded. Re-deliver with a PLAIN message — do
@@ -91,8 +69,55 @@ export function Receipt({ receipt }: { receipt: OperationReceipt }) {
         </p>
       )}
       {receipt.uncertainty && <p className="stale">{receipt.uncertainty}</p>}
-      {receipt.stdout && <pre>{receipt.stdout}</pre>}
-      {receipt.stderr && <pre>{receipt.stderr}</pre>}
+      {hasFacts && (
+        // An acknowledgement's record is its result (what was cleared), so it starts open.
+        <details className="receipt-details" open={tone === "warn" || receipt.action === "ack"}>
+          <summary>Technical record</summary>
+          <dl className="fact">
+            {c.delivered !== null && (
+              <>
+                <dt>Delivered</dt>
+                <dd className={c.delivered ? "good" : "bad"}>{c.delivered ? "yes" : "no"}</dd>
+              </>
+            )}
+            {c.cleanup && (
+              <>
+                <dt>Callback cleanup</dt>
+                <dd className={c.cleanup === "failed" ? "bad" : ""}>{c.cleanup}</dd>
+              </>
+            )}
+            {c.lock_release_state && (
+              <>
+                <dt>Infra lock release</dt>
+                <dd>{c.lock_release_state}</dd>
+              </>
+            )}
+            {c.finalize && (
+              <>
+                <dt>Finalize</dt>
+                <dd>{c.finalize}</dd>
+              </>
+            )}
+            {c.ack_outcome && (
+              <>
+                <dt>Ack outcome</dt>
+                <dd className={c.ack_outcome === "applied" ? "good" : "stale"}>
+                  {c.ack_outcome}
+                  {c.ack_applied_count !== null && ` · ${c.ack_applied_count} applied`}
+                </dd>
+              </>
+            )}
+            {c.spawn_result && (
+              <>
+                <dt>Spawn</dt>
+                <dd>{c.spawn_result}</dd>
+              </>
+            )}
+          </dl>
+          {receipt.stdout && <pre>{receipt.stdout}</pre>}
+          {receipt.stderr && <pre>{receipt.stderr}</pre>}
+        </details>
+      )}
     </div>
   );
 }
@@ -105,10 +130,13 @@ export function AskCards({ detail, drafts, disabled, onAction }: {
   const { answers, setAnswers } = drafts;
   const card = (ask: SessionDetailView["asks"][number]) => (
     <div className={ask.actionable ? "card needs-you" : "card"} key={ask.object_key}>
-      <h3>
-        Ask {ask.ask_id} · {ask.mode}
+      <h3 title={`Ask ${ask.ask_id} · ${ask.mode}`}>
+        Question from {ask.worker ?? "a worker"}
+        {(ask.slug || ask.stage) && (
+          <span className="ask-context">{[ask.slug, ask.stage].filter(Boolean).join(" / ")}</span>
+        )}
       </h3>
-      <p className="provenance">{ask.text_label}</p>
+      <p className="provenance">{ask.text_label} · Ask {ask.ask_id} · {ask.mode}</p>
       <pre>{ask.question_text ?? ask.snippet}</pre>
       {ask.text_state === "truncated" && (
         <p className="stale">
@@ -122,6 +150,7 @@ export function AskCards({ detail, drafts, disabled, onAction }: {
         <>
           <textarea
             aria-label={`answer ${ask.ask_id}`}
+            placeholder="Type your answer"
             value={answers[ask.object_key] ?? ""}
             onChange={(event) =>
               setAnswers({ ...answers, [ask.object_key]: event.target.value })
@@ -129,6 +158,7 @@ export function AskCards({ detail, drafts, disabled, onAction }: {
           />
           <div className="actions">
             <button
+              className="primary"
               disabled={disabled || !(answers[ask.object_key] ?? "").trim()}
               onClick={() =>
                 onAction("answer", {

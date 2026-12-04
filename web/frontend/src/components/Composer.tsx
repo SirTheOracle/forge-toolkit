@@ -25,54 +25,49 @@ export default function Composer({
   const canSend = !busy && mutationsEnabled && Boolean(draft.trim()) && !tooLong;
   return (
     <div className="composer">
-      <div className="composer-label">
-        <h3>Reply to orchestrator</h3>
-        <span className="provenance">Pane 0 of {detail.identity.name}</span>
-      </div>
-      <div className="composer-row">
-        <textarea
-          aria-label="message"
-          value={draft}
-          onChange={(event) => onDraftChange(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && canSend) {
-              event.preventDefault();
-              onAction("message", { text: draft });
-            }
-          }}
-          placeholder="Write a message to the orchestrator"
-        />
-        <div className="actions composer-actions">
-          <button
-            className="primary"
-            disabled={!canSend}
-            onClick={() => onAction("message", { text: draft })}
-          >
-            Send
-          </button>
-          <button
-            disabled={busy || !mutationsEnabled}
-            onClick={() => onDraftChange("forge-resume")}
-            title="Fills the box with forge-resume, which resumes a paused pipeline"
-          >
-            Insert forge-resume
-          </button>
-        </div>
-      </div>
+      <h3 className="composer-title">Reply to orchestrator</h3>
+      <textarea
+        aria-label="message"
+        rows={3}
+        value={draft}
+        onChange={(event) => onDraftChange(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && canSend) {
+            event.preventDefault();
+            onAction("message", { text: draft });
+          }
+        }}
+        placeholder={`Write a message to ${detail.identity.name}'s orchestrator`}
+      />
       <div className="composer-foot">
+        <button
+          className="quiet-action"
+          disabled={busy || !mutationsEnabled}
+          onClick={() => onDraftChange("forge-resume")}
+          title="Puts the command forge-resume in the box. Sending it restarts a paused pipeline."
+        >
+          Insert forge-resume
+        </button>
+        <span className="provenance">restarts a paused pipeline</span>
+        <span className="composer-spacer" />
+        {(tooLong || bytes > TEXT_MAX_BYTES * 0.9) && (
+          <span className={tooLong ? "bad" : "provenance"}>
+            {bytes} / {TEXT_MAX_BYTES} bytes{tooLong ? " — too long to send" : ""}
+          </span>
+        )}
         <span className="provenance">
-          {mutationsEnabled ? "Send with ⌘ Enter or Ctrl Enter." : "Sending is turned off right now."}
+          {mutationsEnabled ? "⌘ Enter to send" : "Sending is turned off right now"}
         </span>
-        <span className={tooLong ? "bad" : "provenance"}>
-          {bytes} / {TEXT_MAX_BYTES} bytes
-        </span>
+        <button className="primary" disabled={!canSend} onClick={() => onAction("message", { text: draft })}>
+          Send
+        </button>
       </div>
       <details className="composer-help">
         <summary>How sending works</summary>
         <p className="provenance">
-          Every browser message goes to pane 0 (the orchestrator) with sender=seat. The draft
-          survives the 2 s poll, a session switch, a reload and any error. It is cleared only after
-          this exact send is confirmed delivered and you have not edited the draft since.
+          Your message goes to this session's orchestrator (pane 0), the same as typing it there.
+          An unsent draft is kept when you switch sessions or reload the page. It is cleared only
+          once this exact message is confirmed delivered and you have not edited it since.
         </p>
       </details>
     </div>

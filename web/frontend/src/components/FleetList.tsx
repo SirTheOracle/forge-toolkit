@@ -38,35 +38,39 @@ export default function FleetList({ fleet, selected, onSelect }: Props) {
           key={card.identity.key}
           className="session"
           aria-pressed={card.identity.key === selected}
+          title={`${card.identity.root} · tmux session ${card.identity.session_id}`}
           onClick={() => onSelect(card.identity.key)}
         >
           <div className="name">
             <span className={`heat ${card.attention_count > 0 ? "heat-waiting_owner" : card.stage.running ? "heat-working" : "heat-idle"}`} aria-hidden="true" />
-            {card.identity.name}
+            <span className="session-name">{card.identity.name}</span>
             {card.attention_count > 0 && (
-              <span className="attention"> · {card.attention_count} needs you</span>
+              <span className="attention">{card.attention_count} needs you</span>
             )}
           </div>
-          <div className="path">
-            {card.identity.label}
-            {card.identity.label_source === "root_basename" && card.identity.repo_alias && (
-              <> · repo: {card.identity.repo_alias}</>
+          <div className="slug">
+            {card.stage.active_pipeline ?? <span className="quiet">No pipeline running</span>}
+            {card.stage.session_pending_stage && (
+              <span className="stage-chip">{card.stage.session_pending_stage}</span>
             )}
           </div>
-          <div className="path root">{card.identity.root}</div>
-          <div className="slug">{card.stage.active_pipeline ?? "No active slug"}</div>
-          <p className="objective">{card.objective_excerpt ?? "No objective excerpt available"}</p>
-          <div className="path">
-            {card.identity.session_id} · stage:{" "}
-            {card.stage.session_pending_stage ?? <span className="unknown">unknown</span>}
-            {card.partial_startup && <span className="stale"> · partial startup</span>}
-          </div>
+          {card.objective_excerpt && <p className="objective">{card.objective_excerpt}</p>}
+          {(card.identity.label !== card.identity.name || card.partial_startup) && (
+            <div className="meta">
+              {card.identity.label !== card.identity.name && card.identity.label}
+              {card.identity.label !== card.identity.name
+                && card.identity.label_source === "root_basename" && card.identity.repo_alias && (
+                <> · repo: {card.identity.repo_alias}</>
+              )}
+              {card.partial_startup && <span className="stale"> · partial startup</span>}
+            </div>
+          )}
         </button>
       ))}
       {fleet.root_notices.map((notice) => (
         <div key={notice.root} className="session" aria-disabled="true">
           <div className="name stale">{notice.label} (project evidence)</div>
-          <div className="path">{notice.detail}</div>
+          <div className="meta">{notice.detail}</div>
         </div>
       ))}
     </>

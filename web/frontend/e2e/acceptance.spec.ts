@@ -12,14 +12,15 @@ test("empty fleet through spawn, answer, park/resolve, scoped ack, failures and 
   test.setTimeout(100_000);
   await page.goto("/");
   await expect(page.getByText("No live Forge sessions.")).toBeVisible();
+  await page.getByText("Start a new session").click();
   await expect(page.getByLabel("Spawn root")).toContainText("fixture");
   await page.getByLabel("Spawn name").fill("forge-e2e");
-  await page.getByRole("button",{name:"Spawn",exact:true}).click();
+  await page.getByRole("button",{name:"Start session",exact:true}).click();
   await expect(page.getByRole("button",{name:/^forge-e2e.*alpha/})).toBeVisible({timeout:15_000});
   await expandDiagnostics(page);
   await expect(page.getByRole("heading",{name:"Stage facts"})).toBeVisible();
   await page.getByLabel("Spawn name").fill("forge-beta");
-  await page.getByRole("button",{name:"Spawn",exact:true}).click();
+  await page.getByRole("button",{name:"Start session",exact:true}).click();
   await expect(page.getByText("Already active at that root — no-op (ensure semantics).")).toBeVisible();
   const stateBefore=JSON.parse(readFileSync(resolve(FIXTURE,"fixture-state.json"),"utf8"));
   expect(stateBefore.sessions).toHaveLength(1);
@@ -69,8 +70,8 @@ test("empty fleet through spawn, answer, park/resolve, scoped ack, failures and 
   alter({tmux_fail:false,board_busy:false});
   const state=JSON.parse(readFileSync(resolve(FIXTURE,"fixture-state.json"),"utf8"));
   state.sessions[0].id="$99";state.sessions[0].created=2000000000;alter({sessions:state.sessions});
-  await expect(page.getByRole("button",{name:/^forge-e2e.*\$99/})).toBeVisible({timeout:15_000});
-  await page.getByRole("button",{name:/^forge-e2e.*\$99/}).click();
+  await expect(page.locator('button.session[title*="$99"]')).toBeVisible({timeout:15_000});
+  await page.locator('button.session[title*="$99"]').click();
   await expect(page.getByText("reply: take path A",{exact:true})).toHaveCount(0);
   await expect(page.getByText("reply: forge-resume",{exact:true})).toHaveCount(0);
 });
