@@ -92,6 +92,59 @@ by a pane-0 dispatch. The control center shows it as **terminal required** and o
 answer control. Attach to the session in tmux. Ordinary messaging to pane 0 is still
 available, but it is not modal approval.
 
+## The orchestrator view (Summary and Transcript)
+
+Selecting a session opens an owner-facing **Summary**: the orchestrator's state (working,
+waiting for you, waiting in the terminal, queued, idle, or unconfirmed), the current pipeline
+stage, the latest update, and every open obligation. **Transcript** shows the pane-0
+conversation. The composer, **Reply to orchestrator**, is available in both. Controls, stage
+facts, the feed, sources and the collection budget are under **Session controls and
+diagnostics**, collapsed by default.
+
+**What it reads.** Observational history under `.dev/attention/`, never pipeline truth and never
+a database:
+
+- `turns/turn.<capture-id>.json` (`cc-orchestrator-turn/1`): one record per observed pane-0 turn,
+  written by `forge-cc-hook` only with exact tmux identity (name, `$N`, creation stamp, pane 0).
+  `turns/current.<key>.json` is the per-incarnation pointer to the open turn.
+- `payloads/turn.<capture-id>.owner.txt` / `.assistant.txt`: redacted text you typed directly in
+  pane 0, and the orchestrator's final reply for that turn.
+- `payloads/display.<dispatch-id>.txt`: a redacted display copy of each real (non-dry-run)
+  dispatch. `dispatch-<id>.json` gains `delivery` (`unconfirmed` → `queued` | `failed`);
+  "received by the orchestrator" is shown only when a recorded prompt or turn names the
+  dispatch.
+
+forge-watch, the feed, ask readers and `forge recover` enumerate only top-level attention files,
+so `turns/` never appears as a board row or recovery candidate.
+
+**Bounds.** 64 KiB of redacted UTF-8 per message, clipped on a character boundary (raw size
+recorded separately). Newest transcript page: 20 messages / 64 KiB; older pages: 100 messages /
+512 KiB. The 2-second detail route carries only a 4 KiB excerpt plus obligations. Collection
+reads at most 64 turn and 128 attention names per session per tick and indexes at most 2000
+records per session. Everything follows the attention TTL (`FORGE_ATTENTION_TTL_D`, 7 days);
+payloads survive while a valid record that names them survives.
+
+**Incomplete history is labelled, never hidden.** The heading reads **Retained transcript** with
+the exact reason when records are legacy, malformed, over the cap, missing a body, or older than
+retention. Replies from before this feature are reconstructed from `response.<id>.txt` with
+uncertain times. "Still loading retained history." means collection has not finished a full pass.
+
+**What is and is not captured.** Stage progress comes from the context file, forge-log and
+session-proved bridge events, so it updates during a long turn. The orchestrator's text is
+captured at Stop, so a turn shows "in progress" until it finishes. When a turn cannot be paired
+with certainty (interrupts, overlapping input, absorbed dispatches) it is marked incomplete and
+any reply text is shown unpaired. CLI dispatches that cannot be matched to the live tmux session
+carry **limited identity evidence**.
+
+**Unchanged.** Browser messages still go to pane 0 with `sender=seat` through `forge dispatch`. A
+native permission dialog, including AskUserQuestion, is still **terminal required**: the Summary
+shows its question and options, but you answer it in the terminal. Acknowledging board rows never
+dismisses it. Worker permission notices are labelled by pane and never mean the orchestrator is
+waiting.
+
+**Non-goals.** No worker transcripts, no new operator action, no history for sessions that have
+exited, no authentication, no multi-host view.
+
 ## Pause, then resume
 
 Resume through the **composer**: send `forge-resume` as ordinary free text. There are no

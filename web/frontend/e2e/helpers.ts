@@ -1,4 +1,5 @@
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -49,3 +50,26 @@ async function reset(empty: boolean) {
 }
 export async function resetFixture() { await reset(false); }
 export async function resetEmptyFixture() { await reset(true); }
+
+type Page = import("@playwright/test").Page;
+const DIAGNOSTICS = "Session controls and diagnostics";
+/** Idempotent: opens the collapsed disclosure only if it is closed. */
+export async function expandDiagnostics(page: Page) {
+  const toggle = page.getByRole("button", { name: DIAGNOSTICS });
+  if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+  await (await import("@playwright/test")).expect(toggle).toHaveAttribute("aria-expanded", "true");
+}
+export async function collapseDiagnostics(page: Page) {
+  const toggle = page.getByRole("button", { name: DIAGNOSTICS });
+  if ((await toggle.getAttribute("aria-expanded")) === "true") await toggle.click();
+  await (await import("@playwright/test")).expect(toggle).toHaveAttribute("aria-expanded", "false");
+}
+/** Run the fixture CLI (never real Forge or tmux). */
+export function fixtureCli(...args: string[]) {
+  return execFileSync(resolve(FIXTURE, "venv/bin/python3"), [resolve(FIXTURE, "bin/cli.py"), ...args], { stdio: "pipe" }).toString();
+}
+/** Merge keys into the fixture state (same as acceptance.spec's alter()). */
+export function alterFixture(change: Record<string, unknown>) {
+  const path = resolve(FIXTURE, "fixture-state.json");
+  writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, "utf8")), ...change }));
+}

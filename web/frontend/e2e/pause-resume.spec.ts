@@ -1,13 +1,14 @@
 import { resetFixture } from "./helpers";
 import { expect, test } from "@playwright/test";
 test.beforeEach(resetFixture);
-import { dispatchCalls } from "./helpers";
+import { dispatchCalls, expandDiagnostics } from "./helpers";
 
 test("pause sends the fixed literal phrase with no pointer, and says REQUESTED",
   async ({ page }) => {
     await page.goto("/");
     await page.getByRole("button", { name: /^forge-e2e/ }).click();
     const before = dispatchCalls().length;
+    await expandDiagnostics(page);
     await page.getByRole("button", { name: "Pause" }).click();
     await expect(page.getByText(/Pause REQUESTED/)).toBeVisible();
 
@@ -20,6 +21,7 @@ test("resume goes through the composer; there is no Resume or Skip control anywh
   async ({ page }) => {
     await page.goto("/");
     await page.getByRole("button", { name: /^forge-e2e/ }).click();
+    await expandDiagnostics(page);                     // prove absence INSIDE the disclosure too
     await expect(page.getByRole("button", { name: /^Resume$/ })).toHaveCount(0);
     await expect(page.getByRole("button", { name: /Skip/i })).toHaveCount(0);
 
@@ -36,6 +38,7 @@ test("resume goes through the composer; there is no Resume or Skip control anywh
 test("stop is a request and says so", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: /^forge-e2e/ }).click();
+  await expandDiagnostics(page);
   await expect(page.getByText(/does not kill tmux or any running worker/)).toBeVisible();
   await page.getByRole("button", { name: "Stop" }).click();
   await expect(page.getByText(/Stop REQUESTED/)).toBeVisible();

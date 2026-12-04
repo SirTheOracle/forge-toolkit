@@ -1,13 +1,15 @@
 import { resetFixture } from "./helpers";
 import { expect, test } from "@playwright/test";
 test.beforeEach(resetFixture);
-import { boardCalls } from "./helpers";
+import { boardCalls, expandDiagnostics } from "./helpers";
 
 test("the fleet renders the fixture session with its physical identity", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByRole("button", { name: /^forge-e2e/ })).toBeVisible();
   await page.getByRole("button", { name: /^forge-e2e/ }).click();
   await expect(page.getByRole("heading", { name: /^forge-e2e.*\$/ })).toBeVisible();
+  await expect(page.getByRole("tab", { name: "Summary" })).toHaveAttribute("aria-selected", "true");
+  await expandDiagnostics(page);
   await expect(page.getByText("Session pending stage", { exact: true })).toBeVisible();
   await expect(page.getByText(/coding/).first()).toBeVisible();
 });
@@ -34,5 +36,6 @@ test("two tabs share ONE board sampler", async ({ context }) => {
 test("the objective excerpt is labelled as a source excerpt, not a summary", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: /^forge-e2e/ }).click();
+  await expandDiagnostics(page);
   await expect(page.getByText(/Source excerpt: \.dev\/proposals\/alpha/)).toBeVisible();
 });
