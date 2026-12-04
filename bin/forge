@@ -347,7 +347,7 @@ gc_root() {   # gc_root <root>
     # matching wstop.*. A genuinely stuck task stays visible (TASK-STUCK) instead of vanishing on
     # day 7. Fail-open: any error → leave files in place (never a broad delete).
     FORGE_GC_ATT="$att" FORGE_GC_TTL="$TTL_D" python3 - <<'PY' 2>/dev/null || true
-import os, glob, json, time
+import os, glob, json, re, time
 att = os.environ["FORGE_GC_ATT"]; ttl = int(os.environ["FORGE_GC_TTL"])
 cutoff = time.time() - ttl * 86400
 pdir = os.path.join(att, "payloads")
@@ -362,6 +362,11 @@ for dp in glob.glob(os.path.join(att, "dispatch-*.json")):
         exempt.add(os.path.realpath(dp))
         ip = os.path.join(pdir, f"{did}.txt")          # keep its instruction payload too
         if os.path.exists(ip): exempt.add(os.path.realpath(ip))
+        # ...and its exact, validated display copy (orchestrator view). No exemption is derived
+        # from a malformed id, so a foreign/odd filename cannot widen what survives.
+        if re.fullmatch(r"[A-Za-z0-9._-]+", did):
+            dsp = os.path.join(pdir, f"display.{did}.txt")
+            if os.path.isfile(dsp): exempt.add(os.path.realpath(dsp))
 # unterminated worker turns: wprompt whose task_id has no matching wstop (task_id read from the
 # JSON body — robust to a dot in the id, which filename-splitting is not).
 wstop_tids = set()
@@ -373,6 +378,36 @@ for wpp in glob.glob(os.path.join(att, "wprompt.*.json")):
     except Exception: tid = None
     if tid is None or tid not in wstop_tids:
         exempt.add(os.path.realpath(wpp))
+# Surviving valid owners protect exactly the payloads they declare (orchestrator view, plan
+# Step 3): a turn completed near the TTL boundary keeps both sides while its record survives.
+# Turn records themselves get NO exemption — completed, abandoned and still-"working" turns all
+# age out at the ordinary TTL (the hard abandonment age). Only the exact derived names count.
+TURN_FILE_RE = re.compile(r"^turn\.(t\d{8}T\d{12}Z-[0-9a-f]{8})\.json$")
+def keep_payload(name):
+    p = os.path.join(pdir, name)
+    if os.path.isfile(p): exempt.add(os.path.realpath(p))
+for dp in glob.glob(os.path.join(att, "dispatch-*.json")):
+    did = os.path.basename(dp)[len("dispatch-"):-len(".json")]
+    if old(dp) or not re.fullmatch(r"[A-Za-z0-9._-]+", did): continue
+    try: rec = json.load(open(dp)) or {}
+    except Exception: continue
+    if isinstance(rec, dict) and rec.get("display_path") == os.path.join(
+            ".dev", "attention", "payloads", f"display.{did}.txt"):
+        keep_payload(f"display.{did}.txt")
+tdir = os.path.join(att, "turns")
+try: tnames = os.listdir(tdir)
+except OSError: tnames = []
+for name in tnames:
+    m = TURN_FILE_RE.match(name); tp = os.path.join(tdir, name)
+    if not m or not os.path.isfile(tp) or old(tp): continue
+    cid = m.group(1)
+    try: rec = json.load(open(tp)) or {}
+    except Exception: continue
+    if not isinstance(rec, dict) or rec.get("schema") != "cc-orchestrator-turn/1" or rec.get("capture_id") != cid:
+        continue
+    for key, side in (("owner_payload", "owner"), ("assistant_payload", "assistant")):
+        if rec.get(key) == os.path.join(".dev", "attention", "payloads", f"turn.{cid}.{side}.txt"):
+            keep_payload(f"turn.{cid}.{side}.txt")
 # sweep depth<=2 (.json/.txt): everything aged out except the exempt set
 bases = [att] + [os.path.join(att, d) for d in os.listdir(att)
                  if os.path.isdir(os.path.join(att, d))]
@@ -429,6 +464,53 @@ _dispatch_fail() {
         die "$1 AFTER the answer was recorded (ask $answers archived; $_cl). Re-deliver with a PLAIN dispatch (no --answers): forge dispatch @$session -- \"<answer>\""
     fi
     die "$1"
+}
+
+# _forge_dispatch_delivery <root> <dispatch-id> <session> <queued|failed>
+# Orchestrator-view delivery observation (command-center-orchestrator-view, plan Step 2).
+# BEST-EFFORT and FAIL-OPEN: replaces the staged dispatch-<id>.json atomically ONLY when it still
+# names this dispatch, session and root AND still says delivery=unconfirmed. A missing record stays
+# missing; a foreign or already-transitioned record is left exactly as found. Never changes rc,
+# stdout, the lifecycle `state`, the raw pointer payload, the SHA or any receipt.
+_forge_dispatch_delivery() {
+    [ -n "${2:-}" ] || return 0
+    FORGE_DD_ROOT="$1" FORGE_DD_ID="$2" FORGE_DD_SESSION="$3" FORGE_DD_STATE="$4" \
+        python3 - <<'PY' 2>/dev/null || true
+import datetime, json, os, re, stat
+root = os.environ["FORGE_DD_ROOT"]; did = os.environ["FORGE_DD_ID"]
+session = os.environ["FORGE_DD_SESSION"]; state = os.environ["FORGE_DD_STATE"]
+if state not in ("queued", "failed") or not re.fullmatch(r"[A-Za-z0-9._-]+", did):
+    raise SystemExit(0)
+adir = os.path.join(root, ".dev", "attention")
+path = os.path.join(adir, "dispatch-%s.json" % did)
+try:
+    st0 = os.stat(path)
+    with open(path) as f:
+        rec = json.load(f)
+except (OSError, ValueError):
+    raise SystemExit(0)                      # a missing or unreadable record stays as it is
+sig = (st0.st_ino, st0.st_mtime_ns, st0.st_size)
+if (not isinstance(rec, dict) or rec.get("schema") != "cc-dispatch/1"
+        or rec.get("dispatch_id") != did or rec.get("session") != session
+        or os.path.realpath(str(rec.get("root") or "")) != os.path.realpath(root)
+        or rec.get("delivery") != "unconfirmed"):
+    raise SystemExit(0)
+rec["delivery"] = state
+rec["delivery_at"] = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+tmp = os.path.join(adir, ".%s.delivery.%d.json.tmp" % (did, os.getpid()))
+fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w") as f:
+    json.dump(rec, f, indent=2)
+os.chmod(tmp, stat.S_IMODE(st0.st_mode))     # keep the staged record's mode
+try:
+    st1 = os.stat(path)
+except OSError:
+    st1 = None
+if st1 is None or (st1.st_ino, st1.st_mtime_ns, st1.st_size) != sig:
+    os.remove(tmp)                           # rewritten or removed since we read it: leave it
+    raise SystemExit(0)
+os.replace(tmp, path)
+PY
 }
 
 # ── dispatch (mini-spec 1) ───────────────────────────────────────────────
@@ -695,6 +777,17 @@ PY
 
     # Write event + (pointer) payload atomically; python emits the inject one-liner.
     local outf; outf="$(mktemp "${TMPDIR:-/tmp}/forge-dispatch.XXXXXX")"
+    # Orchestrator-view identity stamp (best-effort; never blocks or alters the dispatch). The
+    # browser path already holds the validated expectation tuple; a CLI/seat dispatch re-reads
+    # the live session ONCE through session_identity() and the staging writer confirms name,
+    # physical root, `$N` and creation stamp before stamping it. Otherwise identity=limited.
+    local _cc_ident=""
+    if [ "$exp_n" -eq 3 ]; then
+        _cc_ident="$_ident"
+    else
+        _cc_ident="$(session_identity "$session" 2>/dev/null | head -n 1)" || _cc_ident=""
+    fi
+    FORGE_CC_DRY="$([ "$dry" = true ] && echo 1 || echo 0)" FORGE_CC_IDENT="$_cc_ident" \
     FORGE_CC_INSTR="$instr" FORGE_CC_ANSWERS="$answers" python3 - "$root" "$session" "$sender" \
         "$force_pointer" "$INLINE_MAX" "$outf" "$(_toolkit_root)/bin/forge-orchestrator-host" <<'PY' || { rm -f "$outf"; _dispatch_fail "failed to stage dispatch event"; }
 import os, sys, json, re, hashlib, secrets, datetime, subprocess
@@ -723,6 +816,22 @@ rec = {"schema": "cc-dispatch/1", "event": "dispatch", "dispatch_id": did,
        "instruction_sha256": sha, "dispatched_at": ts, "sender": sender,
        "state": "queued-input",
        "answers_ask_id": (os.environ.get("FORGE_CC_ANSWERS") or None)}
+# Orchestrator-view observations (plan Step 2). ADDITIVE: the lifecycle `state`, SHA, raw
+# pointer payload and injection are untouched. `delivery` starts unconfirmed; the bash caller
+# records queued/failed after the bridge send. `accepted` is never written here.
+rec["dispatched_at_precise"] = now.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+rec["delivery"] = "unconfirmed"
+if os.environ.get("FORGE_CC_DRY") == "1":
+    rec["dry_run"] = True
+_ident = (os.environ.get("FORGE_CC_IDENT") or "").split("\t")
+if (len(_ident) == 4 and _ident[0] == session and _ident[1]
+        and os.path.realpath(_ident[1]) == os.path.realpath(root)
+        and re.fullmatch(r"\$\d+", _ident[2]) and _ident[3].isdigit()):
+    rec["session_id"] = _ident[2]
+    rec["session_created"] = _ident[3]
+    rec["identity"] = "exact"
+else:
+    rec["identity"] = "limited"
 rec.update(role="orchestrator", provider="unknown")
 try:
     observed = subprocess.run([sys.executable, "-I", sys.argv[7], "observe", "--root", root,
@@ -748,6 +857,30 @@ if pointer:
                 f"[dispatch_id:{did}] [sha256:{sha[:12]}]")
 else:
     oneliner = f"{instr} [dispatch_id:{did}]"
+# Safe display copy for the browser transcript (plan Step 2): REDACT, then clip to 64 KiB on a
+# UTF-8 boundary, 0600 from creation. Written for pointer AND inline (control) dispatches; never
+# for dry runs. Best-effort: a failed write records display_state=unavailable and the dispatch
+# proceeds exactly as before. The raw pointer payload above is unchanged and never served.
+if not rec.get("dry_run"):
+    try:
+        _red = redact(instr)
+        _enc = _red.encode("utf-8", "replace")
+        if len(_enc) > 65536:
+            _shown, _dstate = _enc[:65536].decode("utf-8", "ignore"), "truncated"
+        else:
+            _shown, _dstate = _red, "full"
+        os.makedirs(os.path.join(adir, "payloads"), exist_ok=True)
+        _drel = os.path.join(".dev", "attention", "payloads", "display." + did + ".txt")
+        _dpath = os.path.join(root, _drel); _dtmp = _dpath + f".tmp.{os.getpid()}"
+        _fd = os.open(_dtmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(_fd, "w", encoding="utf-8") as f:
+            f.write(_shown)
+        os.replace(_dtmp, _dpath)
+        rec.update(display_path=_drel, display_state=_dstate,
+                   display_bytes=len(_shown.encode("utf-8")),
+                   display_raw_bytes=len(instr.encode("utf-8", "replace")))
+    except OSError:
+        rec["display_state"] = "unavailable"
 etmp = os.path.join(adir, f".{did}.json.tmp"); epath = os.path.join(adir, f"dispatch-{did}.json")
 with open(etmp, "w") as f: json.dump(rec, f, indent=2)
 os.chmod(etmp, 0o600); os.replace(etmp, epath)
@@ -770,10 +903,34 @@ PY
         # word that IS --target-session/--cross-session/--target-root is consumed by that
         # loop at any argv position (bin/forge-bridge:10852-10861). Requires a forge-bridge
         # that understands the boundary — see `forge-bridge web-contract-version`.
-        if ! ( cd "$root" && "$FORGE_BRIDGE_BIN" send --target-session "$session" --cross-session \
-                 ${exp_flags[@]+"${exp_flags[@]}"} -- claude "$oneliner" ); then
+        local _send_rc=0 _send_err=""
+        _send_err="$(mktemp "${TMPDIR:-/tmp}/forge-send.XXXXXX" 2>/dev/null)" || _send_err=""
+        if [ -n "$_send_err" ]; then
+            ( cd "$root" && "$FORGE_BRIDGE_BIN" send --target-session "$session" --cross-session \
+                     ${exp_flags[@]+"${exp_flags[@]}"} -- claude "$oneliner" ) 2>"$_send_err" || _send_rc=$?
+            cat "$_send_err" >&2 || true                  # same stderr bytes, emitted after the send
+        else
+            ( cd "$root" && "$FORGE_BRIDGE_BIN" send --target-session "$session" --cross-session \
+                     ${exp_flags[@]+"${exp_flags[@]}"} -- claude "$oneliner" ) || _send_rc=$?
+        fi
+        if [ "$_send_rc" -ne 0 ]; then
+            # Orchestrator-view delivery observation. AMBIGUOUS (stays `unconfirmed`): a
+            # timeout/kill (124 timeout(1), 137 KILL, 143 TERM), or a failure AFTER keystrokes
+            # began (bridge _worker_send_locked `SEND_FAILED text|enter`: the text may sit in the
+            # pane's input box). Anything else is a known pre-keystroke failure -> `failed`.
+            case "$_send_rc" in
+                124|137|143) : ;;
+                *) if [ -n "$_send_err" ] && grep -Eq 'SEND_FAILED (text|enter) ' "$_send_err"; then
+                       :
+                   else
+                       _forge_dispatch_delivery "$root" "$did" "$session" failed
+                   fi ;;
+            esac
+            if [ -n "$_send_err" ]; then rm -f "$_send_err"; fi
             _dispatch_fail "injection failed (forge-bridge send)"
         fi
+        if [ -n "$_send_err" ]; then rm -f "$_send_err"; fi
+        _forge_dispatch_delivery "$root" "$did" "$session" queued
         # DELIVERY SUCCEEDED here (the send returned 0). cleanup=<consumed|noop|failed|
         # unknown|not-applicable> is an ADDITIVE receipt component so the browser can read
         # "answer delivered, cleanup did not succeed" off an rc-0 dispatch. Only a DELIVERY
@@ -2413,7 +2570,7 @@ BRIDGE = os.environ.get("FORGE_BRIDGE_BIN") or os.path.expanduser("~/bin/forge-b
 REGISTRY = [
   {"schema": "cc-dispatch/1", "event": "dispatch", "scope": "session",
    "filename_re": r"^dispatch-(?P<id>[A-Za-z0-9._-]+)\.json$", "session_field": "session",
-   "timestamp_field": "dispatched_at", "payload_refs": ["payload_path"], "implicit_payloads": "dispatch"},
+   "timestamp_field": "dispatched_at", "payload_refs": ["payload_path", "display_path"], "implicit_payloads": "dispatch"},
   # Headless codex automation records carry an EMPTY pane index ("…​.p.…") and a
   # pseudo-session name with no tmux incarnation ever — they terminate normally
   # and age out via gc; NEVER crash residue (verified live 2026-07-11).
@@ -2459,6 +2616,23 @@ REGISTRY = [
   {"schema": "cc-spawn/1", "event": "spawn-state", "scope": "session",
    "filename_re": r"^spawn-(?P<session>.+)-(?P<state>[a-z-]+)\.json$", "session_field": "session",
    "timestamp_field": "emitted_at", "payload_refs": []},
+  # Orchestrator-view observations (command-center-orchestrator-view). They live ONLY in the
+  # dedicated attention/turns/ directory, which scan_one_root's top-level glob never enumerates.
+  # scope "never" additionally keeps a stray copy out of prompt/Stop grouping and crash-recovery
+  # candidates (classify() returns root-scoped before reading the body). Body uses `kind`, not
+  # `event`. payload_refs are declared for survivor ownership (gc_root protects them).
+  {"schema": "cc-orchestrator-turn/1", "event": None, "kind": "orchestrator-turn",
+   "scope": "never", "directory": "turns",
+   "filename_re": r"^turn\.(?P<id>t\d{8}T\d{12}Z-[0-9a-f]{8})\.json$",
+   "session_field": "session", "timestamp_field": "started_at",
+   "identity_fields": ["root", "session", "session_id", "session_created", "pane_index"],
+   "payload_refs": ["owner_payload", "assistant_payload"]},
+  {"schema": "cc-orchestrator-current/1", "event": None, "kind": "orchestrator-current",
+   "scope": "never", "directory": "turns",
+   "filename_re": r"^current\.(?P<inc>[0-9a-f]{16})\.json$",
+   "session_field": "session", "timestamp_field": "updated_at",
+   "identity_fields": ["root", "session", "session_id", "session_created"],
+   "payload_refs": []},
   {"schema": "cc-codex-register/1", "event": None, "scope": "root",
    "filename_re": r"^codex-register\.json$", "session_field": None,
    "timestamp_field": None, "payload_refs": []},

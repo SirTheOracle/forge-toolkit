@@ -3,15 +3,35 @@ import type { ActionBody } from "../api";
 import type { OperationReceipt, SessionDetailView } from "../types";
 
 /** A native permission/trust selector cannot be answered by a pane-0 dispatch. */
-const TERMINAL_REQUIRED = new Set(["NEEDS-PERMISSION"]);
+export const TERMINAL_REQUIRED = new Set(["NEEDS-PERMISSION"]);
+
+type OnAction = (action: string, body: Omit<ActionBody, "request_id" | "revision">) => void;
+
+export interface ActionDrafts {
+  answers: Record<string, string>;
+  setAnswers: (v: Record<string, string>) => void;
+}
+
+/** The ONE owner of ask-answer and park/resolve note drafts (plan Step 8). The Obligations area
+ * and the diagnostics disclosure share this state; it persists per session handle exactly where
+ * it always did, so drafts survive the 2 s poll, a session switch and a reload. */
+export function useActionDrafts(sessionKey: string): ActionDrafts {
+  const draftKey = `forge-web.action-drafts:${sessionKey}`;
+  const [answers, setAnswerState] = useState<Record<string, string>>(() => {
+    try { return JSON.parse(window.sessionStorage.getItem(draftKey) || "{}"); } catch { return {}; }
+  });
+  const setAnswers = (v: Record<string, string>) => { setAnswerState(v); window.sessionStorage.setItem(draftKey, JSON.stringify(v)); };
+  return { answers, setAnswers };
+}
 
 interface Props {
   detail: SessionDetailView;
   mutationsEnabled: boolean;
-  onAction: (action: string, body: Omit<ActionBody, "request_id" | "revision">) => void;
+  onAction: OnAction;
   busy: boolean;
   receipt: OperationReceipt | null;
   problem: string | null;
+  drafts?: ActionDrafts;
 }
 
 export function Receipt({ receipt }: { receipt: OperationReceipt }) {
@@ -77,37 +97,14 @@ export function Receipt({ receipt }: { receipt: OperationReceipt }) {
   );
 }
 
-export default function ActionCards(props: Props) {
-  const { detail, mutationsEnabled, onAction, busy, receipt, problem } = props;
-  const draftKey = `forge-web.action-drafts:${detail.identity.key}`;
-  const [answers, setAnswerState] = useState<Record<string, string>>(() => {
-    try { return JSON.parse(window.sessionStorage.getItem(draftKey) || "{}"); } catch { return {}; }
-  });
-  const setAnswers = (v: Record<string, string>) => { setAnswerState(v); window.sessionStorage.setItem(draftKey, JSON.stringify(v)); };
-  const [scope, setScope] = useState<"session" | "slug" | "root_basename" | "root">("session");
-  const disabled = busy || !mutationsEnabled;
-
-  const terminalRows = detail.board_items.filter((row) => TERMINAL_REQUIRED.has(row.condition));
-  const ack = detail.ack_scopes?.[scope] ?? (scope === "session" ? detail.ack_scope : null);
-
+/** Structured Forge asks. Rendered ONCE, in the Summary's obligations area; answering still
+ * POSTs `answer` with the ask's server handle. */
+export function AskCards({ detail, drafts, disabled, onAction }: {
+  detail: SessionDetailView; drafts: ActionDrafts; disabled: boolean; onAction: OnAction;
+}) {
+  const { answers, setAnswers } = drafts;
   return (
     <>
-      {problem && <p className="bad">{problem}</p>}
-      {receipt && <Receipt receipt={receipt} />}
-
-      {terminalRows.map((row) => (
-        <div className="card terminal-required" key={row.condition + row.msg}>
-          <h3>Terminal required</h3>
-          <p>{row.msg}</p>
-          <p className="provenance">
-            This is a native permission or trust selector in the pane, not a Forge ask. It
-            cannot be answered from the browser and no answer control is offered. Attach to{" "}
-            {detail.identity.name} in tmux. An ordinary message to pane 0 is still available
-            below, but it is not modal approval.
-          </p>
-        </div>
-      ))}
-
       {detail.asks.map((ask) => (
         <div className="card" key={ask.object_key}>
           <h3>
@@ -149,6 +146,24 @@ export default function ActionCards(props: Props) {
           )}
         </div>
       ))}
+    </>
+  );
+}
+
+/** Session controls (inside "Session controls and diagnostics"): park/resolve, ack, pause/stop. */
+export default function ActionCards(props: Props) {
+  const { detail, mutationsEnabled, onAction, busy, receipt, problem } = props;
+  const own = useActionDrafts(detail.identity.key);
+  const { answers, setAnswers } = props.drafts ?? own;
+  const [scope, setScope] = useState<"session" | "slug" | "root_basename" | "root">("session");
+  const disabled = busy || !mutationsEnabled;
+
+  const ack = detail.ack_scopes?.[scope] ?? (scope === "session" ? detail.ack_scope : null);
+
+  return (
+    <>
+      {problem && <p className="bad">{problem}</p>}
+      {receipt && <Receipt receipt={receipt} />}
 
       {[...(detail.stage.current_pending ? [detail.stage.current_pending] : []),
          ...detail.stage.concurrent_pending, ...detail.stage.parked].map(entry => (
@@ -192,6 +207,10 @@ export default function ActionCards(props: Props) {
             )}
             {/* NOT "up to N": the count can go UP as well as down. */}
             <p className="provenance">{ack.estimate_note}</p>
+            <p className="provenance">
+              Acknowledging hides board rows only. It never dismisses a terminal dialog shown in the
+              Summary.
+            </p>
             <div className="actions">
               <button disabled={disabled} onClick={() => onAction("ack", { scope })}>
                 Acknowledge {ack.target}

@@ -62,12 +62,12 @@ it("starts a fresh intent after a completed spawn selected its session",async()=
 });
 it("scope changes replace target and outside-fleet preview before submission",async()=>{
  const d=detail("a");const scope={target:"a",target_kind:"session",visible:[],outside_fleet_count:0,estimate_note:"estimate",available:true,unavailable_reason:""};d.ack_scope=scope;d.ack_scopes={session:scope,root_basename:{...scope,target:"project",target_kind:"root_basename",outside_fleet_count:3}};
- vi.mocked(api.getSession).mockResolvedValue(d);mount();fireEvent.click(await screen.findByRole("button",{name:/^a.*Build a/}));await screen.findByLabelText("Ack scope");fireEvent.change(screen.getByLabelText("Ack scope"),{target:{value:"root_basename"}});
+ vi.mocked(api.getSession).mockResolvedValue(d);mount();fireEvent.click(await screen.findByRole("button",{name:/^a.*Build a/}));fireEvent.click(await screen.findByRole("button",{name:"Session controls and diagnostics"}));await screen.findByLabelText("Ack scope");fireEvent.change(screen.getByLabelText("Ack scope"),{target:{value:"root_basename"}});
  await screen.findByText(/Plus 3 matching/);fireEvent.click(screen.getByRole("button",{name:"Acknowledge project"}));await waitFor(()=>expect(api.postAction).toHaveBeenCalledWith("a","ack",expect.objectContaining({scope:"root_basename"})));
 });
 it("parked-only and concurrent entries submit their own handles and retain notes",async()=>{
  const d=detail("a");const p={object_key:"parked",slug:"alpha",stage:"coding",worker:null,timestamp:"t",parked_at:"t",parked_reason:"wait",uncommitted:null,prompt_sha256:null};
- d.stage={...stage,parked:[p],concurrent_pending:[{...p,object_key:"other",slug:"beta",parked_at:null}]};vi.mocked(api.getSession).mockResolvedValue(d);mount();fireEvent.click(await screen.findByRole("button",{name:/^a.*Build a/}));
+ d.stage={...stage,parked:[p],concurrent_pending:[{...p,object_key:"other",slug:"beta",parked_at:null}]};vi.mocked(api.getSession).mockResolvedValue(d);mount();fireEvent.click(await screen.findByRole("button",{name:/^a.*Build a/}));fireEvent.click(await screen.findByRole("button",{name:"Session controls and diagnostics"}));
  fireEvent.change(await screen.findByLabelText("note alpha/coding"),{target:{value:"done"}});fireEvent.click(screen.getByRole("button",{name:"Resolve"}));
  await waitFor(()=>expect(api.postAction).toHaveBeenCalledWith("a","resolve",expect.objectContaining({pending_key:"parked",note:"done"})));
 });
@@ -91,4 +91,47 @@ it("recovers the exact lost intent after switching, departure and reload",async(
  await screen.findByText(/callback cleanup FAILED/);
  expect(mutations).toBe(1);expect(api.postAction).toHaveBeenCalledTimes(2);
  expect(vi.mocked(api.postAction).mock.calls[0]).toEqual(vi.mocked(api.postAction).mock.calls[1]);
+});
+
+function echo(state: OperationReceipt["state"], delivered: boolean | null, sessionKey = "a") {
+  return async (_o: string, action: string, body: { request_id: string }) => ({ ...receipt(state), action,
+    request_id: body.request_id, session_key: sessionKey,
+    components: { ...receipt().components, delivered, cleanup: null } });
+}
+async function send(text: string) {
+  fireEvent.click(await screen.findByRole("button",{name:/^a.*Build a/}));
+  fireEvent.change(await screen.findByLabelText("message"),{target:{value:text}});
+  fireEvent.click(screen.getByRole("button",{name:"Send"}));
+}
+it("clears the composer only on confirmed delivery of the same request from the same session",async()=>{
+ vi.mocked(api.postAction).mockImplementation(echo("exited", true));mount();await send("ship it");
+ await waitFor(()=>expect(screen.getByLabelText("message")).toHaveValue(""));
+});
+it("keeps the draft when delivery failed, is unknown, or the receipt names another session",async()=>{
+ for (const impl of [echo("exited", false), echo("exited", null), echo("exited", true, "b")]) {
+   window.sessionStorage.clear();vi.mocked(api.postAction).mockImplementation(impl);const ui=mount();await send("keep me");
+   await waitFor(()=>expect(api.postAction).toHaveBeenCalled());await new Promise(r=>setTimeout(r,50));
+   expect(screen.getByLabelText("message")).toHaveValue("keep me");ui.unmount();vi.mocked(api.postAction).mockClear();
+ }
+});
+it("keeps a draft edited after the send even when delivery is later confirmed",async()=>{
+ let release:(v:OperationReceipt)=>void=()=>{};
+ vi.mocked(api.postAction).mockImplementation((_o,_a,body)=>new Promise(r=>{release=(v)=>r({...v,request_id:body.request_id});}));
+ mount();await send("first");
+ fireEvent.change(screen.getByLabelText("message"),{target:{value:"first, then more"}});
+ release({...receipt("exited"),action:"message",session_key:"a",components:{...receipt().components,delivered:true}});
+ await new Promise(r=>setTimeout(r,50));
+ expect(screen.getByLabelText("message")).toHaveValue("first, then more");
+});
+it("applies the clear rule after a reload using the persisted revision",async()=>{
+ let rid="";let delivered=false;
+ vi.mocked(api.postAction).mockImplementation(async(_o,action,body)=>{rid=body.request_id;return {...receipt("queued"),action,request_id:rid,session_key:"a"};});
+ vi.mocked(api.getOperation).mockImplementation(async()=>delivered
+   ?{...receipt("exited"),action:"message",request_id:rid,session_key:"a",components:{...receipt().components,delivered:true}}
+   :{...receipt("queued"),action:"message",request_id:rid,session_key:"a"});
+ const first=mount();await send("survive reload");await waitFor(()=>expect(api.getOperation).toHaveBeenCalled());
+ expect(screen.getByLabelText("message")).toHaveValue("survive reload");
+ first.unmount();delivered=true;
+ mount();fireEvent.click(await screen.findByRole("button",{name:/^a.*Build a/}));
+ await waitFor(()=>expect(screen.getByLabelText("message")).toHaveValue(""));
 });

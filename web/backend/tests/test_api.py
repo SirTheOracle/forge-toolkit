@@ -177,3 +177,31 @@ def test_a_malformed_body_is_rejected_before_any_resolution(client):
     ):
         assert client.post("/api/sessions/%s/actions/message" % key,
                            data=json.dumps(body)).status_code == 422
+
+
+def test_the_detail_carries_an_orchestrator_view(client):
+    fleet = wait_for_session(client)
+    key = fleet["sessions"][0]["identity"]["key"]
+    body = client.get("/api/sessions/%s" % key).json()
+    assert body["orchestrator"]["summary"]["state"] in (
+        "queued", "working", "waiting_owner", "waiting_terminal", "idle", "unknown")
+
+
+def test_the_transcript_route_is_read_only_and_paged(client, checkout):
+    fleet = wait_for_session(client)
+    key = fleet["sessions"][0]["identity"]["key"]
+    before = len(checkout.calls())
+    response = client.get("/api/sessions/%s/transcript" % key)
+    assert response.status_code == 200
+    assert set(response.json()) == {"messages", "has_older", "older_cursor", "coverage",
+                                    "coverage_note", "transcript_revision"}
+    assert len(checkout.calls()) == before
+
+
+def test_transcript_cursor_and_session_errors(client):
+    fleet = wait_for_session(client)
+    key = fleet["sessions"][0]["identity"]["key"]
+    for bad in ("../x", "o-" + "0" * 32):
+        r = client.get("/api/sessions/%s/transcript" % key, params={"cursor": bad})
+        assert r.status_code == 409 and r.json()["code"] == "cursor_invalid"
+    assert client.get("/api/sessions/s-deadbeefdeadbeef/transcript").status_code == 404

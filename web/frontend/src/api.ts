@@ -3,6 +3,7 @@ import type {
   OperationReceipt,
   Problem,
   SessionDetailView,
+  TranscriptPage,
 } from "./types";
 
 export class ApiProblem extends Error {
@@ -42,6 +43,13 @@ export const getSession = (key: string) =>
   request<SessionDetailView>(`/api/sessions/${encodeURIComponent(key)}`);
 export const getOperation = (id: string) =>
   request<OperationReceipt>(`/api/operations/${encodeURIComponent(id)}`);
+/** Paged transcript. The client names a session handle and an opaque server-issued cursor
+ * handle only — never a path, offset or pane. */
+export const getTranscript = (key: string, cursor?: string | null) =>
+  request<TranscriptPage>(
+    `/api/sessions/${encodeURIComponent(key)}/transcript`
+      + (cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""),
+  );
 
 export async function getSource(sessionKey: string, sourceKey: string): Promise<string> {
   const response = await fetch(

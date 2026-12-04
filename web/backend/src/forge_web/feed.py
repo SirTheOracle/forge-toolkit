@@ -300,6 +300,10 @@ def _now_iso() -> str:
 # ── attention startup facts ──────────────────────────────────────────────────
 
 _ATTENTION_AGE_FIELDS = ("age_s", "heartbeat_age_s", "observed_at", "last_seen")
+#: Orchestrator-view delivery observations rewrite dispatch-<id>.json after the send
+#: (bin/forge _forge_dispatch_delivery). They are not new activity: the feed shows the dispatch
+#: once and the orchestrator Summary/transcript owns delivery state.
+_DELIVERY_FIELDS = ("delivery", "delivery_at")
 
 
 def _meaningful_revision(record: dict[str, Any]) -> str:
@@ -307,7 +311,8 @@ def _meaningful_revision(record: dict[str, Any]) -> str:
 
     Plan §6: "Deduplicate source IDs plus meaningful revisions; age changes are not events."
     """
-    trimmed = {k: v for k, v in record.items() if k not in _ATTENTION_AGE_FIELDS and not k.startswith("_")}
+    trimmed = {k: v for k, v in record.items()
+               if k not in _ATTENTION_AGE_FIELDS and k not in _DELIVERY_FIELDS and not k.startswith("_")}
     blob = json.dumps(trimmed, sort_keys=True, default=str)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
 

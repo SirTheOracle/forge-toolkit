@@ -48,6 +48,8 @@ from .models import (
     SourceStatus,
     SpawnRoot,
 )
+from . import orchestrator
+from .handles import HandleError
 from .projection import stage_facts
 from .sampler import BoardOutcome, BoardSampler, MAX_SCAN_S
 
@@ -67,6 +69,9 @@ class Snapshot:
     details: dict[str, SessionDetailView] = field(default_factory=dict)
     scopes: dict[str, AckScope] = field(default_factory=dict)
     sources: dict[str, str] = field(default_factory=dict)      # source_key -> absolute path
+    #: session handle -> orchestrator.Published (immutable). Swapped with the snapshot, so a
+    #: transcript GET pages exactly the index the detail's transcript_revision came from.
+    transcripts: dict[str, Any] = field(default_factory=dict)
 
 
 class Collector:
@@ -88,6 +93,8 @@ class Collector:
         self._last_reads: dict[tuple[str, str], readers.ReadResult] = {}
         self._projected: dict[str, Any] = {}
         self._project_index = 0
+        #: Per PHYSICAL session (root + identity_version): a recreated session gets a new index.
+        self._orch: dict[str, orchestrator.ConversationIndex] = {}
         self._last_success_mono: float | None = None
         self._snapshot = Snapshot(
             revision=0,
@@ -125,6 +132,22 @@ class Collector:
         if self._last_success_mono is not None:
             self._snapshot.fleet.board.last_success_age_s = time.monotonic() - self._last_success_mono
         return self._snapshot
+
+    def transcript(self, key: str, cursor: str | None):
+        """READ-ONLY transcript page for a live session handle. Never reads a directory, never
+        spawns a process; pages the immutable index published with the current snapshot."""
+        from .models import TranscriptPage
+
+        snapshot = self.snapshot()
+        if key not in snapshot.details:
+            raise HandleError("unknown_session", "no live session for handle %s" % key)
+        pub = snapshot.transcripts.get(key)
+        if pub is None:
+            if cursor:
+                raise HandleError("cursor_invalid", "the transcript index was rebuilt; reload the newest page")
+            return TranscriptPage(coverage="loading", coverage_note="Still loading retained history.",
+                                  transcript_revision="0" * 16)
+        return orchestrator.page(pub, self.handles, key, self.server_instance, cursor)
 
     def request_refresh(self) -> None:
         self.sampler.request_refresh(time.monotonic())
@@ -346,6 +369,8 @@ class Collector:
                         source.state = SourceState.STALE
                         source.detail = "Collection budget deferred this source; last good retained"
                     detail.sources = card.sources
+                    if detail.orchestrator is not None:
+                        detail.orchestrator.collection = "stale"
                     cards.append(card)
                     details[identity.key] = detail
                     scopes[identity.key] = scope
@@ -365,6 +390,12 @@ class Collector:
             sources.update(source_map)
 
         self._project_index = (self._project_index + refreshed) % max(1, len(sessions))
+        transcripts: dict[str, Any] = {}
+        for card in cards:
+            ident = card.identity
+            index = self._orch.get(ident.root + "%s|%s|%s" % (ident.name, ident.session_id, ident.created))
+            if index is not None and index.published is not None:
+                transcripts[ident.key] = index.published
         keep_projection = {s.root + s.identity_version for s in sessions}
         self._projected = {k: v for k, v in self._projected.items() if k in keep_projection}
         notices = [
@@ -382,6 +413,8 @@ class Collector:
             keep = {s.root + s.identity_version for s in inventory.sessions}
             for key in [k for k in self._feeds if k not in keep]:
                 self._feeds.pop(key, None)
+            for key in [k for k in self._orch if k not in keep]:
+                self._orch.pop(key, None)
 
         live_handles = {HandleTable.compute_key("session", None, s.root, s.identity_version)
                         for s in inventory.sessions}
@@ -406,7 +439,7 @@ class Collector:
             details[card.identity.key].revision = self._revision
         self._snapshot = Snapshot(
             revision=self._revision, generated_at=fleet.generated_at, fleet=fleet,
-            details=details, scopes=scopes, sources=sources,
+            details=details, scopes=scopes, sources=sources, transcripts=transcripts,
         )
 
     def _spawn_roots(self, inventory: Inventory) -> list[SpawnRoot]:
@@ -582,6 +615,20 @@ class Collector:
             board_items=rows, sources=statuses,
             partial_startup=not session.has_dev,
         )
+        # Orchestrator view (plan Step 7): built AFTER asks, rows, stage facts and the feed so it
+        # can only cite what this tick already validated. Fail-closed to an "unavailable" view:
+        # a projection bug can never take down the rest of the session detail.
+        board_ok = self._board_fresh.collection_state == "ok" and not self._board_fresh.stale
+        try:
+            index = self._orch.get(feed_key)
+            if index is None:
+                index = self._orch[feed_key] = orchestrator.ConversationIndex(session=session)
+            pub = index.refresh()
+            orch_view = orchestrator.project_view(
+                pub, asks=asks, rows=rows, facts=facts,
+                feed=index.note_milestones(state.entries[-200:]), board_fresh=board_ok)
+        except Exception:
+            orch_view = orchestrator.unavailable_view()
         detail = SessionDetailView(
             revision=self._revision, generated_at=_now_iso(), identity=identity,
             objective_excerpt=objective, objective_source=objective_source, stage=facts,
@@ -589,6 +636,7 @@ class Collector:
             feed_backlog=state.cursor.backlog, feed_backlog_detail=state.cursor.backlog_detail,
             responses=responses, sources=statuses,
             callbacks=facts.parked, ack_scope=scope, ack_scopes=scopes,
+            orchestrator=orch_view,
         )
         return identity, card, detail, scope, source_map
 

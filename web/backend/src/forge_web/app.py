@@ -36,6 +36,7 @@ from .models import (
     ResolveRequest,
     SessionDetailView,
     SpawnRequest,
+    TranscriptPage,
 )
 from .sampler import BoardSampler
 
@@ -54,6 +55,9 @@ _STATUS_FOR_CODE = {
     "unknown_session": 404,
     "not_actionable": 422,
     "stale_revision": 409,
+    #: An expired / cross-session / recreated-session / prior-process transcript cursor. The
+    #: client resets to the newest page (refreshable, not fatal).
+    "cursor_invalid": 409,
 }
 
 
@@ -164,6 +168,17 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                            "no live session for handle %s in revision %d"
                            % (key, snapshot.revision), revision=snapshot.revision)
         return detail
+
+    @app.get("/api/sessions/{key}/transcript", response_model=TranscriptPage)
+    def get_transcript(key: str, cursor: str | None = None):
+        """Paged, read-only. The client names only a session handle and an opaque cursor handle
+        this server issued — never a path, offset or pane."""
+        import re as _re
+        from .models import HANDLE_RE
+
+        if cursor is not None and not _re.match(HANDLE_RE, cursor):
+            return problem("cursor_invalid", "malformed transcript cursor; reload the newest page")
+        return collector.transcript(key, cursor)
 
     @app.get("/api/sessions/{key}/sources/{source_key:path}")
     def get_source(key: str, source_key: str):

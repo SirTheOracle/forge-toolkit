@@ -1,0 +1,1670 @@
+{
+  "adapter_intervals": [
+    {
+      "argv": [
+        "userpromptsubmit"
+      ],
+      "end_ns": 1796327474648958000,
+      "pid": 50223,
+      "returncode": 0,
+      "start_ns": 1796327474542263000
+    },
+    {
+      "argv": [
+        "stop"
+      ],
+      "end_ns": 1796327475474779000,
+      "pid": 50382,
+      "returncode": 0,
+      "start_ns": 1796327475368027000
+    },
+    {
+      "argv": [
+        "userpromptsubmit"
+      ],
+      "end_ns": 1796327507139758000,
+      "pid": 50771,
+      "returncode": 0,
+      "start_ns": 1796327507029972000
+    },
+    {
+      "argv": [
+        "posttooluse"
+      ],
+      "end_ns": 1796327509351862000,
+      "pid": 50905,
+      "returncode": 0,
+      "start_ns": 1796327509314920000
+    },
+    {
+      "argv": [
+        "stop"
+      ],
+      "end_ns": 1796327511119120000,
+      "pid": 50952,
+      "returncode": 0,
+      "start_ns": 1796327511013198000
+    },
+    {
+      "argv": [
+        "userpromptsubmit"
+      ],
+      "end_ns": 1796327523405003000,
+      "pid": 51013,
+      "returncode": 0,
+      "start_ns": 1796327523293319000
+    },
+    {
+      "argv": [
+        "stop"
+      ],
+      "end_ns": 1796327524346521000,
+      "pid": 51036,
+      "returncode": 0,
+      "start_ns": 1796327524236430000
+    },
+    {
+      "argv": [
+        "userpromptsubmit"
+      ],
+      "end_ns": 1796327569466938000,
+      "pid": 52053,
+      "returncode": 0,
+      "start_ns": 1796327569359966000
+    },
+    {
+      "argv": [
+        "stop"
+      ],
+      "end_ns": 1796327570434413000,
+      "pid": 52068,
+      "returncode": 0,
+      "start_ns": 1796327570325012000
+    },
+    {
+      "argv": [
+        "userpromptsubmit"
+      ],
+      "end_ns": 1796327592212795000,
+      "pid": 52156,
+      "returncode": 0,
+      "start_ns": 1796327592107555000
+    },
+    {
+      "argv": [
+        "userpromptsubmit"
+      ],
+      "end_ns": 1796327601906500000,
+      "pid": 52320,
+      "returncode": 0,
+      "start_ns": 1796327601799720000
+    },
+    {
+      "argv": [
+        "userpromptsubmit"
+      ],
+      "end_ns": 1796327606085956000,
+      "pid": 52377,
+      "returncode": 0,
+      "start_ns": 1796327605978835000
+    },
+    {
+      "argv": [
+        "posttooluse"
+      ],
+      "end_ns": 1796327633593784000,
+      "pid": 52529,
+      "returncode": 0,
+      "start_ns": 1796327633560526000
+    },
+    {
+      "argv": [
+        "posttooluse"
+      ],
+      "end_ns": 1796327635799232000,
+      "pid": 52571,
+      "returncode": 0,
+      "start_ns": 1796327635765533000
+    },
+    {
+      "argv": [
+        "stop"
+      ],
+      "end_ns": 1796327636654243000,
+      "pid": 52598,
+      "returncode": 0,
+      "start_ns": 1796327636547208000
+    },
+    {
+      "argv": [
+        "userpromptsubmit"
+      ],
+      "end_ns": 1796327658486071000,
+      "pid": 52861,
+      "returncode": 0,
+      "start_ns": 1796327658368777000
+    },
+    {
+      "argv": [
+        "userpromptsubmit"
+      ],
+      "end_ns": 1796327675132340000,
+      "pid": 53478,
+      "returncode": 0,
+      "start_ns": 1796327675018468000
+    },
+    {
+      "argv": [
+        "stop"
+      ],
+      "end_ns": 1796327675872585000,
+      "pid": 53507,
+      "returncode": 0,
+      "start_ns": 1796327675763004000
+    },
+    {
+      "argv": [
+        "userpromptsubmit"
+      ],
+      "end_ns": 1796327696332736000,
+      "pid": 53970,
+      "returncode": 0,
+      "start_ns": 1796327696203476000
+    },
+    {
+      "argv": [
+        "userpromptsubmit"
+      ],
+      "end_ns": 1796327698443021000,
+      "pid": 54039,
+      "returncode": 0,
+      "start_ns": 1796327698326216000
+    },
+    {
+      "argv": [
+        "posttooluse"
+      ],
+      "end_ns": 1796327717746996000,
+      "pid": 54557,
+      "returncode": 0,
+      "start_ns": 1796327717712274000
+    },
+    {
+      "argv": [
+        "stop"
+      ],
+      "end_ns": 1796327718591924000,
+      "pid": 54582,
+      "returncode": 0,
+      "start_ns": 1796327718473009000
+    },
+    {
+      "argv": [
+        "userpromptsubmit"
+      ],
+      "end_ns": 1796327759002016000,
+      "pid": 55544,
+      "returncode": 0,
+      "start_ns": 1796327758895663000
+    },
+    {
+      "argv": [
+        "posttooluse"
+      ],
+      "end_ns": 1796327761913837000,
+      "pid": 55663,
+      "returncode": 0,
+      "start_ns": 1796327761878293000
+    },
+    {
+      "argv": [
+        "posttooluse"
+      ],
+      "end_ns": 1796327802095521000,
+      "pid": 55895,
+      "returncode": 0,
+      "start_ns": 1796327802061713000
+    },
+    {
+      "argv": [
+        "userpromptsubmit"
+      ],
+      "end_ns": 1796327802273362000,
+      "pid": 55899,
+      "returncode": 0,
+      "start_ns": 1796327802161110000
+    },
+    {
+      "argv": [
+        "stop"
+      ],
+      "end_ns": 1796327804665275000,
+      "pid": 55919,
+      "returncode": 0,
+      "start_ns": 1796327804556563000
+    },
+    {
+      "argv": [
+        "userpromptsubmit"
+      ],
+      "end_ns": 1796327824917026000,
+      "pid": 56061,
+      "returncode": 0,
+      "start_ns": 1796327824809958000
+    },
+    {
+      "argv": [
+        "posttooluse"
+      ],
+      "end_ns": 1796327826818888000,
+      "pid": 56109,
+      "returncode": 0,
+      "start_ns": 1796327826784388000
+    },
+    {
+      "argv": [
+        "stop"
+      ],
+      "end_ns": 1796327827618834000,
+      "pid": 56136,
+      "returncode": 0,
+      "start_ns": 1796327827512436000
+    },
+    {
+      "argv": [
+        "posttooluse"
+      ],
+      "end_ns": 1796327853340578000,
+      "pid": 56233,
+      "returncode": 0,
+      "start_ns": 1796327853306297000
+    },
+    {
+      "argv": [
+        "posttooluse"
+      ],
+      "end_ns": 1796327854877171000,
+      "pid": 56248,
+      "returncode": 0,
+      "start_ns": 1796327854842405000
+    },
+    {
+      "argv": [
+        "userpromptsubmit"
+      ],
+      "end_ns": 1796327854956095000,
+      "pid": 56249,
+      "returncode": 0,
+      "start_ns": 1796327854848502000
+    },
+    {
+      "argv": [
+        "stop"
+      ],
+      "end_ns": 1796327856580267000,
+      "pid": 56279,
+      "returncode": 0,
+      "start_ns": 1796327856470024000
+    },
+    {
+      "argv": [
+        "userpromptsubmit"
+      ],
+      "end_ns": 1796328039622220000,
+      "pid": 63734,
+      "returncode": 0,
+      "start_ns": 1796328039516141000
+    },
+    {
+      "argv": [
+        "userpromptsubmit"
+      ],
+      "end_ns": 1796328040019709000,
+      "pid": 63749,
+      "returncode": 0,
+      "start_ns": 1796328039910011000
+    },
+    {
+      "argv": [
+        "stop"
+      ],
+      "end_ns": 1796328040720741000,
+      "pid": 63756,
+      "returncode": 0,
+      "start_ns": 1796328040608345000
+    },
+    {
+      "argv": [
+        "stop"
+      ],
+      "end_ns": 1796328042332107000,
+      "pid": 63790,
+      "returncode": 0,
+      "start_ns": 1796328042222370000
+    },
+    {
+      "argv": [
+        "userpromptsubmit"
+      ],
+      "end_ns": 1796328050492959000,
+      "pid": 63921,
+      "returncode": 0,
+      "start_ns": 1796328050384047000
+    },
+    {
+      "argv": [
+        "userpromptsubmit"
+      ],
+      "end_ns": 1796328051415265000,
+      "pid": 63948,
+      "returncode": 0,
+      "start_ns": 1796328051298177000
+    },
+    {
+      "argv": [
+        "stop"
+      ],
+      "end_ns": 1796328051502620000,
+      "pid": 63958,
+      "returncode": 0,
+      "start_ns": 1796328051393791000
+    },
+    {
+      "argv": [
+        "stop"
+      ],
+      "end_ns": 1796328052387961000,
+      "pid": 63989,
+      "returncode": 0,
+      "start_ns": 1796328052281302000
+    },
+    {
+      "argv": [
+        "userpromptsubmit"
+      ],
+      "end_ns": 1796328061907712000,
+      "pid": 64033,
+      "returncode": 0,
+      "start_ns": 1796328061803257000
+    },
+    {
+      "argv": [
+        "stop"
+      ],
+      "end_ns": 1796328062966638000,
+      "pid": 64049,
+      "returncode": 0,
+      "start_ns": 1796328062859378000
+    },
+    {
+      "argv": [
+        "userpromptsubmit"
+      ],
+      "end_ns": 1796328063423942000,
+      "pid": 64071,
+      "returncode": 0,
+      "start_ns": 1796328063319057000
+    },
+    {
+      "argv": [
+        "stop"
+      ],
+      "end_ns": 1796328064496819000,
+      "pid": 64085,
+      "returncode": 0,
+      "start_ns": 1796328064390651000
+    },
+    {
+      "argv": [
+        "userpromptsubmit"
+      ],
+      "end_ns": 1796328073923300000,
+      "pid": 64131,
+      "returncode": 0,
+      "start_ns": 1796328073817272000
+    },
+    {
+      "argv": [
+        "stop"
+      ],
+      "end_ns": 1796328074709305000,
+      "pid": 64147,
+      "returncode": 0,
+      "start_ns": 1796328074599869000
+    },
+    {
+      "argv": [
+        "userpromptsubmit"
+      ],
+      "end_ns": 1796328076258019000,
+      "pid": 64170,
+      "returncode": 0,
+      "start_ns": 1796328076152366000
+    },
+    {
+      "argv": [
+        "stop"
+      ],
+      "end_ns": 1796328077054517000,
+      "pid": 64185,
+      "returncode": 0,
+      "start_ns": 1796328076948040000
+    }
+  ],
+  "events": [
+    {
+      "ack_tokens": [],
+      "adapter_rc": 0,
+      "dispatch_ids": [],
+      "event": "UserPromptSubmit",
+      "has_transcript_path": true,
+      "has_turn_id": false,
+      "pid": 50221,
+      "prompt_tag": null,
+      "prompt_tokens": [
+        "PROBE-S1-19cd5e"
+      ],
+      "reply_bytes": 0,
+      "session_id_h8": "d6db1eea",
+      "time_ns": 1796327474651827000,
+      "turn_id_h8": null
+    },
+    {
+      "ack_tokens": [
+        "ACK-S1-19cd5e"
+      ],
+      "adapter_rc": 0,
+      "dispatch_ids": [],
+      "event": "Stop",
+      "has_transcript_path": true,
+      "has_turn_id": false,
+      "pid": 50381,
+      "prompt_tag": null,
+      "prompt_tokens": [],
+      "reply_bytes": 13,
+      "session_id_h8": "d6db1eea",
+      "time_ns": 1796327475478060000,
+      "turn_id_h8": null
+    },
+    {
+      "ack_tokens": [],
+      "adapter_rc": 0,
+      "dispatch_ids": [],
+      "event": "UserPromptSubmit",
+      "has_transcript_path": true,
+      "has_turn_id": false,
+      "pid": 50770,
+      "prompt_tag": null,
+      "prompt_tokens": [
+        "PROBE-S2-dadee1"
+      ],
+      "reply_bytes": 0,
+      "session_id_h8": "d6db1eea",
+      "time_ns": 1796327507142635000,
+      "turn_id_h8": null
+    },
+    {
+      "ack_tokens": [],
+      "adapter_rc": 0,
+      "dispatch_ids": [],
+      "event": "PostToolUse",
+      "has_transcript_path": true,
+      "has_turn_id": false,
+      "pid": 50899,
+      "prompt_tag": null,
+      "prompt_tokens": [],
+      "reply_bytes": 0,
+      "session_id_h8": "d6db1eea",
+      "time_ns": 1796327509354934000,
+      "turn_id_h8": null
+    },
+    {
+      "ack_tokens": [],
+      "adapter_rc": 0,
+      "dispatch_ids": [],
+      "event": "Stop",
+      "has_transcript_path": true,
+      "has_turn_id": false,
+      "pid": 50950,
+      "prompt_tag": null,
+      "prompt_tokens": [],
+      "reply_bytes": 143,
+      "session_id_h8": "d6db1eea",
+      "time_ns": 1796327511122015000,
+      "turn_id_h8": null
+    },
+    {
+      "ack_tokens": [],
+      "adapter_rc": 0,
+      "dispatch_ids": [],
+      "event": "UserPromptSubmit",
+      "has_transcript_path": true,
+      "has_turn_id": false,
+      "pid": 51010,
+      "prompt_tag": null,
+      "prompt_tokens": [
+        "PROBE-S2-8f2f47"
+      ],
+      "reply_bytes": 0,
+      "session_id_h8": "d6db1eea",
+      "time_ns": 1796327523407859000,
+      "turn_id_h8": null
+    },
+    {
+      "ack_tokens": [
+        "ACK-S2-8f2f47"
+      ],
+      "adapter_rc": 0,
+      "dispatch_ids": [],
+      "event": "Stop",
+      "has_transcript_path": true,
+      "has_turn_id": false,
+      "pid": 51034,
+      "prompt_tag": null,
+      "prompt_tokens": [],
+      "reply_bytes": 13,
+      "session_id_h8": "d6db1eea",
+      "time_ns": 1796327524349788000,
+      "turn_id_h8": null
+    },
+    {
+      "ack_tokens": [],
+      "adapter_rc": 0,
+      "dispatch_ids": [],
+      "event": "UserPromptSubmit",
+      "has_transcript_path": true,
+      "has_turn_id": false,
+      "pid": 52052,
+      "prompt_tag": "task-notification",
+      "prompt_tokens": [],
+      "reply_bytes": 0,
+      "session_id_h8": "d6db1eea",
+      "time_ns": 1796327569469852000,
+      "turn_id_h8": null
+    },
+    {
+      "ack_tokens": [
+        "ACK-S2-dadee1"
+      ],
+      "adapter_rc": 0,
+      "dispatch_ids": [],
+      "event": "Stop",
+      "has_transcript_path": true,
+      "has_turn_id": false,
+      "pid": 52066,
+      "prompt_tag": null,
+      "prompt_tokens": [],
+      "reply_bytes": 13,
+      "session_id_h8": "d6db1eea",
+      "time_ns": 1796327570437462000,
+      "turn_id_h8": null
+    },
+    {
+      "ack_tokens": [],
+      "adapter_rc": 0,
+      "dispatch_ids": [],
+      "event": "UserPromptSubmit",
+      "has_transcript_path": true,
+      "has_turn_id": false,
+      "pid": 52155,
+      "prompt_tag": null,
+      "prompt_tokens": [
+        "PROBE-S2-35ac90"
+      ],
+      "reply_bytes": 0,
+      "session_id_h8": "d6db1eea",
+      "time_ns": 1796327592215691000,
+      "turn_id_h8": null
+    },
+    {
+      "ack_tokens": [],
+      "adapter_rc": 0,
+      "dispatch_ids": [],
+      "event": "UserPromptSubmit",
+      "has_transcript_path": true,
+      "has_turn_id": false,
+      "pid": 52318,
+      "prompt_tag": null,
+      "prompt_tokens": [
+        "PROBE-S2-1df810"
+      ],
+      "reply_bytes": 0,
+      "session_id_h8": "d6db1eea",
+      "time_ns": 1796327601909583000,
+      "turn_id_h8": null
+    },
+    {
+      "ack_tokens": [],
+      "adapter_rc": 0,
+      "dispatch_ids": [
+        "cc-20261203T195325Z-cc3958"
+      ],
+      "event": "UserPromptSubmit",
+      "has_transcript_path": true,
+      "has_turn_id": false,
+      "pid": 52375,
+      "prompt_tag": null,
+      "prompt_tokens": [],
+      "reply_bytes": 0,
+      "session_id_h8": "d6db1eea",
+      "time_ns": 1796327606088914000,
+      "turn_id_h8": null
+    },
+    {
+      "ack_tokens": [],
+      "adapter_rc": 0,
+      "dispatch_ids": [],
+      "event": "PostToolUse",
+      "has_transcript_path": true,
+      "has_turn_id": false,
+      "pid": 52523,
+      "prompt_tag": null,
+      "prompt_tokens": [],
+      "reply_bytes": 0,
+      "session_id_h8": "d6db1eea",
+      "time_ns": 1796327633596630000,
+      "turn_id_h8": null
+    },
+    {
+      "ack_tokens": [],
+      "adapter_rc": 0,
+      "dispatch_ids": [],
+      "event": "PostToolUse",
+      "has_transcript_path": true,
+      "has_turn_id": false,
+      "pid": 52565,
+      "prompt_tag": null,
+      "prompt_tokens": [],
+      "reply_bytes": 0,
+      "session_id_h8": "d6db1eea",
+      "time_ns": 1796327635802321000,
+      "turn_id_h8": null
+    },
+    {
+      "ack_tokens": [
+        "ACK-S2-35ac90",
+        "ACK-S2-1df810",
+        "ACK-S2-af397e"
+      ],
+      "adapter_rc": 0,
+      "dispatch_ids": [],
+      "event": "Stop",
+      "has_transcript_path": true,
+      "has_turn_id": false,
+      "pid": 52596,
+      "prompt_tag": null,
+      "prompt_tokens": [],
+      "reply_bytes": 41,
+      "session_id_h8": "d6db1eea",
+      "time_ns": 1796327636657183000,
+      "turn_id_h8": null
+    },
+    {
+      "ack_tokens": [],
+      "adapter_rc": 0,
+      "dispatch_ids": [],
+      "event": "UserPromptSubmit",
+      "has_transcript_path": true,
+      "has_turn_id": false,
+      "pid": 52799,
+      "prompt_tag": null,
+      "prompt_tokens": [
+        "PROBE-S3-481bed"
+      ],
+      "reply_bytes": 0,
+      "session_id_h8": "d6db1eea",
+      "time_ns": 1796327658489461000,
+      "turn_id_h8": null
+    },
+    {
+      "ack_tokens": [],
+      "adapter_rc": 0,
+      "dispatch_ids": [],
+      "event": "UserPromptSubmit",
+      "has_transcript_path": true,
+      "has_turn_id": false,
+      "pid": 53475,
+      "prompt_tag": null,
+      "prompt_tokens": [
+        "PROBE-S3-8ecc59"
+      ],
+      "reply_bytes": 0,
+      "session_id_h8": "d6db1eea",
+      "time_ns": 1796327675135521000,
+      "turn_id_h8": null
+    },
+    {
+      "ack_tokens": [
+        "ACK-S3-8ecc59"
+      ],
+      "adapter_rc": 0,
+      "dispatch_ids": [],
+      "event": "Stop",
+      "has_transcript_path": true,
+      "has_turn_id": false,
+      "pid": 53498,
+      "prompt_tag": null,
+      "prompt_tokens": [],
+      "reply_bytes": 13,
+      "session_id_h8": "d6db1eea",
+      "time_ns": 1796327675875554000,
+      "turn_id_h8": null
+    },
+    {
+      "ack_tokens": [],
+      "adapter_rc": 0,
+      "dispatch_ids": [],
+      "event": "UserPromptSubmit",
+      "has_transcript_path": true,
+      "has_turn_id": false,
+      "pid": 53942,
+      "prompt_tag": null,
+      "prompt_tokens": [
+        "PROBE-S4-3ff0f0"
+      ],
+      "reply_bytes": 0,
+      "session_id_h8": "d6db1eea",
+      "time_ns": 1796327696336723000,
+      "turn_id_h8": null
+    },
+    {
+      "ack_tokens": [],
+      "adapter_rc": 0,
+      "dispatch_ids": [],
+      "event": "UserPromptSubmit",
+      "has_transcript_path": true,
+      "has_turn_id": false,
+      "pid": 54031,
+      "prompt_tag": null,
+      "prompt_tokens": [
+        "PROBE-S4-dd5f68"
+      ],
+      "reply_bytes": 0,
+      "session_id_h8": "d6db1eea",
+      "time_ns": 1796327698446370000,
+      "turn_id_h8": null
+    },
+    {
+      "ack_tokens": [],
+      "adapter_rc": 0,
+      "dispatch_ids": [],
+      "event": "PostToolUse",
+      "has_transcript_path": true,
+      "has_turn_id": false,
+      "pid": 54551,
+      "prompt_tag": null,
+      "prompt_tokens": [],
+      "reply_bytes": 0,
+      "session_id_h8": "d6db1eea",
+      "time_ns": 1796327717750028000,
+      "turn_id_h8": null
+    },
+    {
+      "ack_tokens": [
+        "ACK-S4-3ff0f0",
+        "ACK-S4-dd5f68"
+      ],
+      "adapter_rc": 0,
+      "dispatch_ids": [],
+      "event": "Stop",
+      "has_transcript_path": true,
+      "has_turn_id": false,
+      "pid": 54579,
+      "prompt_tag": null,
+      "prompt_tokens": [],
+      "reply_bytes": 27,
+      "session_id_h8": "d6db1eea",
+      "time_ns": 1796327718595343000,
+      "turn_id_h8": null
+    },
+    {
+      "ack_tokens": [],
+      "adapter_rc": 0,
+      "dispatch_ids": [],
+      "event": "UserPromptSubmit",
+      "has_transcript_path": true,
+      "has_turn_id": false,
+      "pid": 55543,
+      "prompt_tag": null,
+      "prompt_tokens": [
+        "PROBE-S6-bc0418"
+      ],
+      "reply_bytes": 0,
+      "session_id_h8": "d6db1eea",
+      "time_ns": 1796327759004903000,
+      "turn_id_h8": null
+    },
+    {
+      "ack_tokens": [],
+      "adapter_rc": 0,
+      "dispatch_ids": [],
+      "event": "PostToolUse",
+      "has_transcript_path": true,
+      "has_turn_id": false,
+      "pid": 55660,
+      "prompt_tag": null,
+      "prompt_tokens": [],
+      "reply_bytes": 0,
+      "session_id_h8": "d6db1eea",
+      "time_ns": 1796327761917097000,
+      "turn_id_h8": null
+    },
+    {
+      "ack_tokens": [],
+      "adapter_rc": 0,
+      "dispatch_ids": [],
+      "event": "PostToolUse",
+      "has_transcript_path": true,
+      "has_turn_id": false,
+      "pid": 55889,
+      "prompt_tag": null,
+      "prompt_tokens": [],
+      "reply_bytes": 0,
+      "session_id_h8": "d6db1eea",
+      "time_ns": 1796327802098387000,
+      "turn_id_h8": null
+    },
+    {
+      "ack_tokens": [],
+      "adapter_rc": 0,
+      "dispatch_ids": [],
+      "event": "UserPromptSubmit",
+      "has_transcript_path": true,
+      "has_turn_id": false,
+      "pid": 55898,
+      "prompt_tag": "task-notification",
+      "prompt_tokens": [],
+      "reply_bytes": 0,
+      "session_id_h8": "d6db1eea",
+      "time_ns": 1796327802276304000,
+      "turn_id_h8": null
+    },
+    {
+      "ack_tokens": [
+        "ACK-S6-bc0418"
+      ],
+      "adapter_rc": 0,
+      "dispatch_ids": [],
+      "event": "Stop",
+      "has_transcript_path": true,
+      "has_turn_id": false,
+      "pid": 55917,
+      "prompt_tag": null,
+      "prompt_tokens": [],
+      "reply_bytes": 13,
+      "session_id_h8": "d6db1eea",
+      "time_ns": 1796327804668284000,
+      "turn_id_h8": null
+    },
+    {
+      "ack_tokens": [],
+      "adapter_rc": 0,
+      "dispatch_ids": [],
+      "event": "UserPromptSubmit",
+      "has_transcript_path": true,
+      "has_turn_id": false,
+      "pid": 56060,
+      "prompt_tag": null,
+      "prompt_tokens": [
+        "PROBE-S7-86d844"
+      ],
+      "reply_bytes": 0,
+      "session_id_h8": "d6db1eea",
+      "time_ns": 1796327824919991000,
+      "turn_id_h8": null
+    },
+    {
+      "ack_tokens": [],
+      "adapter_rc": 0,
+      "dispatch_ids": [],
+      "event": "PostToolUse",
+      "has_transcript_path": true,
+      "has_turn_id": false,
+      "pid": 56106,
+      "prompt_tag": null,
+      "prompt_tokens": [],
+      "reply_bytes": 0,
+      "session_id_h8": "d6db1eea",
+      "time_ns": 1796327826821819000,
+      "turn_id_h8": null
+    },
+    {
+      "ack_tokens": [
+        "ACK-S7-86d844"
+      ],
+      "adapter_rc": 0,
+      "dispatch_ids": [],
+      "event": "Stop",
+      "has_transcript_path": true,
+      "has_turn_id": false,
+      "pid": 56134,
+      "prompt_tag": null,
+      "prompt_tokens": [],
+      "reply_bytes": 13,
+      "session_id_h8": "d6db1eea",
+      "time_ns": 1796327827621681000,
+      "turn_id_h8": null
+    },
+    {
+      "ack_tokens": [],
+      "adapter_rc": 0,
+      "dispatch_ids": [],
+      "event": "PostToolUse",
+      "has_transcript_path": true,
+      "has_turn_id": false,
+      "pid": 56227,
+      "prompt_tag": null,
+      "prompt_tokens": [],
+      "reply_bytes": 0,
+      "session_id_h8": "d6db1eea",
+      "time_ns": 1796327853343529000,
+      "turn_id_h8": null
+    },
+    {
+      "ack_tokens": [],
+      "adapter_rc": 0,
+      "dispatch_ids": [],
+      "event": "PostToolUse",
+      "has_transcript_path": true,
+      "has_turn_id": false,
+      "pid": 56246,
+      "prompt_tag": null,
+      "prompt_tokens": [],
+      "reply_bytes": 0,
+      "session_id_h8": "d6db1eea",
+      "time_ns": 1796327854880465000,
+      "turn_id_h8": null
+    },
+    {
+      "ack_tokens": [],
+      "adapter_rc": 0,
+      "dispatch_ids": [],
+      "event": "UserPromptSubmit",
+      "has_transcript_path": true,
+      "has_turn_id": false,
+      "pid": 56247,
+      "prompt_tag": "agent-message",
+      "prompt_tokens": [],
+      "reply_bytes": 0,
+      "session_id_h8": "d6db1eea",
+      "time_ns": 1796327854958898000,
+      "turn_id_h8": null
+    },
+    {
+      "ack_tokens": [],
+      "adapter_rc": 0,
+      "dispatch_ids": [],
+      "event": "Stop",
+      "has_transcript_path": true,
+      "has_turn_id": false,
+      "pid": 56271,
+      "prompt_tag": null,
+      "prompt_tokens": [],
+      "reply_bytes": 72,
+      "session_id_h8": "d6db1eea",
+      "time_ns": 1796327856583795000,
+      "turn_id_h8": null
+    },
+    {
+      "ack_tokens": [],
+      "adapter_rc": 0,
+      "dispatch_ids": [],
+      "event": "UserPromptSubmit",
+      "has_transcript_path": true,
+      "has_turn_id": false,
+      "pid": 63732,
+      "prompt_tag": null,
+      "prompt_tokens": [
+        "PROBE-S4-feaa03"
+      ],
+      "reply_bytes": 0,
+      "session_id_h8": "54537d22",
+      "time_ns": 1796328039625196000,
+      "turn_id_h8": null
+    },
+    {
+      "ack_tokens": [],
+      "adapter_rc": 0,
+      "dispatch_ids": [],
+      "event": "UserPromptSubmit",
+      "has_transcript_path": true,
+      "has_turn_id": false,
+      "pid": 63748,
+      "prompt_tag": null,
+      "prompt_tokens": [
+        "PROBE-S4-f2f650"
+      ],
+      "reply_bytes": 0,
+      "session_id_h8": "54537d22",
+      "time_ns": 1796328040023117000,
+      "turn_id_h8": null
+    },
+    {
+      "ack_tokens": [
+        "ACK-S4-feaa03"
+      ],
+      "adapter_rc": 0,
+      "dispatch_ids": [],
+      "event": "Stop",
+      "has_transcript_path": true,
+      "has_turn_id": false,
+      "pid": 63754,
+      "prompt_tag": null,
+      "prompt_tokens": [],
+      "reply_bytes": 13,
+      "session_id_h8": "54537d22",
+      "time_ns": 1796328040723746000,
+      "turn_id_h8": null
+    },
+    {
+      "ack_tokens": [
+        "ACK-S4-f2f650"
+      ],
+      "adapter_rc": 0,
+      "dispatch_ids": [],
+      "event": "Stop",
+      "has_transcript_path": true,
+      "has_turn_id": false,
+      "pid": 63789,
+      "prompt_tag": null,
+      "prompt_tokens": [],
+      "reply_bytes": 13,
+      "session_id_h8": "54537d22",
+      "time_ns": 1796328042335023000,
+      "turn_id_h8": null
+    },
+    {
+      "ack_tokens": [],
+      "adapter_rc": 0,
+      "dispatch_ids": [],
+      "event": "UserPromptSubmit",
+      "has_transcript_path": true,
+      "has_turn_id": false,
+      "pid": 63920,
+      "prompt_tag": null,
+      "prompt_tokens": [
+        "PROBE-S4-7d9ae8"
+      ],
+      "reply_bytes": 0,
+      "session_id_h8": "54537d22",
+      "time_ns": 1796328050496013000,
+      "turn_id_h8": null
+    },
+    {
+      "ack_tokens": [],
+      "adapter_rc": 0,
+      "dispatch_ids": [],
+      "event": "UserPromptSubmit",
+      "has_transcript_path": true,
+      "has_turn_id": false,
+      "pid": 63946,
+      "prompt_tag": null,
+      "prompt_tokens": [
+        "PROBE-S4-26019f"
+      ],
+      "reply_bytes": 0,
+      "session_id_h8": "54537d22",
+      "time_ns": 1796328051418539000,
+      "turn_id_h8": null
+    },
+    {
+      "ack_tokens": [
+        "ACK-S4-7d9ae8"
+      ],
+      "adapter_rc": 0,
+      "dispatch_ids": [],
+      "event": "Stop",
+      "has_transcript_path": true,
+      "has_turn_id": false,
+      "pid": 63956,
+      "prompt_tag": null,
+      "prompt_tokens": [],
+      "reply_bytes": 13,
+      "session_id_h8": "54537d22",
+      "time_ns": 1796328051505644000,
+      "turn_id_h8": null
+    },
+    {
+      "ack_tokens": [
+        "ACK-S4-26019f"
+      ],
+      "adapter_rc": 0,
+      "dispatch_ids": [],
+      "event": "Stop",
+      "has_transcript_path": true,
+      "has_turn_id": false,
+      "pid": 63987,
+      "prompt_tag": null,
+      "prompt_tokens": [],
+      "reply_bytes": 13,
+      "session_id_h8": "54537d22",
+      "time_ns": 1796328052390756000,
+      "turn_id_h8": null
+    },
+    {
+      "ack_tokens": [],
+      "adapter_rc": 0,
+      "dispatch_ids": [],
+      "event": "UserPromptSubmit",
+      "has_transcript_path": true,
+      "has_turn_id": false,
+      "pid": 64032,
+      "prompt_tag": null,
+      "prompt_tokens": [
+        "PROBE-S4-b5691d"
+      ],
+      "reply_bytes": 0,
+      "session_id_h8": "54537d22",
+      "time_ns": 1796328061910813000,
+      "turn_id_h8": null
+    },
+    {
+      "ack_tokens": [
+        "ACK-S4-b5691d"
+      ],
+      "adapter_rc": 0,
+      "dispatch_ids": [],
+      "event": "Stop",
+      "has_transcript_path": true,
+      "has_turn_id": false,
+      "pid": 64047,
+      "prompt_tag": null,
+      "prompt_tokens": [],
+      "reply_bytes": 13,
+      "session_id_h8": "54537d22",
+      "time_ns": 1796328062969553000,
+      "turn_id_h8": null
+    },
+    {
+      "ack_tokens": [],
+      "adapter_rc": 0,
+      "dispatch_ids": [],
+      "event": "UserPromptSubmit",
+      "has_transcript_path": true,
+      "has_turn_id": false,
+      "pid": 64070,
+      "prompt_tag": null,
+      "prompt_tokens": [
+        "PROBE-S4-1d562a"
+      ],
+      "reply_bytes": 0,
+      "session_id_h8": "54537d22",
+      "time_ns": 1796328063426806000,
+      "turn_id_h8": null
+    },
+    {
+      "ack_tokens": [
+        "ACK-S4-1d562a"
+      ],
+      "adapter_rc": 0,
+      "dispatch_ids": [],
+      "event": "Stop",
+      "has_transcript_path": true,
+      "has_turn_id": false,
+      "pid": 64083,
+      "prompt_tag": null,
+      "prompt_tokens": [],
+      "reply_bytes": 13,
+      "session_id_h8": "54537d22",
+      "time_ns": 1796328064499634000,
+      "turn_id_h8": null
+    },
+    {
+      "ack_tokens": [],
+      "adapter_rc": 0,
+      "dispatch_ids": [],
+      "event": "UserPromptSubmit",
+      "has_transcript_path": true,
+      "has_turn_id": false,
+      "pid": 64130,
+      "prompt_tag": null,
+      "prompt_tokens": [
+        "PROBE-S4-7745cf"
+      ],
+      "reply_bytes": 0,
+      "session_id_h8": "54537d22",
+      "time_ns": 1796328073926165000,
+      "turn_id_h8": null
+    },
+    {
+      "ack_tokens": [
+        "ACK-S4-7745cf"
+      ],
+      "adapter_rc": 0,
+      "dispatch_ids": [],
+      "event": "Stop",
+      "has_transcript_path": true,
+      "has_turn_id": false,
+      "pid": 64145,
+      "prompt_tag": null,
+      "prompt_tokens": [],
+      "reply_bytes": 13,
+      "session_id_h8": "54537d22",
+      "time_ns": 1796328074712314000,
+      "turn_id_h8": null
+    },
+    {
+      "ack_tokens": [],
+      "adapter_rc": 0,
+      "dispatch_ids": [],
+      "event": "UserPromptSubmit",
+      "has_transcript_path": true,
+      "has_turn_id": false,
+      "pid": 64169,
+      "prompt_tag": null,
+      "prompt_tokens": [
+        "PROBE-S4-ab0874"
+      ],
+      "reply_bytes": 0,
+      "session_id_h8": "54537d22",
+      "time_ns": 1796328076260881000,
+      "turn_id_h8": null
+    },
+    {
+      "ack_tokens": [
+        "ACK-S4-ab0874"
+      ],
+      "adapter_rc": 0,
+      "dispatch_ids": [],
+      "event": "Stop",
+      "has_transcript_path": true,
+      "has_turn_id": false,
+      "pid": 64183,
+      "prompt_tag": null,
+      "prompt_tokens": [],
+      "reply_bytes": 13,
+      "session_id_h8": "54537d22",
+      "time_ns": 1796328077057572000,
+      "turn_id_h8": null
+    }
+  ],
+  "hook_knobs": {
+    "CLAUDE_PAIR_AFTER_OVERLAP": "False",
+    "HARNESS_MIDTURN_SAME_TURN": "False",
+    "HARNESS_TURNS": "False",
+    "NATIVE_PAIRING_AGENTS": "('claude', 'codex')",
+    "NATIVE_SAME_TURN_MERGE": "False",
+    "TURN_CAPTURE_AGENTS": "('claude', 'codex')"
+  },
+  "hook_overlap_pairs": [
+    [
+      56248,
+      56249
+    ],
+    [
+      63948,
+      63958
+    ]
+  ],
+  "provider": "claude",
+  "provider_version": "2.1.335 (Claude Code)",
+  "schema": "forge-pane0-turn-probe/1",
+  "turn_records": [
+    {
+      "association": "proved",
+      "capture_id": "t20261203T195114645106Z-faec4de5",
+      "dispatch_ids": [],
+      "incomplete_reason": null,
+      "looks_like_question": false,
+      "merged_prompts": null,
+      "origin": "terminal",
+      "overlap": false,
+      "state": "complete",
+      "stop_count": 1,
+      "turn_id_h8": null
+    },
+    {
+      "association": "proved",
+      "capture_id": "t20261203T195147135799Z-69a4a307",
+      "dispatch_ids": [],
+      "incomplete_reason": null,
+      "looks_like_question": false,
+      "merged_prompts": null,
+      "origin": "terminal",
+      "overlap": false,
+      "state": "complete",
+      "stop_count": 1,
+      "turn_id_h8": null
+    },
+    {
+      "association": "proved",
+      "capture_id": "t20261203T195203401037Z-f77630bd",
+      "dispatch_ids": [],
+      "incomplete_reason": null,
+      "looks_like_question": false,
+      "merged_prompts": null,
+      "origin": "terminal",
+      "overlap": false,
+      "state": "complete",
+      "stop_count": 1,
+      "turn_id_h8": null
+    },
+    {
+      "association": null,
+      "capture_id": "t20261203T195312208984Z-0726a3b3",
+      "dispatch_ids": [],
+      "incomplete_reason": "superseded",
+      "looks_like_question": false,
+      "merged_prompts": null,
+      "origin": "terminal",
+      "overlap": false,
+      "state": "incomplete",
+      "stop_count": 0,
+      "turn_id_h8": null
+    },
+    {
+      "association": null,
+      "capture_id": "t20261203T195321902695Z-083a5eff",
+      "dispatch_ids": [],
+      "incomplete_reason": "superseded",
+      "looks_like_question": false,
+      "merged_prompts": null,
+      "origin": "terminal",
+      "overlap": true,
+      "state": "incomplete",
+      "stop_count": 0,
+      "turn_id_h8": null
+    },
+    {
+      "association": null,
+      "capture_id": "t20261203T195326082109Z-2cd9180e",
+      "dispatch_ids": [
+        "cc-20261203T195325Z-cc3958"
+      ],
+      "incomplete_reason": "ambiguous-stop",
+      "looks_like_question": false,
+      "merged_prompts": null,
+      "origin": "dispatch",
+      "overlap": true,
+      "state": "incomplete",
+      "stop_count": 0,
+      "turn_id_h8": null
+    },
+    {
+      "association": "unresolved",
+      "capture_id": "t20261203T195356650181Z-d811559c",
+      "dispatch_ids": [],
+      "incomplete_reason": null,
+      "looks_like_question": false,
+      "merged_prompts": null,
+      "origin": "unmatched_stop",
+      "overlap": false,
+      "state": "complete",
+      "stop_count": 1,
+      "turn_id_h8": null
+    },
+    {
+      "association": null,
+      "capture_id": "t20261203T195418481604Z-4bd2c156",
+      "dispatch_ids": [],
+      "incomplete_reason": "superseded",
+      "looks_like_question": false,
+      "merged_prompts": null,
+      "origin": "terminal",
+      "overlap": false,
+      "state": "incomplete",
+      "stop_count": 0,
+      "turn_id_h8": null
+    },
+    {
+      "association": null,
+      "capture_id": "t20261203T195435128253Z-05201fa9",
+      "dispatch_ids": [],
+      "incomplete_reason": "ambiguous-stop",
+      "looks_like_question": false,
+      "merged_prompts": null,
+      "origin": "terminal",
+      "overlap": true,
+      "state": "incomplete",
+      "stop_count": 0,
+      "turn_id_h8": null
+    },
+    {
+      "association": "unresolved",
+      "capture_id": "t20261203T195435868535Z-ad9f1205",
+      "dispatch_ids": [],
+      "incomplete_reason": null,
+      "looks_like_question": false,
+      "merged_prompts": null,
+      "origin": "unmatched_stop",
+      "overlap": false,
+      "state": "complete",
+      "stop_count": 1,
+      "turn_id_h8": null
+    },
+    {
+      "association": null,
+      "capture_id": "t20261203T195456327657Z-894cc4ec",
+      "dispatch_ids": [],
+      "incomplete_reason": "superseded",
+      "looks_like_question": false,
+      "merged_prompts": null,
+      "origin": "terminal",
+      "overlap": false,
+      "state": "incomplete",
+      "stop_count": 0,
+      "turn_id_h8": null
+    },
+    {
+      "association": null,
+      "capture_id": "t20261203T195458438441Z-fe2a4392",
+      "dispatch_ids": [],
+      "incomplete_reason": "ambiguous-stop",
+      "looks_like_question": false,
+      "merged_prompts": null,
+      "origin": "terminal",
+      "overlap": true,
+      "state": "incomplete",
+      "stop_count": 0,
+      "turn_id_h8": null
+    },
+    {
+      "association": "unresolved",
+      "capture_id": "t20261203T195518586601Z-d879c6d8",
+      "dispatch_ids": [],
+      "incomplete_reason": null,
+      "looks_like_question": false,
+      "merged_prompts": null,
+      "origin": "unmatched_stop",
+      "overlap": false,
+      "state": "complete",
+      "stop_count": 1,
+      "turn_id_h8": null
+    },
+    {
+      "association": null,
+      "capture_id": "t20261203T195558997965Z-bb93fd5f",
+      "dispatch_ids": [],
+      "incomplete_reason": "ambiguous-stop",
+      "looks_like_question": false,
+      "merged_prompts": null,
+      "origin": "terminal",
+      "overlap": false,
+      "state": "incomplete",
+      "stop_count": 0,
+      "turn_id_h8": null
+    },
+    {
+      "association": "unresolved",
+      "capture_id": "t20261203T195644661105Z-3c51b4ef",
+      "dispatch_ids": [],
+      "incomplete_reason": null,
+      "looks_like_question": false,
+      "merged_prompts": null,
+      "origin": "unmatched_stop",
+      "overlap": false,
+      "state": "complete",
+      "stop_count": 1,
+      "turn_id_h8": null
+    },
+    {
+      "association": "proved",
+      "capture_id": "t20261203T195704912937Z-bbf81453",
+      "dispatch_ids": [],
+      "incomplete_reason": null,
+      "looks_like_question": false,
+      "merged_prompts": null,
+      "origin": "terminal",
+      "overlap": false,
+      "state": "complete",
+      "stop_count": 1,
+      "turn_id_h8": null
+    },
+    {
+      "association": null,
+      "capture_id": "t20261203T200039618237Z-bb0e0b13",
+      "dispatch_ids": [],
+      "incomplete_reason": "superseded",
+      "looks_like_question": false,
+      "merged_prompts": null,
+      "origin": "terminal",
+      "overlap": false,
+      "state": "incomplete",
+      "stop_count": 0,
+      "turn_id_h8": null
+    },
+    {
+      "association": null,
+      "capture_id": "t20261203T200040015693Z-6b27f137",
+      "dispatch_ids": [],
+      "incomplete_reason": "ambiguous-stop",
+      "looks_like_question": false,
+      "merged_prompts": null,
+      "origin": "terminal",
+      "overlap": true,
+      "state": "incomplete",
+      "stop_count": 0,
+      "turn_id_h8": null
+    },
+    {
+      "association": "unresolved",
+      "capture_id": "t20261203T200040716414Z-31d74b6f",
+      "dispatch_ids": [],
+      "incomplete_reason": null,
+      "looks_like_question": false,
+      "merged_prompts": null,
+      "origin": "unmatched_stop",
+      "overlap": false,
+      "state": "complete",
+      "stop_count": 1,
+      "turn_id_h8": null
+    },
+    {
+      "association": "unresolved",
+      "capture_id": "t20261203T200042327808Z-9b16f60d",
+      "dispatch_ids": [],
+      "incomplete_reason": null,
+      "looks_like_question": false,
+      "merged_prompts": null,
+      "origin": "unmatched_stop",
+      "overlap": false,
+      "state": "complete",
+      "stop_count": 1,
+      "turn_id_h8": null
+    },
+    {
+      "association": null,
+      "capture_id": "t20261203T200050488808Z-5d19959f",
+      "dispatch_ids": [],
+      "incomplete_reason": "superseded",
+      "looks_like_question": false,
+      "merged_prompts": null,
+      "origin": "terminal",
+      "overlap": false,
+      "state": "incomplete",
+      "stop_count": 0,
+      "turn_id_h8": null
+    },
+    {
+      "association": null,
+      "capture_id": "t20261203T200051410929Z-511eb8fe",
+      "dispatch_ids": [],
+      "incomplete_reason": "ambiguous-stop",
+      "looks_like_question": false,
+      "merged_prompts": null,
+      "origin": "terminal",
+      "overlap": true,
+      "state": "incomplete",
+      "stop_count": 0,
+      "turn_id_h8": null
+    },
+    {
+      "association": "unresolved",
+      "capture_id": "t20261203T200051498403Z-56ffa894",
+      "dispatch_ids": [],
+      "incomplete_reason": null,
+      "looks_like_question": false,
+      "merged_prompts": null,
+      "origin": "unmatched_stop",
+      "overlap": false,
+      "state": "complete",
+      "stop_count": 1,
+      "turn_id_h8": null
+    },
+    {
+      "association": "unresolved",
+      "capture_id": "t20261203T200052383955Z-cfec6984",
+      "dispatch_ids": [],
+      "incomplete_reason": null,
+      "looks_like_question": false,
+      "merged_prompts": null,
+      "origin": "unmatched_stop",
+      "overlap": false,
+      "state": "complete",
+      "stop_count": 1,
+      "turn_id_h8": null
+    },
+    {
+      "association": "proved",
+      "capture_id": "t20261203T200101903783Z-e3703947",
+      "dispatch_ids": [],
+      "incomplete_reason": null,
+      "looks_like_question": false,
+      "merged_prompts": null,
+      "origin": "terminal",
+      "overlap": false,
+      "state": "complete",
+      "stop_count": 1,
+      "turn_id_h8": null
+    },
+    {
+      "association": "proved",
+      "capture_id": "t20261203T200103420027Z-50d4ae57",
+      "dispatch_ids": [],
+      "incomplete_reason": null,
+      "looks_like_question": false,
+      "merged_prompts": null,
+      "origin": "terminal",
+      "overlap": false,
+      "state": "complete",
+      "stop_count": 1,
+      "turn_id_h8": null
+    },
+    {
+      "association": "proved",
+      "capture_id": "t20261203T200113919246Z-66795584",
+      "dispatch_ids": [],
+      "incomplete_reason": null,
+      "looks_like_question": false,
+      "merged_prompts": null,
+      "origin": "terminal",
+      "overlap": false,
+      "state": "complete",
+      "stop_count": 1,
+      "turn_id_h8": null
+    },
+    {
+      "association": "proved",
+      "capture_id": "t20261203T200116253978Z-fb48c7ab",
+      "dispatch_ids": [],
+      "incomplete_reason": null,
+      "looks_like_question": false,
+      "merged_prompts": null,
+      "origin": "terminal",
+      "overlap": false,
+      "state": "complete",
+      "stop_count": 1,
+      "turn_id_h8": null
+    }
+  ]
+}

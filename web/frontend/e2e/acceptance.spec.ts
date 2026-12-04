@@ -2,7 +2,7 @@ import { test, expect } from "@playwright/test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { execFileSync } from "node:child_process";
-import { FIXTURE, dispatchCalls, resetEmptyFixture } from "./helpers";
+import { FIXTURE, collapseDiagnostics, dispatchCalls, expandDiagnostics, resetEmptyFixture } from "./helpers";
 test.beforeEach(resetEmptyFixture);
 function alter(change: Record<string, unknown>) {
   const path=resolve(FIXTURE,"fixture-state.json");
@@ -16,6 +16,7 @@ test("empty fleet through spawn, answer, park/resolve, scoped ack, failures and 
   await page.getByLabel("Spawn name").fill("forge-e2e");
   await page.getByRole("button",{name:"Spawn",exact:true}).click();
   await expect(page.getByRole("button",{name:/^forge-e2e.*alpha/})).toBeVisible({timeout:15_000});
+  await expandDiagnostics(page);
   await expect(page.getByRole("heading",{name:"Stage facts"})).toBeVisible();
   await page.getByLabel("Spawn name").fill("forge-beta");
   await page.getByRole("button",{name:"Spawn",exact:true}).click();
@@ -25,12 +26,15 @@ test("empty fleet through spawn, answer, park/resolve, scoped ack, failures and 
   execFileSync(resolve(FIXTURE,"venv/bin/python3"), [resolve(FIXTURE,"bin/cli.py"), "seed-session", "--root", stateBefore.sessions[0].root, "--name", "forge-beta"]);
   await expect(page.getByRole("button",{name:/^forge-beta.*beta/})).toBeVisible({timeout:15_000});
   await page.getByRole("button",{name:/^forge-e2e.*alpha/}).click();
+  await expandDiagnostics(page);
   await expect(page.getByText("Build the alpha capability for operators.").last()).toBeVisible();
   await expect(page.getByText("beta needs input")).toHaveCount(0);
-  await page.getByLabel("answer ask-alpha").fill("take path A");
+  await collapseDiagnostics(page);
+  await page.getByLabel("answer ask-alpha").fill("take path A");            // now in the Summary
   await page.getByRole("button",{name:"Answer",exact:true}).click();
   await expect(page.getByText(/Delivered to pane 0/)).toBeVisible();
   await expect(page.getByText("reply: take path A",{exact:true})).toBeVisible({timeout:15_000});
+  await expandDiagnostics(page);
   await page.getByLabel("note alpha/coding").fill("wait for operator");
   await page.getByRole("button",{name:"Park",exact:true}).click();
   await expect(page.getByRole("heading",{name:"Resolve parked · alpha/coding"})).toBeVisible({timeout:15_000});

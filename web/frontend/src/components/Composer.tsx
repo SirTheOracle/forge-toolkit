@@ -24,7 +24,8 @@ export default function Composer({
   const tooLong = bytes > TEXT_MAX_BYTES;
   return (
     <div className="card">
-      <h3>Message pane 0 of {detail.identity.name}</h3>
+      <h3>Reply to orchestrator</h3>
+      <p className="provenance">Pane 0 of {detail.identity.name}</p>
       <textarea
         aria-label="message"
         value={draft}
@@ -50,7 +51,8 @@ export default function Composer({
       </div>
       <p className="provenance">
         Every browser message goes to pane 0 (the orchestrator) with sender=seat. The draft
-        survives the 2 s poll and any error — it is only cleared when you clear it.
+        survives the 2 s poll, a session switch, a reload and any error. It is cleared only after
+        this exact send is confirmed delivered and you have not edited the draft since.
       </p>
     </div>
   );
