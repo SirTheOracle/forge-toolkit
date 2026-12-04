@@ -84,6 +84,22 @@ describe("asks", () => {
     expect(screen.queryByLabelText("answer ask-1")).toBeNull();
   });
 
+  it("folds asks that cannot be answered here into one collapsed group, below the open ones", () => {
+    const { container } = showAsks({ asks: [
+      { ...ask, object_key: "o-" + "b".repeat(32), ask_id: "ask-2", actionable: false, ownership_note: "No session." },
+      ask,
+      { ...ask, object_key: "o-" + "c".repeat(32), ask_id: "ask-3", actionable: false, ownership_note: "No session." },
+    ] });
+    const group = container.querySelector("details.older-asks")!;
+    expect(group).not.toBeNull();
+    expect(group.hasAttribute("open")).toBe(false);
+    expect(screen.getByText("2 other asks that cannot be answered from this page")).toBeInTheDocument();
+    expect(group.textContent).toContain("ask-2");
+    expect(group.textContent).toContain("ask-3");
+    expect(group.textContent).not.toContain("ask-1");
+    expect(screen.getByLabelText("answer ask-1")).toBeInTheDocument();
+  });
+
   it("labels a truncated question and never implies the remainder exists", () => {
     showAsks({ asks: [{ ...ask, text_state: "truncated" as const,
                     text_label: "Saved question truncated (65536 of 90000 redacted bytes saved)" }] });

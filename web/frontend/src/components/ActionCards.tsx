@@ -103,49 +103,64 @@ export function AskCards({ detail, drafts, disabled, onAction }: {
   detail: SessionDetailView; drafts: ActionDrafts; disabled: boolean; onAction: OnAction;
 }) {
   const { answers, setAnswers } = drafts;
+  const card = (ask: SessionDetailView["asks"][number]) => (
+    <div className={ask.actionable ? "card needs-you" : "card"} key={ask.object_key}>
+      <h3>
+        Ask {ask.ask_id} · {ask.mode}
+      </h3>
+      <p className="provenance">{ask.text_label}</p>
+      <pre>{ask.question_text ?? ask.snippet}</pre>
+      {ask.text_state === "truncated" && (
+        <p className="stale">
+          The saved question was clipped; the remainder was never retained and is not
+          generated here.
+        </p>
+      )}
+      {!ask.actionable ? (
+        <p className="stale">{ask.ownership_note}</p>
+      ) : (
+        <>
+          <textarea
+            aria-label={`answer ${ask.ask_id}`}
+            value={answers[ask.object_key] ?? ""}
+            onChange={(event) =>
+              setAnswers({ ...answers, [ask.object_key]: event.target.value })
+            }
+          />
+          <div className="actions">
+            <button
+              disabled={disabled || !(answers[ask.object_key] ?? "").trim()}
+              onClick={() =>
+                onAction("answer", {
+                  ask_key: ask.object_key,
+                  text: answers[ask.object_key] ?? "",
+                })
+              }
+            >
+              Answer
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+  // Asks that can be answered here are obligations. The rest are records the owner can read
+  // but not act on from this page, so they stay folded away until asked for.
+  const open = detail.asks.filter((ask) => ask.actionable);
+  const readOnly = detail.asks.filter((ask) => !ask.actionable);
   return (
     <>
-      {detail.asks.map((ask) => (
-        <div className="card" key={ask.object_key}>
-          <h3>
-            Ask {ask.ask_id} · {ask.mode}
-          </h3>
-          <p className="provenance">{ask.text_label}</p>
-          <pre>{ask.question_text ?? ask.snippet}</pre>
-          {ask.text_state === "truncated" && (
-            <p className="stale">
-              The saved question was clipped; the remainder was never retained and is not
-              generated here.
-            </p>
-          )}
-          {!ask.actionable ? (
-            <p className="stale">{ask.ownership_note}</p>
-          ) : (
-            <>
-              <textarea
-                aria-label={`answer ${ask.ask_id}`}
-                value={answers[ask.object_key] ?? ""}
-                onChange={(event) =>
-                  setAnswers({ ...answers, [ask.object_key]: event.target.value })
-                }
-              />
-              <div className="actions">
-                <button
-                  disabled={disabled || !(answers[ask.object_key] ?? "").trim()}
-                  onClick={() =>
-                    onAction("answer", {
-                      ask_key: ask.object_key,
-                      text: answers[ask.object_key] ?? "",
-                    })
-                  }
-                >
-                  Answer
-                </button>
-              </div>
-            </>
-          )}
-        </div>
-      ))}
+      {open.map(card)}
+      {readOnly.length > 0 && (
+        <details className="older-asks">
+          <summary>
+            {readOnly.length === 1
+              ? "1 other ask that cannot be answered from this page"
+              : `${readOnly.length} other asks that cannot be answered from this page`}
+          </summary>
+          {readOnly.map(card)}
+        </details>
+      )}
     </>
   );
 }

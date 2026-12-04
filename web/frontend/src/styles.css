@@ -166,6 +166,11 @@ p { margin: .35rem 0; }
 .terminal-required { border-color: var(--ember); }
 .terminal-required h3 { color: var(--ember); }
 
+.older-asks { margin-top: 1rem; }
+.older-asks summary { cursor: pointer; color: var(--muted); font-size: 13px; width: fit-content;
+  margin-bottom: .6rem; }
+.older-asks summary:hover { color: var(--text); }
+
 /* reply box, always in view */
 .composer-dock { flex: none; border-top: 1px solid var(--line); background: var(--rail);
   padding: .7rem 1.5rem .8rem; }
