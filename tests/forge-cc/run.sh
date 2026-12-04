@@ -1615,4 +1615,222 @@ new_root ov13
 printf '{"prompt":"worker turn"}' | FORGE_CC_PANE_META="$(meta6 1 "$R")" "$HOOK" userpromptsubmit
 test ! -e "$R/.dev/attention/turns" && ok "T-OV-WORKER pane 1 writes no turns/" || bad "T-OV-WORKER worker wrote turns/"
 
+echo "── orchestrator-view: dispatch display copy + delivery + identity ──"
+dsp(){ FORGE_TMUX_LIST="${TSVX:-$TSV}" FORGE_BRIDGE_BIN="${BR:-$STUB}" BRIDGE_LOG="$WORK/bl-dsp" TMUX_SESSION=forge-x \
+       "$FORGE" dispatch @forge-x "$@" --allow-api-billing; }
+lastd(){ ls -t "$R"/.dev/attention/dispatch-*.json | head -1; }
+cat > "$WORK/bridge-rm" <<'SH'
+#!/bin/bash
+rm -f .dev/attention/dispatch-*.json; exit 0
+SH
+cat > "$WORK/bridge-foreign" <<'SH'
+#!/bin/bash
+for f in .dev/attention/dispatch-*.json; do python3 -c 'import json,sys;p=sys.argv[1];r=json.load(open(p));r["session"]="someone-else";json.dump(r,open(p,"w"))' "$f"; done; exit 0
+SH
+chmod +x "$WORK/bridge-rm" "$WORK/bridge-foreign"
+
+# T-DSP-POINTER + T-DSP-QUEUED + T-DSP-LIMITED (2-column TSV = no tmux id) + output unchanged
+new_root dsp1
+out=$(dsp "$(printf 'line one\nuse sk-abcdef1234567890 here')" --sender seat 2>"$WORK/dsp1.err"); rc=$?
+python3 - "$(lastd)" "$R" "$rc" "$out" <<'PY' && ok "T-DSP-POINTER redacted 0600 display copy; raw pointer payload+sha unchanged; delivery queued; identity limited; stdout unchanged" || bad "T-DSP-POINTER"
+import hashlib, json, os, re, stat, sys
+p, root, rc, out = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
+r = json.load(open(p)); did = r["dispatch_id"]
+assert rc == 0 and re.fullmatch(r"DISPATCHED @forge-x pane=0 sender=seat", out.strip()), out
+assert r["state"] == "queued-input" and r["mode"] == "pointer"
+raw = open(os.path.join(root, r["payload_path"])).read()
+assert "sk-abcdef1234567890" in raw and hashlib.sha256(raw.encode()).hexdigest() == r["instruction_sha256"]
+assert r["display_path"] == ".dev/attention/payloads/display.%s.txt" % did
+d = os.path.join(root, r["display_path"]); shown = open(d).read()
+assert "sk-abcdef" not in shown and "«redacted»" in shown and shown.startswith("line one")
+assert stat.S_IMODE(os.stat(d).st_mode) == 0o600
+assert r["display_state"] == "full" and r["display_raw_bytes"] == len(raw.encode())
+assert r["delivery"] == "queued" and r["delivery_at"] and r["dispatched_at_precise"]
+assert r["identity"] == "limited" and "session_id" not in r and "dry_run" not in r
+assert not [x for x in os.listdir(os.path.dirname(p)) if x.endswith(".tmp")]
+PY
+
+# T-DSP-INLINE: a control (inline) dispatch also gets a display copy.
+dsp "forge-pause" --sender seat >/dev/null 2>&1
+python3 -c 'import json,sys,os;r=json.load(open(sys.argv[1]));assert r["mode"]=="inline" and open(os.path.join(sys.argv[2],r["display_path"])).read()=="forge-pause"' "$(lastd)" "$R" \
+  && ok "T-DSP-INLINE inline control dispatch has a display copy" || bad "T-DSP-INLINE"
+
+# T-DSP-CLIP: >64 KiB instruction → display truncated on a UTF-8 boundary.
+dsp "$(python3 -c 'print("ü"*40000)')" >/dev/null 2>&1
+python3 - "$(lastd)" "$R" <<'PY' && ok "T-DSP-CLIP display copy clipped <=65536 bytes, raw bytes recorded" || bad "T-DSP-CLIP"
+import json, os, sys
+r = json.load(open(sys.argv[1])); b = open(os.path.join(sys.argv[2], r["display_path"]), "rb").read()
+b.decode("utf-8")
+assert r["display_state"] == "truncated" and len(b) <= 65536 and r["display_bytes"] == len(b)
+assert r["display_raw_bytes"] == 80000
+PY
+
+# T-DSP-DRY: dry runs are marked and get no display copy and no delivery transition.
+new_root dsp2
+FORGE_TMUX_LIST="$TSV" FORGE_DISPATCH_DRY_RUN=1 "$FORGE" dispatch @forge-x "dry one" --allow-api-billing >/dev/null 2>&1
+python3 - "$(lastd)" "$R" <<'PY' && ok "T-DSP-DRY dry_run=true, delivery unconfirmed, no display copy" || bad "T-DSP-DRY"
+import json, os, sys
+r = json.load(open(sys.argv[1]))
+assert r["dry_run"] is True and r["delivery"] == "unconfirmed" and "display_path" not in r
+pd = os.path.join(sys.argv[2], ".dev/attention/payloads")      # a dry inline dispatch never creates payloads/
+assert not os.path.isdir(pd) or not [x for x in os.listdir(pd) if x.startswith("display.")]
+PY
+
+# T-DSP-FAIL: a known injection failure records delivery=failed and still fails loudly.
+new_root dsp3
+BRIDGE_RC=7 dsp "will fail" >/dev/null 2>&1; rc=$?
+python3 -c 'import json,sys;assert json.load(open(sys.argv[1]))["delivery"]=="failed"' "$(lastd)" && [ "$rc" -ne 0 ] \
+  && ok "T-DSP-FAIL injection failure → delivery=failed, nonzero exit unchanged" || bad "T-DSP-FAIL rc=$rc"
+
+# T-DSP-AMBIG: a timeout/kill rc is ambiguous → delivery stays unconfirmed; the send still fails loudly.
+for arc in 124 137 143; do
+  new_root "dsp3a$arc"
+  BRIDGE_RC=$arc dsp "maybe delivered" >/dev/null 2>&1; rc=$?
+  python3 -c 'import json,sys;r=json.load(open(sys.argv[1]));assert r["delivery"]=="unconfirmed" and "delivery_at" not in r,r' "$(lastd)" && [ "$rc" -ne 0 ] \
+    && ok "T-DSP-AMBIG rc=$arc → delivery stays unconfirmed, nonzero exit unchanged" || bad "T-DSP-AMBIG rc=$arc exit=$rc"
+done
+
+# T-DSP-AMBIG-ENTER / T-DSP-REFUSED: stderr classification of a bridge rc 1.
+cat > "$WORK/bridge-enter-fail" <<'SH'
+#!/bin/bash
+echo "SEND_FAILED enter %0" >&2; exit 1
+SH
+cat > "$WORK/bridge-refused" <<'SH'
+#!/bin/bash
+echo "SEND_FAILED pane-root-changed %0 — nothing was typed" >&2; exit 1
+SH
+chmod +x "$WORK/bridge-enter-fail" "$WORK/bridge-refused"
+new_root dsp3e; err=$(BR="$WORK/bridge-enter-fail" dsp "typed not submitted" 2>&1 >/dev/null); rc=$?
+python3 -c 'import json,sys;assert json.load(open(sys.argv[1]))["delivery"]=="unconfirmed"' "$(lastd)" \
+  && [ "$rc" -ne 0 ] && printf '%s' "$err" | grep -q 'SEND_FAILED enter %0' \
+  && ok "T-DSP-AMBIG-ENTER text typed, Enter failed → unconfirmed; bridge stderr still shown" || bad "T-DSP-AMBIG-ENTER rc=$rc"
+new_root dsp3r; BR="$WORK/bridge-refused" dsp "refused" >/dev/null 2>&1; rc=$?
+python3 -c 'import json,sys;assert json.load(open(sys.argv[1]))["delivery"]=="failed"' "$(lastd)" \
+  && [ "$rc" -ne 0 ] && ok "T-DSP-REFUSED pre-keystroke refusal → failed" || bad "T-DSP-REFUSED rc=$rc"
+
+# T-DSP-EXACT-CLI: a 4-column tmux identity confirms name+root+$N+created → identity exact.
+new_root dsp4
+TSVX="$WORK/dsp4.tsv"; printf 'forge-x\t%s\t$7\t1700000000\n' "$R" > "$TSVX"
+TSVX="$TSVX" dsp "exact cli" >/dev/null 2>&1
+python3 -c 'import json,sys;r=json.load(open(sys.argv[1]));assert (r["identity"],r["session_id"],r["session_created"])==("exact","$7","1700000000"),r' "$(lastd)" \
+  && ok "T-DSP-EXACT-CLI CLI dispatch stamped exact identity from session_identity()" || bad "T-DSP-EXACT-CLI"
+# ...and a malformed tuple ('$x', non-numeric created) never stamps exact.
+printf 'forge-x\t%s\t$x\tnotdigits\n' "$R" > "$WORK/dsp4-bad.tsv"
+TSVX="$WORK/dsp4-bad.tsv" dsp "bad ident" >/dev/null 2>&1
+python3 -c 'import json,sys;r=json.load(open(sys.argv[1]));assert r["identity"]=="limited" and "session_id" not in r,r' "$(lastd)" \
+  && ok "T-DSP-EXACT-CLI malformed tuple never stamps exact" || bad "T-DSP-EXACT-CLI malformed"
+
+# T-DSP-EXPECT: the browser path (validated expectation tuple) stamps exact identity.
+new_root dsp5
+TSVX="$WORK/dsp5.tsv"; printf 'forge-x\t%s\t$9\t1700000009\n' "$R" > "$TSVX"
+TSVX="$TSVX" dsp "browser send" --sender seat --expected-root "$R" --expected-session-id '$9' --expected-incarnation 1700000009 >/dev/null 2>&1
+python3 -c 'import json,sys;r=json.load(open(sys.argv[1]));assert (r["identity"],r["session_id"],r["session_created"],r["delivery"])==("exact","$9","1700000009","queued"),r' "$(lastd)" \
+  && ok "T-DSP-EXPECT browser expectation tuple → exact identity, queued" || bad "T-DSP-EXPECT"
+
+# T-DSP-MISSING / T-DSP-FOREIGN: the observer never resurrects or rewrites a foreign record.
+unset TSVX      # T-DSP-EXPECT left it pointing at dsp5; without this dsp6/dsp7 dispatch into dsp5's root
+new_root dsp6
+BR="$WORK/bridge-rm" dsp "vanishes" >/dev/null 2>&1; rc=$?
+{ [ "$rc" -eq 0 ] && ! ls "$R"/.dev/attention/dispatch-*.json >/dev/null 2>&1; } \
+  && ok "T-DSP-MISSING a record removed during send stays missing; send result unchanged" || bad "T-DSP-MISSING rc=$rc"
+new_root dsp7
+BR="$WORK/bridge-foreign" dsp "rewritten" >/dev/null 2>&1
+python3 -c 'import json,sys;r=json.load(open(sys.argv[1]));assert r["session"]=="someone-else" and r["delivery"]=="unconfirmed" and "delivery_at" not in r,r' "$(lastd)" \
+  && ok "T-DSP-FOREIGN a record that no longer matches is left exactly as found" || bad "T-DSP-FOREIGN"
+
+echo "── orchestrator-view: gc survivor ownership + display exemption ──"
+GO="$WORK/gcov"; A="$GO/.dev/attention"; mkdir -p "$A/payloads" "$A/turns"
+python3 - "$GO" <<'PY'
+import json, os, sys
+root = sys.argv[1]; a = os.path.join(root, ".dev/attention"); P = ".dev/attention/payloads/"
+def w(rel, body): open(os.path.join(root, rel), "w").write(body if isinstance(body, str) else json.dumps(body))
+# 1 unterminated + old dispatch → its exact display copy is exempt
+w(".dev/attention/dispatch-cc-u.json", {"display_path": P + "display.cc-u.txt"}); w(P + "display.cc-u.txt", "u")
+# 2 terminated + old dispatch → display copy swept with it
+w(".dev/attention/dispatch-cc-t.json", {"display_path": P + "display.cc-t.txt"}); w(P + "display.cc-t.txt", "t")
+w(P + "response.cc-t.txt", "r")
+# 3 terminated but FRESH dispatch → its old display copy survives (survivor ownership)
+w(".dev/attention/dispatch-cc-f.json", {"display_path": P + "display.cc-f.txt"}); w(P + "display.cc-f.txt", "f")
+w(P + "response.cc-f.txt", "r")
+# 4 FRESH valid turn → its old owner/assistant payloads survive
+cid = "t20260101T000000000000Z-aaaaaaaa"
+w(".dev/attention/turns/turn.%s.json" % cid, {"schema": "cc-orchestrator-turn/1", "capture_id": cid,
+  "owner_payload": P + "turn.%s.owner.txt" % cid, "assistant_payload": P + "turn.%s.assistant.txt" % cid})
+w(P + "turn.%s.owner.txt" % cid, "o"); w(P + "turn.%s.assistant.txt" % cid, "a")
+# 5 OLD turn → record and payloads swept
+old = "t20250101T000000000000Z-bbbbbbbb"
+w(".dev/attention/turns/turn.%s.json" % old, {"schema": "cc-orchestrator-turn/1", "capture_id": old,
+  "owner_payload": P + "turn.%s.owner.txt" % old})
+w(P + "turn.%s.owner.txt" % old, "o")
+# 6 FRESH turn naming a FOREIGN payload, and a fresh turn whose capture_id mismatches → no protection
+bad = "t20260101T000000000000Z-cccccccc"
+w(".dev/attention/turns/turn.%s.json" % bad, {"schema": "cc-orchestrator-turn/1", "capture_id": bad,
+  "owner_payload": P + "misc-old.txt"})
+w(P + "misc-old.txt", "m")
+mis = "t20260101T000000000000Z-dddddddd"
+w(".dev/attention/turns/turn.%s.json" % mis, {"schema": "cc-orchestrator-turn/1", "capture_id": "t20260101T000000000000Z-eeeeeeee",
+  "owner_payload": P + "turn.t20260101T000000000000Z-eeeeeeee.owner.txt"})
+w(P + "turn.t20260101T000000000000Z-eeeeeeee.owner.txt", "x")
+# 7 orphans: display copy with no dispatch, current ref, lock file
+w(P + "display.cc-orphan.txt", "z"); w(".dev/attention/turns/current.0123456789abcdef.json", {})
+w(".dev/attention/turns/lock.0123456789abcdef.txt", "")
+PY
+for f in dispatch-cc-u.json dispatch-cc-t.json payloads/display.cc-u.txt payloads/display.cc-t.txt payloads/response.cc-t.txt \
+         payloads/display.cc-f.txt payloads/response.cc-f.txt "payloads/turn.t20260101T000000000000Z-aaaaaaaa.owner.txt" \
+         "payloads/turn.t20260101T000000000000Z-aaaaaaaa.assistant.txt" "turns/turn.t20250101T000000000000Z-bbbbbbbb.json" \
+         "payloads/turn.t20250101T000000000000Z-bbbbbbbb.owner.txt" payloads/misc-old.txt \
+         "payloads/turn.t20260101T000000000000Z-eeeeeeee.owner.txt" payloads/display.cc-orphan.txt \
+         turns/current.0123456789abcdef.json turns/lock.0123456789abcdef.txt; do touch -t $OLD "$A/$f"; done
+printf '%s\n' "$GO" > "$WORK/gcov-roots"; : > "$WORK/gcov.tsv"; mkdir -p "$WORK/gcov-c"
+FORGE_WATCH_ROOTS_FILE="$WORK/gcov-roots" FORGE_TMUX_LIST="$WORK/gcov.tsv" FORGE_WATCH_CACHE_DIR="$WORK/gcov-c" "$FORGE" gc >/dev/null 2>&1
+P=payloads
+test -f "$A/$P/display.cc-u.txt" && ok "T-GC-OV-1 unterminated dispatch keeps its exact display copy" || bad "T-GC-OV-1"
+test ! -f "$A/$P/display.cc-t.txt" && ok "T-GC-OV-2 terminated aged dispatch's display copy swept" || bad "T-GC-OV-2"
+test -f "$A/$P/display.cc-f.txt" && ok "T-GC-OV-3 a fresh dispatch protects its aged display copy" || bad "T-GC-OV-3"
+{ test -f "$A/$P/turn.t20260101T000000000000Z-aaaaaaaa.owner.txt" && test -f "$A/$P/turn.t20260101T000000000000Z-aaaaaaaa.assistant.txt"; } \
+  && ok "T-GC-OV-4 a surviving valid turn protects both sides of the exchange" || bad "T-GC-OV-4"
+{ test ! -f "$A/turns/turn.t20250101T000000000000Z-bbbbbbbb.json" && test ! -f "$A/$P/turn.t20250101T000000000000Z-bbbbbbbb.owner.txt"; } \
+  && ok "T-GC-OV-5 an aged turn and its payload follow the ordinary TTL (hard abandonment age)" || bad "T-GC-OV-5"
+{ test ! -f "$A/$P/misc-old.txt" && test ! -f "$A/$P/turn.t20260101T000000000000Z-eeeeeeee.owner.txt"; } \
+  && ok "T-GC-OV-6 foreign / capture-mismatched references protect nothing" || bad "T-GC-OV-6"
+{ test ! -f "$A/$P/display.cc-orphan.txt" && test ! -f "$A/turns/current.0123456789abcdef.json" && test ! -f "$A/turns/lock.0123456789abcdef.txt"; } \
+  && ok "T-GC-OV-7 orphan display copy, aged current ref and lock file swept" || bad "T-GC-OV-7"
+
+echo "── orchestrator-view: registry + recover + watcher isolation ──"
+"$FORGE" recover --print-registry > "$WORK/reg-ov.json" 2>/dev/null
+python3 - "$WORK/reg-ov.json" <<'PY' && ok "T-REG-OV-1 turn + current schemas registered (scope never, kind, payload refs); dispatch declares display_path" || bad "T-REG-OV-1"
+import json, re, sys
+recs = {e["schema"]: e for e in json.load(open(sys.argv[1]))["records"]}
+t, c, d = recs["cc-orchestrator-turn/1"], recs["cc-orchestrator-current/1"], recs["cc-dispatch/1"]
+assert t["scope"] == c["scope"] == "never" and t["event"] is None and t["kind"] == "orchestrator-turn"
+assert re.match(t["filename_re"], "turn.t20260101T000000000000Z-aaaaaaaa.json")
+assert not re.match(t["filename_re"], "turn.x.json") and not re.match(t["filename_re"], "turn.t20260101T000000000000Z-aaaaaaaa.json.tmp")
+assert t["payload_refs"] == ["owner_payload", "assistant_payload"] and "display_path" in d["payload_refs"]
+PY
+new_root rov
+up 0 '{"prompt":"recover isolation"}'; st 0 '{"last_assistant_message":"done"}'
+out=$(FORGE_RECOVER_TMUX_STATUS=no-server FORGE_WATCH_TRIGGER=0 "$FORGE" recover --root "$R" --dry-run --json 2>/dev/null)
+python3 - "$out" <<'PY' && ok "T-REG-OV-2 recover dry-run over a root with turns/: 0 unknown, no turns/ candidate" || bad "T-REG-OV-2"
+import json, sys
+r = json.loads(sys.argv[1])["roots"][0]
+assert r["unknown"] == [], r["unknown"]
+assert not [f for f in r.get("candidate_files", []) if "/turns/" in f or "turn." in f.split("/")[-1]], r.get("candidate_files")
+PY
+cp "$(ls "$R"/.dev/attention/turns/turn.*.json | head -1)" "$R/.dev/attention/"
+out=$(FORGE_RECOVER_TMUX_STATUS=no-server FORGE_WATCH_TRIGGER=0 "$FORGE" recover --root "$R" --dry-run --json 2>/dev/null)
+python3 - "$out" <<'PY' && ok "T-REG-OV-3 a stray top-level turn copy is root-scoped (retained), never a crash candidate" || bad "T-REG-OV-3"
+import json, sys
+r = json.loads(sys.argv[1])["roots"][0]
+assert r["unknown"] == [] and not [f for f in r.get("candidate_files", []) if "turn." in f.split("/")[-1]]
+PY
+rm -f "$R"/.dev/attention/turn.*.json
+echo "$R" > "$WORK/wov.roots"; printf 'forge-x\t%s\t$7\t1700000000\n' "$R" > "$WORK/wov.tsv"
+wout=$(FORGE_WATCH_ROOTS_FILE="$WORK/wov.roots" FORGE_WATCH_TMUX_LIST="$WORK/wov.tsv" FORGE_WATCH_CACHE_DIR="$WORK/wov-c" FORGE_WATCH_CONFIG_DIR="$WORK/wov-g" \
+       "$ROOT/bin/forge-watch" status 2>/dev/null)
+python3 - "$wout" <<'PY' && ok "T-WATCH-OV forge-watch status: no finding/row cites turns/ or a turn capture id" || bad "T-WATCH-OV"
+import sys
+blob = sys.argv[1]
+assert "/turns/" not in blob and "cc-orchestrator-turn" not in blob and "orchestrator-current" not in blob
+PY
+
 echo "═══ PASS: $PASS  FAIL: $FAIL ═══"; [ "$FAIL" -eq 0 ]
