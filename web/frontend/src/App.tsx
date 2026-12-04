@@ -125,7 +125,11 @@ export default function App() {
       {snapshot?.tmux_state === "unavailable" && <p role="status">tmux unavailable; retained fleet is stale. {snapshot.tmux_detail}</p>}
       {fleet.isError && <p role="status">Backend unreachable; cached data is stale.</p>}
       {snapshot && <p role="status">Board: {snapshot.board.collection_state} · last successful read {snapshot.board.last_success_age_s === null ? "never" : `${Math.floor(snapshot.board.last_success_age_s)}s ago`}. {snapshot.board.unavailable_reason} {snapshot.board.stale && "Source heartbeat stale."}</p>}
-      <div className="card">
+      {Object.values(intents).filter(i => i.owner !== "spawn" && i.owner !== selected
+        && (pending(i) || i.uncertain) && !snapshot?.sessions.some(s => s.identity.key === i.owner))
+        .map(i => <button key={i.owner} onClick={() => setSelected(i.owner)}>Recover operation for {i.ownerLabel ?? i.owner}</button>)}
+      <FleetList fleet={snapshot ?? null} selected={selected} onSelect={setSelected} />
+      <div className="card spawn">
         <h3>Spawn session</h3>
         <label>Root <select aria-label="Spawn root" value={chosenRoot} onChange={e => setRoot(e.target.value)}>
           {snapshot?.spawn_roots.map(r => <option key={r.key} value={r.key}>{r.label} · {r.root}</option>)}
@@ -137,13 +141,9 @@ export default function App() {
         {spawn?.receipt && <Receipt receipt={spawn.receipt} />}
         {spawn?.error && <p role="alert">{spawn.error}</p>}{retry(spawn)}
       </div>
-      {Object.values(intents).filter(i => i.owner !== "spawn" && i.owner !== selected
-        && (pending(i) || i.uncertain) && !snapshot?.sessions.some(s => s.identity.key === i.owner))
-        .map(i => <button key={i.owner} onClick={() => setSelected(i.owner)}>Recover operation for {i.ownerLabel ?? i.owner}</button>)}
-      <FleetList fleet={snapshot ?? null} selected={selected} onSelect={setSelected} />
     </aside>
     <main className="detail">
-      {!selected && <p>Select a session.</p>}
+      {!selected && <p className="empty">Select a session on the left to see what its orchestrator is doing.</p>}
       {selected && detail.isError && <p role="alert">{detail.error instanceof ApiProblem && detail.error.status === 404
         ? "Session absent from the latest confirmed inventory. Select another."
         : "Session data unavailable; retained detail is stale."}</p>}
