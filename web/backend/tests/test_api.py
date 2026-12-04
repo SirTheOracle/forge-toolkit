@@ -82,6 +82,16 @@ def test_the_collector_runs_board_and_nothing_else(client, checkout):
         )
 
 
+def test_the_fleet_card_carries_the_same_status_as_the_session_page(client):
+    """The list and the page read ONE state; a watcher board row is an alert, not a status."""
+    fleet = wait_for_session(client)
+    card = fleet["sessions"][0]
+    summary = client.get("/api/sessions/%s" % card["identity"]["key"]).json()["orchestrator"]["summary"]
+    assert card["status"] == summary["state"]
+    assert card["status_text"] == summary["activity"]
+    assert card["awaiting_count"] == len(summary["awaiting_owner"])
+
+
 def test_a_source_must_be_server_registered(client):
     fleet = wait_for_session(client)
     key = fleet["sessions"][0]["identity"]["key"]

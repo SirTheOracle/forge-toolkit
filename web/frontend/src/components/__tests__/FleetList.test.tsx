@@ -41,13 +41,15 @@ function snapshot(sessions: SessionCard[]): FleetSnapshot {
 }
 
 describe("fleet ordering", () => {
-  it("puts unacked hot rows first and open asks next", () => {
+  it("puts sessions waiting on the owner first, then working, alerts, unconfirmed, idle", () => {
     const ordered = orderSessions([
-      card("c"),
-      card("b", { open_ask_count: 1 }),
-      card("a", { board_items: [hot] }),
+      card("e", { status: "idle" }),
+      card("d"),
+      card("c", { status: "idle", board_items: [hot] }),
+      card("b", { status: "working" }),
+      card("a", { status: "idle", open_ask_count: 1 }),
     ]);
-    expect(ordered.map((s) => s.identity.key)).toEqual(["a", "b", "c"]);
+    expect(ordered.map((s) => s.identity.key)).toEqual(["a", "b", "c", "d", "e"]);
   });
 
   it("is stable, so equal-priority rows do not reshuffle under the cursor on a poll", () => {
@@ -80,6 +82,29 @@ describe("deliberate states", () => {
       />,
     );
     expect(screen.getByText(/Fleet unknown/)).toBeInTheDocument();
+  });
+
+  it("shows the session's own state, and a watcher alert never changes it", () => {
+    const { container } = render(
+      <FleetList fleet={snapshot([card("a", { status: "working", last_update_age: "4m ago",
+                                              attention_count: 1, board_items: [hot] })])}
+                 selected={null} onSelect={vi.fn()} />,
+    );
+    expect(screen.getByText("Working")).toBeInTheDocument();
+    expect(screen.getByText(/last reply 4m ago/)).toBeInTheDocument();
+    expect(container.querySelector(".heat-working")).not.toBeNull();
+    expect(container.querySelector(".heat-waiting_owner")).toBeNull();
+    expect(screen.getByText("1 open alert")).toBeInTheDocument();
+    expect(screen.queryByText(/to answer/)).toBeNull();
+  });
+
+  it("counts what the owner can answer, from the Summary", () => {
+    render(
+      <FleetList fleet={snapshot([card("a", { status: "waiting_owner", awaiting_count: 2 })])}
+                 selected={null} onSelect={vi.fn()} />,
+    );
+    expect(screen.getByText("Waiting for you")).toBeInTheDocument();
+    expect(screen.getByText("2 to answer")).toBeInTheDocument();
   });
 
   it("marks a partial startup", () => {

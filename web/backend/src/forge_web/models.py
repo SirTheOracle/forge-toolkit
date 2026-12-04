@@ -263,6 +263,13 @@ class SessionCard(Strict):
     sources: list[SourceStatus] = Field(default_factory=list)
     partial_startup: bool = False
     pane_count: int | None = None
+    #: The orchestrator Summary's own state, copied here so the fleet list and the session page
+    #: can never disagree. `attention_count` counts watcher board rows, which is NOT a status.
+    status: Literal["queued", "working", "waiting_owner", "waiting_terminal", "idle", "unknown"] = "unknown"
+    status_text: str = Field(default="", max_length=400)
+    #: How many things the Summary says the owner must answer (asks, questions, dialogs).
+    awaiting_count: int = 0
+    last_update_age: str | None = Field(default=None, max_length=64)
 
 
 class RootNotice(Strict):
