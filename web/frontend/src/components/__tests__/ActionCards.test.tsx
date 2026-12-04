@@ -1,7 +1,14 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import ActionCards from "../ActionCards";
+import ActionCards, { AskCards, useActionDrafts } from "../ActionCards";
 import type { AckScope, BoardItem, OperationReceipt, SessionDetailView } from "../../types";
+
+function Asks({ detail }: { detail: SessionDetailView }) {
+  const drafts = useActionDrafts(detail.identity.key);
+  return <AskCards detail={detail} drafts={drafts} disabled={false} onAction={vi.fn()} />;
+}
+const showAsks = (detail: Partial<SessionDetailView>) =>
+  render(<Asks detail={{ ...base, ...detail } as SessionDetailView} />);
 
 const base = {
   revision: 1, generated_at: "t",
@@ -35,20 +42,6 @@ function show(detail: Partial<SessionDetailView>, receipt: OperationReceipt | nu
   );
 }
 
-describe("terminal-required", () => {
-  it("renders a native permission prompt as terminal-required with NO answer control", () => {
-    const row: BoardItem = { condition: "NEEDS-PERMISSION", row_class: "hot",
-                             state: "needs-input", msg: "allow Bash(rm)?", slug: null,
-                             stage: null, acked: false, session: "forge-x", root: "/p/a",
-                             label: "a" };
-    show({ board_items: [row] });
-    expect(screen.getByText("Terminal required")).toBeInTheDocument();
-    expect(screen.getByText(/not a Forge ask/)).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Answer" })).toBeNull();
-    expect(screen.queryByLabelText(/^answer /)).toBeNull();
-  });
-});
-
 describe("ack", () => {
   it("advertises the scope and the outside-fleet aggregate", () => {
     show({ ack_scope: scope });
@@ -80,22 +73,38 @@ describe("asks", () => {
   };
 
   it("offers an answer control for an actionable ask", () => {
-    show({ asks: [ask] });
+    showAsks({ asks: [ask] });
     expect(screen.getByLabelText("answer ask-1")).toBeInTheDocument();
   });
 
   it("shows a wrong-session ask as evidence with no answer control", () => {
-    show({ asks: [{ ...ask, actionable: false,
+    showAsks({ asks: [{ ...ask, actionable: false,
                     ownership_note: "This ask belongs to session 'forge-y', not 'forge-x'." }] });
     expect(screen.getByText(/belongs to session 'forge-y'/)).toBeInTheDocument();
     expect(screen.queryByLabelText("answer ask-1")).toBeNull();
   });
 
   it("labels a truncated question and never implies the remainder exists", () => {
-    show({ asks: [{ ...ask, text_state: "truncated" as const,
+    showAsks({ asks: [{ ...ask, text_state: "truncated" as const,
                     text_label: "Saved question truncated (65536 of 90000 redacted bytes saved)" }] });
     expect(screen.getByText(/Saved question truncated/)).toBeInTheDocument();
     expect(screen.getByText(/never retained and is not/)).toBeInTheDocument();
+  });
+});
+
+describe("session controls", () => {
+  it("no longer renders ask or terminal-required controls (they live in the Summary)", () => {
+    const ask = { object_key: "o-" + "a".repeat(32), ask_id: "ask-1", mode: "stage", emitted_at: "t", slug: "s",
+      stage: "coding", worker: null, snippet: "q", question_text: "q", text_state: "full" as const, text_label: "l",
+      saved_bytes: 1, full_redacted_bytes: 1, actionable: true, ownership_note: "" };
+    // Typed so the file's `BoardItem` import stays used once the terminal-required block is deleted
+    // (tsconfig noUnusedLocals: true would otherwise fail `tsc --noEmit`).
+    const row: BoardItem = { condition: "NEEDS-PERMISSION", row_class: "hot", state: null, msg: "m",
+      slug: null, stage: null, acked: false, session: "forge-x", root: "/p/a", label: "a" };
+    show({ asks: [ask], board_items: [row] });
+    expect(screen.queryByLabelText("answer ask-1")).toBeNull();
+    expect(screen.queryByText("Terminal required")).toBeNull();
+    expect(screen.getByRole("button", { name: "Pause" })).toBeInTheDocument();
   });
 });
 

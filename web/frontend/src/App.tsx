@@ -10,8 +10,11 @@ import { Receipt } from "./components/ActionCards";
 interface Intent {
   owner: string; ownerLabel?: string; action: string; body: ActionBody; instance: string;
   receipt?: OperationReceipt; error?: string; retry?: boolean; uncertain?: boolean;
+  /** Composer sends only: which draft, at which edit revision, and whether it was cleared. */
+  draftKey?: string; draftRevision?: number; draftCleared?: boolean;
 }
 const STORE = "forge-web.intents";
+const REVS = "forge-web.draft-revisions";
 const pending = (i: Intent) => !i.uncertain && (!i.receipt || ["queued", "running"].includes(i.receipt.state));
 function savedIntents(): Record<string, Intent> {
   try { return JSON.parse(window.sessionStorage.getItem(STORE) || "{}"); } catch { return {}; }
@@ -21,6 +24,9 @@ export default function App() {
   const [selected, setSelected] = useState<string | null>(() => window.localStorage.getItem("forge-web.selection"));
   const [drafts, setDrafts] = useState<Record<string, string>>(() => {
     try { return JSON.parse(window.sessionStorage.getItem("forge-web.drafts") || "{}"); } catch { return {}; }
+  });
+  const [draftRevs, setDraftRevs] = useState<Record<string, number>>(() => {
+    try { return JSON.parse(window.sessionStorage.getItem(REVS) || "{}"); } catch { return {}; }
   });
   const [intents, setIntents] = useState<Record<string, Intent>>(savedIntents);
   const current = useRef(intents);
@@ -41,6 +47,22 @@ export default function App() {
   }, []);
   useEffect(() => { current.current = intents; window.sessionStorage.setItem(STORE, JSON.stringify(intents)); }, [intents]);
   useEffect(() => { window.sessionStorage.setItem("forge-web.drafts", JSON.stringify(drafts)); }, [drafts]);
+  useEffect(() => { window.sessionStorage.setItem(REVS, JSON.stringify(draftRevs)); }, [draftRevs]);
+  // Plan Step 8: clear a composer draft ONLY on confirmed delivered=true for the SAME request id,
+  // from the ORIGINATING session, while the draft is still at the revision that was sent.
+  useEffect(() => {
+    for (const i of Object.values(intents)) {
+      const r = i.receipt;
+      if (i.action !== "message" || !i.draftKey || i.draftCleared || !r) continue;
+      if (r.state !== "exited" || r.components.delivered !== true) continue;
+      if (r.request_id !== i.body.request_id || r.session_key !== i.owner) continue;
+      if ((draftRevs[i.draftKey] ?? 0) !== i.draftRevision) { update(i.owner, { draftCleared: true }, i.body.request_id); continue; }
+      const key = i.draftKey;
+      setDrafts(old => { const next = { ...old }; delete next[key]; return next; });
+      setDraftRevs(old => ({ ...old, [key]: (old[key] ?? 0) + 1 }));
+      update(i.owner, { draftCleared: true }, i.body.request_id);
+    }
+  }, [intents, draftRevs, update]);
   useEffect(() => { if (selected) window.localStorage.setItem("forge-web.selection", selected); }, [selected]);
   useEffect(() => {
     if (!snapshot) return;
@@ -77,9 +99,11 @@ export default function App() {
   }, [update]);
   const act = useCallback((action: string, body: Omit<ActionBody, "request_id" | "revision">) => {
     if (!selected || !snapshot || (current.current[selected] && pending(current.current[selected]!))) return;
+    const dk = `${selected}:composer`;
     void submit({ owner: selected, ownerLabel: snapshot.sessions.find(s=>s.identity.key===selected)?.identity.name ?? selected, action, instance: snapshot.server_instance,
+      ...(action === "message" ? { draftKey: dk, draftRevision: draftRevs[dk] ?? 0 } : {}),
       body: { ...body, request_id: newRequestId(), revision: snapshot.revision, expected_server_instance: snapshot.server_instance } });
-  }, [selected, snapshot, submit]);
+  }, [selected, snapshot, submit, draftRevs]);
   const spawn = intents.spawn;
   useEffect(() => {
     if (!snapshot || !spawn?.receipt || spawn.receipt.state !== "exited" || spawn.receipt.rc !== 0) return;
@@ -123,7 +147,9 @@ export default function App() {
       {selected && detail.isError && <p role="alert">{detail.error instanceof ApiProblem && detail.error.status === 404
         ? "Session absent from the latest confirmed inventory. Select another."
         : "Session data unavailable; retained detail is stale."}</p>}
-      {selected && <>
+      {/* Outside-detail recovery ONLY when the detail is missing (departed/unavailable session);
+          otherwise the outcome renders once, beside the control that produced it. */}
+      {selected && !(detail.data && snapshot) && <>
         {retry(selectedIntent)}
         {selectedIntent?.receipt && <Receipt receipt={selectedIntent.receipt} />}
         {selectedIntent?.error && <p role="alert">{selectedIntent.error}</p>}
@@ -131,9 +157,16 @@ export default function App() {
       {selected && detail.data && snapshot && <>
         <SessionDetail key={selected} detail={detail.data}
           mutationsEnabled={snapshot.mutations_enabled && snapshot.tmux_state === "ok"}
-          draft={drafts[draftKey] ?? ""} onDraftChange={v => setDrafts(old => ({ ...old, [draftKey]: v }))}
+          draft={drafts[draftKey] ?? ""}
+          onDraftChange={v => { setDrafts(old => ({ ...old, [draftKey]: v }));
+                                setDraftRevs(old => ({ ...old, [draftKey]: (old[draftKey] ?? 0) + 1 })); }}
           onAction={act} busy={Boolean(selectedIntent && pending(selectedIntent))}
-          receipt={null} problem={null} draftTick={0} />
+          receipt={null} problem={null} draftTick={0}
+          outcome={selectedIntent && selectedIntent.owner === selected ? {
+            action: selectedIntent.action, requestId: selectedIntent.body.request_id,
+            receipt: selectedIntent.receipt, error: selectedIntent.error,
+            recovery: retry(selectedIntent) || undefined,
+          } : null} />
       </>}
     </main>
   </div>;

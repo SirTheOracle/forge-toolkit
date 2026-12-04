@@ -217,6 +217,97 @@ export interface SessionDetailView {
   callbacks: PendingEntry[];
   ack_scope: AckScope | null;
   ack_scopes?: Record<string, AckScope>;
+  /** command-center-orchestrator-view. Optional like ack_scopes so older fixtures still type-check;
+   * the backend always sends it (null only when the projection failed). */
+  orchestrator?: OrchestratorView | null;
+}
+
+// ── orchestrator view (mirror of web/backend/src/forge_web/models.py) ─────────
+export type TextState = "full" | "truncated" | "snippet" | "unavailable" | "unknown";
+export type DeliveryState = "accepted" | "queued" | "unconfirmed" | "failed";
+
+export interface TranscriptMessage {
+  message_id: string;
+  role: "owner" | "orchestrator" | "sender";
+  sender_label: string | null;
+  text: string;
+  text_state: TextState;
+  occurred_at: string | null;
+  time_uncertain: boolean;
+  order_uncertain: boolean;
+  turn_id: string | null;
+  dispatch_ids: string[];
+  origin: "dispatch" | "terminal" | "legacy";
+  delivery: DeliveryState | null;
+  association: "proved" | "unresolved" | "legacy";
+  turn_state: "working" | "complete" | "incomplete" | null;
+  identity: "exact" | "limited";
+  sort_key: string;
+}
+
+export interface AwaitingOwner {
+  kind: "message" | "ask" | "terminal";
+  text: string;
+  pane_label: string | null;
+  question: string | null;
+  options: string[];
+  question_count: number | null;
+  tool_name: string | null;
+  command: string | null;
+  ask_key: string | null;
+  evidence: "exact" | "limited" | "board" | "record";
+  detail: string;
+}
+
+export interface StageProgress {
+  phase: "running" | "returned" | "pending" | "completed" | "unconfirmed";
+  text: string;
+  slug: string | null;
+  stage: string | null;
+  worker: string | null;
+  started_at: string | null;
+  source_at: string | null;
+  fresh: boolean;
+}
+
+export interface LatestUpdate {
+  text: string;
+  occurred_at: string | null;
+  age: string | null;
+  text_state: TextState;
+  predates_open_turn: boolean;
+  association: "proved" | "unresolved" | "legacy";
+  legacy: boolean;
+}
+
+export interface OrchestratorSummary {
+  state: "queued" | "working" | "waiting_owner" | "waiting_terminal" | "idle" | "unknown";
+  activity: string;
+  progress: StageProgress | null;
+  latest_update: LatestUpdate | null;
+  awaiting_owner: AwaitingOwner[];
+  queued_count: number;
+  evidence_at: string | null;
+  fresh: boolean;
+  evidence: "exact" | "legacy" | "none";
+}
+
+export interface TranscriptPage {
+  messages: TranscriptMessage[];
+  has_older: boolean;
+  older_cursor: string | null;
+  coverage: "complete" | "retained" | "loading";
+  coverage_note: string;
+  transcript_revision: string;
+}
+
+export interface OrchestratorView {
+  summary: OrchestratorSummary;
+  transcript_messages: number;
+  transcript_coverage: "complete" | "retained" | "loading";
+  transcript_coverage_note: string;
+  transcript_revision: string;
+  collection: "ok" | "stale";
 }
 
 export interface OutcomeComponents {
