@@ -81,9 +81,9 @@ export default function SessionDetail(props: Props) {
       {tab === "summary" ? (
         <div className="summary-tab" role="tabpanel">
           <StatusBanner view={detail.orchestrator} />
+          <SummaryBody view={detail.orchestrator} />
           <Obligations detail={detail} drafts={drafts} disabled={disabled} onAction={props.onAction}
             outcome={outcome && outcome.action === "answer" ? <OutcomeView outcome={outcome} /> : null} />
-          <SummaryBody view={detail.orchestrator} />
         </div>
       ) : (
         <div role="tabpanel">

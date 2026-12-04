@@ -128,6 +128,7 @@ p { margin: .35rem 0; }
   color: var(--muted); display: flex; align-items: baseline; gap: .6rem; }
 .age { font-weight: 400; font-size: 12px; }
 .pipeline { margin-top: 1rem; }
+.summary-tab > .card { margin-top: 1rem; }
 
 /* what was actually said */
 .bubble { font-family: var(--prose); font-size: 15.5px; line-height: 1.55; border-radius: 10px;
