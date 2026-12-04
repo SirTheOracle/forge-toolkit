@@ -113,6 +113,8 @@ export default function App() {
       && Boolean(reported) && s.identity.name === reported);
     if (found && !spawn.uncertain) { setSelected(found.identity.key); update("spawn", { uncertain: true }); }
   }, [snapshot, spawn, update]);
+  const boardOk = Boolean(snapshot && snapshot.board.collection_state === "ok" && !snapshot.board.stale
+    && !snapshot.board.unavailable_reason && snapshot.board.last_success_age_s !== null);
   const chosenRoot = root || snapshot?.spawn_roots[0]?.key || "";
   const selectedIntent = selected ? intents[selected] : undefined;
   const draftKey = selected ? `${selected}:composer` : "";
@@ -124,23 +126,29 @@ export default function App() {
       {snapshot && !snapshot.mutations_enabled && <p role="status">Read-only: {snapshot.mutations_detail}</p>}
       {snapshot?.tmux_state === "unavailable" && <p role="status">tmux unavailable; retained fleet is stale. {snapshot.tmux_detail}</p>}
       {fleet.isError && <p role="status">Backend unreachable; cached data is stale.</p>}
-      {snapshot && <p role="status">Board: {snapshot.board.collection_state} · last successful read {snapshot.board.last_success_age_s === null ? "never" : `${Math.floor(snapshot.board.last_success_age_s)}s ago`}. {snapshot.board.unavailable_reason} {snapshot.board.stale && "Source heartbeat stale."}</p>}
+      <div className="rail-head">
+        <h2>Sessions{snapshot ? <span className="count">{snapshot.sessions.length}</span> : null}</h2>
+        {boardOk && <span className="live" title={`Session data last read ${Math.floor(snapshot!.board.last_success_age_s ?? 0)}s ago`}>Live</span>}
+      </div>
+      {snapshot && !boardOk && <p role="status">Board: {snapshot.board.collection_state} · last successful read {snapshot.board.last_success_age_s === null ? "never" : `${Math.floor(snapshot.board.last_success_age_s)}s ago`}. {snapshot.board.unavailable_reason} {snapshot.board.stale && "Source heartbeat stale."}</p>}
       {Object.values(intents).filter(i => i.owner !== "spawn" && i.owner !== selected
         && (pending(i) || i.uncertain) && !snapshot?.sessions.some(s => s.identity.key === i.owner))
         .map(i => <button key={i.owner} onClick={() => setSelected(i.owner)}>Recover operation for {i.ownerLabel ?? i.owner}</button>)}
-      <FleetList fleet={snapshot ?? null} selected={selected} onSelect={setSelected} />
-      <div className="card spawn">
-        <h3>Spawn session</h3>
-        <label>Root <select aria-label="Spawn root" value={chosenRoot} onChange={e => setRoot(e.target.value)}>
+      <div className="fleet-list">
+        <FleetList fleet={snapshot ?? null} selected={selected} onSelect={setSelected} />
+      </div>
+      <details className="spawn">
+        <summary>Start a new session</summary>
+        <label>Project <select aria-label="Spawn root" value={chosenRoot} onChange={e => setRoot(e.target.value)}>
           {snapshot?.spawn_roots.map(r => <option key={r.key} value={r.key}>{r.label} · {r.root}</option>)}
         </select></label>
-        <label>Optional name <input aria-label="Spawn name" value={name} onChange={e => setName(e.target.value)} /></label>
+        <label>Name (optional) <input aria-label="Spawn name" value={name} onChange={e => setName(e.target.value)} /></label>
         <button disabled={!snapshot?.mutations_enabled || !chosenRoot || Boolean(spawn && pending(spawn))}
           onClick={() => { if (snapshot) void submit({ owner: "spawn", action: "spawn", instance: snapshot.server_instance,
-            body: { request_id: newRequestId(), revision: snapshot.revision, expected_server_instance: snapshot.server_instance, root_key: chosenRoot, ...(name ? { name } : {}) } }); }}>Spawn</button>
+            body: { request_id: newRequestId(), revision: snapshot.revision, expected_server_instance: snapshot.server_instance, root_key: chosenRoot, ...(name ? { name } : {}) } }); }}>Start session</button>
         {spawn?.receipt && <Receipt receipt={spawn.receipt} />}
         {spawn?.error && <p role="alert">{spawn.error}</p>}{retry(spawn)}
-      </div>
+      </details>
     </aside>
     <main className="detail">
       {!selected && <p className="empty">Select a session on the left to see what its orchestrator is doing.</p>}

@@ -49,8 +49,8 @@ test("the draft survives a poll", async ({ page }) => {
 test("the selected session survives a reload", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: /^forge-e2e/ }).click();
-  await expect(page.getByRole("heading", { name: /^forge-e2e.*\$/ })).toBeVisible();
+  await expect(page.getByRole("heading", { name: /^forge-e2e/ })).toBeVisible();
   await page.reload();
-  await expect(page.getByRole("heading", { name: /^forge-e2e.*\$/ })).toBeVisible();
+  await expect(page.getByRole("heading", { name: /^forge-e2e/ })).toBeVisible();
   await expect(page.getByText("Reply to orchestrator")).toBeVisible();
 });

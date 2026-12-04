@@ -32,13 +32,27 @@ export function StatusBanner({ view }: { view: OrchestratorView | null | undefin
   if (!view) return <p className="unknown">Orchestrator status unavailable for this session.</p>;
   const s = view.summary;
   // The activity sentence sometimes only restates the state; say it once.
-  const repeats = s.activity.trim().replace(/\.$/, "").toLowerCase() === STATE_LABEL[s.state].toLowerCase();
+  const said = s.activity.trim().replace(/\.$/, "").toLowerCase();
+  const label = STATE_LABEL[s.state].toLowerCase();
+  const repeats = said === label || said === `${label} on your request` || said === s.progress?.text.toLowerCase();
+  // "Idle · last turn complete." under a heading that already says Idle: keep only the news.
+  const rest = said.startsWith(label) ? s.activity.trim().slice(label.length).replace(/^[\s·:—–-]+/, "") : "";
+  const activity = rest ? rest[0]!.toUpperCase() + rest.slice(1) : s.activity;
+  // "(context file)" names where the fact was read; it stays available on hover.
+  const source = s.progress ? /\s*\(([^()]+)\)\s*$/.exec(s.progress.text) : null;
+  const progress = s.progress ? s.progress.text.replace(/\s*\([^()]+\)\s*$/, "") : null;
   return (
     <div className={`status status-${s.state}`}>
       <span className="status-dot" aria-hidden="true" />
       <div className="status-text">
         <p className="status-label"><strong>{STATE_LABEL[s.state]}</strong></p>
-        {!repeats && <p className="status-activity">{s.activity}</p>}
+        {!repeats && <p className="status-activity">{activity}</p>}
+        {progress && (
+          <p className="pipeline" title={source ? `Source: ${source[1]}` : undefined}>
+            <span className="provenance">Pipeline </span>{progress}
+            {!s.progress!.fresh && <span className="stale"> · not recently confirmed</span>}
+          </p>
+        )}
         {view.collection === "stale" && (
           <p className="stale">Collection budget deferred this session; showing the last good view.</p>
         )}
@@ -55,8 +69,11 @@ export function SummaryBody({ view }: { view: OrchestratorView | null | undefine
     <>
       {s.latest_update && (
         <section className="latest-update">
-          <h4>{s.latest_update.predates_open_turn ? "Last completed turn" : "Latest update"}
+          <h4>{s.latest_update.predates_open_turn ? "Last reply" : "Latest update"}
             {s.latest_update.age && <span className="age">{s.latest_update.age}</span>}
+            {s.latest_update.predates_open_turn && (
+              <span className="age">sent before the work now in progress</span>
+            )}
           </h4>
           <div className="bubble bubble-orchestrator"><RichText text={s.latest_update.text} /></div>
           {s.latest_update.text_state !== "full" && (
@@ -66,12 +83,6 @@ export function SummaryBody({ view }: { view: OrchestratorView | null | undefine
             <p className="provenance">Recovered from a legacy reply record; turn pairing is uncertain.</p>
           )}
         </section>
-      )}
-      {s.progress && (
-        <p className="pipeline">
-          <span className="provenance">Pipeline </span>{s.progress.text}
-          {!s.progress.fresh && <span className="stale"> · not recently confirmed</span>}
-        </p>
       )}
       {s.evidence !== "exact" && (
         <p className="provenance">
@@ -247,13 +258,13 @@ export function TranscriptPanel({ sessionKey, view }: { sessionKey: string; view
   return (
     <div className="transcript">
       <h3 className="transcript-title">{coverage === "complete" ? "Transcript" : "Retained transcript"}</h3>
-      <p className="provenance">{page?.coverage_note ?? view?.transcript_coverage_note ?? "Still loading retained history."}</p>
+      <p className="provenance">{(page?.coverage_note ?? view?.transcript_coverage_note ?? "Still loading retained history.").replace(/^Retained transcript:\s*/i, "")}</p>
       {newest.isError && <p className="stale">Transcript unavailable right now.</p>}
       {hasOlder && (
         <div className="actions"><button disabled={loading} onClick={() => { void loadOlder(); }}>Load older</button></div>
       )}
       {note && <p className="stale">{note}</p>}
-      {messages.length === 0 && page && <p className="unknown">No messages recorded yet.</p>}
+      {messages.length === 0 && page && <p className="empty-note">No messages recorded yet.</p>}
       <ol className="transcript-list">{messages.map((m) => <MessageItem key={m.message_id} m={m} />)}</ol>
       <div ref={end} />
     </div>
