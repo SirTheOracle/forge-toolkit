@@ -41,6 +41,7 @@ export default function FleetList({ fleet, selected, onSelect }: Props) {
           onClick={() => onSelect(card.identity.key)}
         >
           <div className="name">
+            <span className={`heat ${card.attention_count > 0 ? "heat-waiting_owner" : card.stage.running ? "heat-working" : "heat-idle"}`} aria-hidden="true" />
             {card.identity.name}
             {card.attention_count > 0 && (
               <span className="attention"> · {card.attention_count} needs you</span>
@@ -52,9 +53,9 @@ export default function FleetList({ fleet, selected, onSelect }: Props) {
               <> · repo: {card.identity.repo_alias}</>
             )}
           </div>
-          <div className="path">{card.identity.root}</div>
-          <div>{card.stage.active_pipeline ?? "No active slug"}</div>
-          <p>{card.objective_excerpt ?? "No objective excerpt available"}</p>
+          <div className="path root">{card.identity.root}</div>
+          <div className="slug">{card.stage.active_pipeline ?? "No active slug"}</div>
+          <p className="objective">{card.objective_excerpt ?? "No objective excerpt available"}</p>
           <div className="path">
             {card.identity.session_id} · stage:{" "}
             {card.stage.session_pending_stage ?? <span className="unknown">unknown</span>}

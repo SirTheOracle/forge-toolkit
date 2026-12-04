@@ -6,7 +6,7 @@ import ActionCards, { Receipt, useActionDrafts } from "./ActionCards";
 import Composer from "./Composer";
 import Feed from "./Feed";
 import SourceDrawer from "./SourceDrawer";
-import { Obligations, SummaryPanel, TranscriptPanel } from "./OrchestratorView";
+import { Obligations, StatusBanner, SummaryBody, TranscriptPanel } from "./OrchestratorView";
 
 /** The latest outcome for THIS session's intent, rendered beside the control that produced it. */
 export interface Outcome {
@@ -63,19 +63,25 @@ export default function SessionDetail(props: Props) {
     setOpen(true);
   }, [outcome, isControl]);
 
+  const state = detail.orchestrator?.summary.state ?? "unknown";
   return (
-    <>
-      <h3 className="session-heading">
-        {detail.identity.name} · {detail.identity.session_id}
-      </h3>
-      <div className="tabs" role="tablist">
-        <button role="tab" aria-selected={tab === "summary"} onClick={() => setTab("summary")}>Summary</button>
-        <button role="tab" aria-selected={tab === "transcript"} onClick={() => setTab("transcript")}>Transcript</button>
-      </div>
+    <div className="session-view">
+      <header className="session-head">
+        <h3 className="session-heading">
+          <span className={`heat heat-${state}`} aria-hidden="true" />
+          {detail.identity.name} <span className="session-id">· {detail.identity.session_id}</span>
+        </h3>
+        <div className="tabs" role="tablist">
+          <button role="tab" aria-selected={tab === "summary"} onClick={() => setTab("summary")}>Summary</button>
+          <button role="tab" aria-selected={tab === "transcript"} onClick={() => setTab("transcript")}>Transcript</button>
+        </div>
+      </header>
 
+      <div className="session-body">
       {tab === "summary" ? (
-        <div className="card" role="tabpanel">
-          <SummaryPanel view={detail.orchestrator} />
+        <div className="summary-tab" role="tabpanel">
+          <StatusBanner view={detail.orchestrator} />
+          <SummaryBody view={detail.orchestrator} />
           <Obligations detail={detail} drafts={drafts} disabled={disabled} onAction={props.onAction}
             outcome={outcome && outcome.action === "answer" ? <OutcomeView outcome={outcome} /> : null} />
         </div>
@@ -84,9 +90,6 @@ export default function SessionDetail(props: Props) {
           <TranscriptPanel sessionKey={detail.identity.key} view={detail.orchestrator} />
         </div>
       )}
-
-      <Composer {...props} />
-      {outcome && !isControl && outcome.action !== "answer" && <OutcomeView outcome={outcome} />}
 
       <div className="card disclosure">
         <button className="disclosure-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
@@ -197,6 +200,14 @@ export default function SessionDetail(props: Props) {
           </div>
         )}
       </div>
-    </>
+      </div>
+
+      <footer className="composer-dock">
+        {outcome && !isControl && outcome.action !== "answer" && (
+          <div className="dock-outcome"><OutcomeView outcome={outcome} /></div>
+        )}
+        <Composer {...props} />
+      </footer>
+    </div>
   );
 }

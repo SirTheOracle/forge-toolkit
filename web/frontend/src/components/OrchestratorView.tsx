@@ -8,6 +8,7 @@ import type {
 } from "../types";
 import { AskCards, TERMINAL_REQUIRED } from "./ActionCards";
 import type { ActionDrafts } from "./ActionCards";
+import RichText from "./RichText";
 
 type OnAction = (action: string, body: Omit<ActionBody, "request_id" | "revision">) => void;
 
@@ -26,37 +27,51 @@ function when(at: string | null): string {
   return Number.isNaN(d.getTime()) ? at : d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
-/** Owner-facing status. Every string is a React text node (never HTML). */
-export function SummaryPanel({ view }: { view: OrchestratorView | null | undefined }) {
+/** What the orchestrator is doing right now. Every string is a React text node (never HTML). */
+export function StatusBanner({ view }: { view: OrchestratorView | null | undefined }) {
   if (!view) return <p className="unknown">Orchestrator status unavailable for this session.</p>;
   const s = view.summary;
+  // The activity sentence sometimes only restates the state; say it once.
+  const repeats = s.activity.trim().replace(/\.$/, "").toLowerCase() === STATE_LABEL[s.state].toLowerCase();
   return (
-    <div className="orch-summary">
-      <p className={`orch-state orch-${s.state}`}>
-        <strong>{STATE_LABEL[s.state]}</strong> · {s.activity}
-      </p>
-      {view.collection === "stale" && (
-        <p className="stale">Collection budget deferred this session; showing the last good view.</p>
-      )}
-      {s.progress && (
-        <p>
-          <span className="provenance">Pipeline </span>{s.progress.text}
-          {!s.progress.fresh && <span className="stale"> · not recently confirmed</span>}
-        </p>
-      )}
+    <div className={`status status-${s.state}`}>
+      <span className="status-dot" aria-hidden="true" />
+      <div className="status-text">
+        <p className="status-label"><strong>{STATE_LABEL[s.state]}</strong></p>
+        {!repeats && <p className="status-activity">{s.activity}</p>}
+        {view.collection === "stale" && (
+          <p className="stale">Collection budget deferred this session; showing the last good view.</p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** The orchestrator's most recent word to the owner, plus where the pipeline stands. */
+export function SummaryBody({ view }: { view: OrchestratorView | null | undefined }) {
+  if (!view) return null;
+  const s = view.summary;
+  return (
+    <>
       {s.latest_update && (
-        <div className="latest-update">
+        <section className="latest-update">
           <h4>{s.latest_update.predates_open_turn ? "Last completed turn" : "Latest update"}
-            {s.latest_update.age && <span className="provenance"> · {s.latest_update.age}</span>}
+            {s.latest_update.age && <span className="age">{s.latest_update.age}</span>}
           </h4>
-          <p className="message-text">{s.latest_update.text}</p>
+          <div className="bubble bubble-orchestrator"><RichText text={s.latest_update.text} /></div>
           {s.latest_update.text_state !== "full" && (
             <p className="provenance">Excerpt — the full message is in the Transcript.</p>
           )}
           {s.latest_update.legacy && (
             <p className="provenance">Recovered from a legacy reply record; turn pairing is uncertain.</p>
           )}
-        </div>
+        </section>
+      )}
+      {s.progress && (
+        <p className="pipeline">
+          <span className="provenance">Pipeline </span>{s.progress.text}
+          {!s.progress.fresh && <span className="stale"> · not recently confirmed</span>}
+        </p>
       )}
       {s.evidence !== "exact" && (
         <p className="provenance">
@@ -65,13 +80,23 @@ export function SummaryPanel({ view }: { view: OrchestratorView | null | undefin
             : "No orchestrator turn has been recorded for this session yet."}
         </p>
       )}
+    </>
+  );
+}
+
+/** Status and latest update together (the Summary tab without its obligations). */
+export function SummaryPanel({ view }: { view: OrchestratorView | null | undefined }) {
+  return (
+    <div className="orch-summary">
+      <StatusBanner view={view} />
+      <SummaryBody view={view} />
     </div>
   );
 }
 
 function TerminalNotice({ item, name }: { item: AwaitingOwner; name: string }) {
   return (
-    <div className="card terminal-required">
+    <div className="card needs-you terminal-required">
       <h3>Terminal required{item.pane_label ? ` · ${item.pane_label}` : ""}</h3>
       <p>{item.text}</p>
       {item.question && item.question_count !== null && item.question_count > 1 && (
@@ -109,9 +134,9 @@ export function Obligations({ detail, drafts, disabled, onAction, outcome }: {
     <>
       {terminal.map((item, n) => <TerminalNotice key={`t${n}${item.text}`} item={item} name={detail.identity.name} />)}
       {messages.map((item, n) => (
-        <div className="card" key={`m${n}`}>
+        <div className="card needs-you" key={`m${n}`}>
           <h3>{item.text}</h3>
-          {item.question && <p className="message-text">{item.question}</p>}
+          {item.question && <div className="bubble bubble-orchestrator"><RichText text={item.question} /></div>}
           <p className="provenance">{item.detail}</p>
         </div>
       ))}
@@ -138,7 +163,7 @@ function MessageItem({ m }: { m: TranscriptMessage }) {
   return (
     <li className={`message message-${m.role}`}>
       <div className="message-head">
-        <strong>{speaker(m)}</strong>{" "}
+        <strong className="speaker">{speaker(m)}</strong>{" "}
         <span className="provenance">
           {when(m.occurred_at)}{m.time_uncertain ? " (approximate)" : ""}
           {m.delivery ? ` · ${DELIVERY_LABEL[m.delivery]}` : ""}
@@ -147,7 +172,7 @@ function MessageItem({ m }: { m: TranscriptMessage }) {
           {m.turn_state === "incomplete" && m.role === "owner" ? " · turn did not complete cleanly" : ""}
         </span>
       </div>
-      {m.text ? <p className="message-text">{m.text}</p> : null}
+      {m.text ? <div className={`bubble bubble-${m.role}`}><RichText text={m.text} /></div> : null}
       {m.text_state === "truncated" && <p className="provenance">Clipped to 64 KiB; the remainder was not retained.</p>}
       {m.text_state === "snippet" && <p className="provenance">Only a short snippet was recorded.</p>}
       {m.text_state === "unavailable" && <p className="stale">Message text unavailable.</p>}
@@ -184,6 +209,10 @@ export function TranscriptPanel({ sessionKey, view }: { sessionKey: string; view
   const [loading, setLoading] = useState(false);
   const alive = useRef(true);
   const loadedOlder = useRef(false);
+  const end = useRef<HTMLDivElement | null>(null);
+  const newestId = newest.data?.messages[newest.data.messages.length - 1]?.message_id;
+  // Open at the newest message, and follow new ones as they arrive.
+  useEffect(() => { end.current?.scrollIntoView?.({ block: "end" }); }, [newestId]);
   useEffect(() => () => { alive.current = false; }, []);
   useEffect(() => {
     if (!newest.data) return;
@@ -216,8 +245,8 @@ export function TranscriptPanel({ sessionKey, view }: { sessionKey: string; view
   const messages = merge(older, page?.messages ?? []);
   const coverage = page?.coverage ?? view?.transcript_coverage ?? "loading";
   return (
-    <div className="card transcript">
-      <h3>{coverage === "complete" ? "Transcript" : "Retained transcript"}</h3>
+    <div className="transcript">
+      <h3 className="transcript-title">{coverage === "complete" ? "Transcript" : "Retained transcript"}</h3>
       <p className="provenance">{page?.coverage_note ?? view?.transcript_coverage_note ?? "Still loading retained history."}</p>
       {newest.isError && <p className="stale">Transcript unavailable right now.</p>}
       {hasOlder && (
@@ -226,6 +255,7 @@ export function TranscriptPanel({ sessionKey, view }: { sessionKey: string; view
       {note && <p className="stale">{note}</p>}
       {messages.length === 0 && page && <p className="unknown">No messages recorded yet.</p>}
       <ol className="transcript-list">{messages.map((m) => <MessageItem key={m.message_id} m={m} />)}</ol>
+      <div ref={end} />
     </div>
   );
 }
