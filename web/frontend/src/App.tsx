@@ -63,19 +63,23 @@ export default function App() {
   useEffect(() => { window.sessionStorage.setItem("forge-web.drafts", JSON.stringify(drafts)); }, [drafts]);
   useEffect(() => { window.sessionStorage.setItem(REVS, JSON.stringify(draftRevs)); }, [draftRevs]);
   useEffect(() => { saveTargets(targets); }, [targets]);
-  // Plan Step 8: clear a composer draft ONLY on confirmed delivered=true for the SAME request id,
-  // from the ORIGINATING session, while the draft is still at the revision that was sent.
+  // The reply box empties as soon as Send is pressed (see `act`). If that send then fails or its
+  // outcome is uncertain, the text goes back into the box, unless the owner has typed since.
   useEffect(() => {
     for (const i of Object.values(intents)) {
       const r = i.receipt;
-      if (!["message", "answer"].includes(i.action) || !i.draftKey || i.draftCleared || !r) continue;
-      if (r.state !== "exited" || r.components.delivered !== true) continue;
-      if (r.request_id !== i.body.request_id || r.session_key !== i.owner) continue;
-      if ((draftRevs[i.draftKey] ?? 0) !== i.draftRevision) { update(i.owner, { draftCleared: true }, i.body.request_id); continue; }
+      if (!["message", "answer"].includes(i.action) || !i.draftKey || i.draftCleared) continue;
+      const done = Boolean(r && r.state === "exited" && r.components.delivered === true
+        && r.request_id === i.body.request_id && r.session_key === i.owner);
+      const failed = Boolean(i.retry || i.uncertain || (r && r.state === "exited" && r.components.delivered === false));
+      if (!done && !failed) continue;
       const key = i.draftKey;
-      setDrafts(old => { const next = { ...old }; delete next[key]; return next; });
-      setDraftRevs(old => ({ ...old, [key]: (old[key] ?? 0) + 1 }));
-      setTargets(old => { if (!(key in old)) return old; const next = { ...old }; delete next[key]; return next; });
+      const text: string = typeof i.body.text === "string" ? i.body.text : "";
+      if (failed && text && (draftRevs[key] ?? 0) === i.draftRevision) {
+        setDrafts(old => (old[key] ? old : { ...old, [key]: text }));
+        setDraftRevs(old => ({ ...old, [key]: (old[key] ?? 0) + 1 }));
+      }
+      if (done) setTargets(old => { if (!(key in old)) return old; const next = { ...old }; delete next[key]; return next; });
       update(i.owner, { draftCleared: true }, i.body.request_id);
     }
   }, [intents, draftRevs, update]);
@@ -135,8 +139,15 @@ export default function App() {
     if (!selected || !snapshot || (current.current[selected] && pending(current.current[selected]!))) return null;
     const dk = `${selected}:composer`;
     const requestId = newRequestId();
+    const reply = action === "message" || action === "answer";
+    const sentRev = (draftRevs[dk] ?? 0) + 1;
+    if (reply) {
+      // Empty the reply box right away; the sent text is kept on the intent in case it fails.
+      setDrafts(old => { if (!(dk in old)) return old; const next = { ...old }; delete next[dk]; return next; });
+      setDraftRevs(old => ({ ...old, [dk]: sentRev }));
+    }
     void submit({ owner: selected, ownerLabel: snapshot.sessions.find(s=>s.identity.key===selected)?.identity.name ?? selected, action, instance: snapshot.server_instance,
-      ...(action === "message" || action === "answer" ? { draftKey: dk, draftRevision: draftRevs[dk] ?? 0 } : {}),
+      ...(reply ? { draftKey: dk, draftRevision: sentRev } : {}),
       body: { ...body, request_id: requestId, revision: snapshot.revision, expected_server_instance: snapshot.server_instance } });
     return requestId;
   }, [selected, snapshot, submit, draftRevs]);
