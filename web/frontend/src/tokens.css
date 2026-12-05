@@ -72,6 +72,6 @@
   --r-16: 16px;
   --tap: 44px;
   --col: 800px;
-  --font-ui: Inter, system-ui, sans-serif;
+  --font-ui: "Inter Variable", Inter, system-ui, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
 }

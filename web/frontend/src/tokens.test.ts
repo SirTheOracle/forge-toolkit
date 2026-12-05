@@ -44,4 +44,11 @@ describe("design tokens", () => {
     expect(scale).toMatchObject({ "fs-12": "12px", "fs-13": "13px", "fs-14": "14px", "fs-15": "15px", "fs-16": "16px",
       "fs-20": "20px", "r-8": "8px", "r-10": "10px", "r-14": "14px", "r-16": "16px", tap: "44px", col: "800px" });
   });
+  it("starts --font-ui with the family the bundled Inter package declares", () => {
+    const fontCss = readFileSync(resolve(process.cwd(), "node_modules/@fontsource-variable/inter/index.css"), "utf8");
+    const declared = /font-family:\s*['"]([^'"]+)['"]/.exec(fontCss)?.[1];
+    const first = /--font-ui:\s*"([^"]+)"/.exec(css)?.[1];
+    expect(declared).toBeTruthy();
+    expect(first).toBe(declared);
+  });
 });
