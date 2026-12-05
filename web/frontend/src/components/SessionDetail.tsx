@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import type { OperationReceipt, SessionDetailView } from "../types";
+import type { OperationReceipt, PaneContext, SessionDetailView } from "../types";
 import type { ActionBody } from "../api";
 import { Receipt, useActionDrafts } from "./ActionCards";
 import Composer from "./Composer";
@@ -56,9 +56,43 @@ function OutcomeView({ outcome }: { outcome: Outcome }) {
 
 /** The session pane (plan §3.4): header, stage line, summary strip, the conversation or Details,
  * and the docked reply box. */
+/** How full each pane's context window is, one small meter per pane. Both agent families are
+ * shown the same way: percent used. A pane whose status line could not be read shows a dash. */
+export function ContextMeters({ panes }: { panes: PaneContext[] }) {
+  if (panes.length === 0) return null;
+  return (
+    <div className="context">
+      <p className="context-caption">Context used</p>
+      <dl className="context-meters" aria-label="Context used per pane">
+      {panes.map((p) => {
+        const known = p.used_pct !== null;
+        const level = !known ? "unknown" : p.used_pct! >= 80 ? "high" : "ok";
+        const title = known
+          ? `${p.label}: ${p.used_pct}% of its context used${p.tokens ? ` (${p.tokens} tokens)` : ""}`
+          : `${p.label}: context usage could not be read from this pane`;
+        return (
+          <div key={p.pane} className={`context-meter context-${level}`} title={title}>
+            <dt>{p.label}</dt>
+            <dd>
+              <span className="context-track" aria-hidden="true">
+                <span className="context-fill" style={{ width: `${known ? p.used_pct : 0}%` }} />
+              </span>
+              <span className="context-value">{known ? `${p.used_pct}%` : "–"}</span>
+            </dd>
+          </div>
+        );
+      })}
+      </dl>
+    </div>
+  );
+}
+
 export default function SessionDetail(props: Props) {
   const { detail, outcome } = props;
   const [open, setOpen] = useState(false);
+  // Clearing cannot be undone, so the button asks once before it sends anything.
+  const [confirmClear, setConfirmClear] = useState(false);
+  useEffect(() => { setConfirmClear(false); }, [detail.identity.key]);
   const drafts = useActionDrafts(detail.identity.key);
   const disabled = props.busy || !props.mutationsEnabled;
   const inDetails = Boolean(outcome && DETAILS_ACTIONS.has(outcome.action));
@@ -98,11 +132,23 @@ export default function SessionDetail(props: Props) {
         <div className="session-actions">
           <button disabled={disabled} title={CAVEAT} onClick={() => props.onAction("pause", { control: "pause" })}>Pause</button>
           <button disabled={disabled} title={CAVEAT} onClick={() => props.onAction("stop", { control: "stop" })}>Stop</button>
+          {confirmClear ? (
+            <span className="confirm" role="group" aria-label="Confirm clearing the orchestrator's context">
+              <span className="confirm-text">The orchestrator will forget this conversation.</span>
+              <button className="confirm-yes" disabled={disabled}
+                onClick={() => { setConfirmClear(false); props.onAction("clear", { control: "clear" }); }}>Clear it</button>
+              <button onClick={() => setConfirmClear(false)}>Keep it</button>
+            </span>
+          ) : (
+            <button disabled={disabled} title="Types /clear into the orchestrator's pane, so it starts fresh. Workers are not touched."
+              onClick={() => setConfirmClear(true)}>Clear context</button>
+          )}
           <button aria-expanded={open} onClick={() => toggle(!open)}>Details</button>
         </div>
       </header>
       <div className="session-summary">
         <StageLine view={detail.orchestrator} stage={detail.stage} />
+        <ContextMeters panes={detail.pane_context ?? []} />
         <SummaryStrip detail={detail} />
       </div>
       <TranscriptPanel detail={detail} hidden={open} />

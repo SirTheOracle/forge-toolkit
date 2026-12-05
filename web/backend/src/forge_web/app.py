@@ -347,8 +347,9 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         def factory() -> Plan:
             return Plan(
                 action=payload.control,
-                argv=runner.commands.control(identity.name, identity.root, identity.session_id,
-                                             identity.created, payload.control),
+                argv=(runner.commands.clear(identity.session_id) if payload.control == "clear"
+                      else runner.commands.control(identity.name, identity.root, identity.session_id,
+                                                   identity.created, payload.control)),
                 cwd=identity.root, lock_key=identity.key, lock_kind="session",
                 session_name=identity.name, session_id=identity.session_id,
                 session_created=identity.created, session_root=identity.root,
@@ -364,6 +365,11 @@ def create_app(cfg: Config | None = None) -> FastAPI:
     @app.post("/api/sessions/{key}/actions/stop", response_model=OperationReceipt)
     async def post_stop(key: str, payload: ControlRequest = Body(...)) -> OperationReceipt:
         payload.control = "stop"
+        return await _control(key, payload)
+
+    @app.post("/api/sessions/{key}/actions/clear", response_model=OperationReceipt)
+    async def post_clear(key: str, payload: ControlRequest = Body(...)) -> OperationReceipt:
+        payload.control = "clear"
         return await _control(key, payload)
 
     @app.post("/api/sessions/{key}/actions/ack", response_model=OperationReceipt)
