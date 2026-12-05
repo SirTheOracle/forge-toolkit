@@ -1,11 +1,11 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import ActionCards, { AskCards, useActionDrafts } from "../ActionCards";
+import ActionCards, { AskCards, ReadOnlyAsks } from "../ActionCards";
 import type { AckScope, BoardItem, OperationReceipt, SessionDetailView } from "../../types";
 
+/** Open asks render as blocks (OpenItems); the rest fold away in Details. */
 function Asks({ detail }: { detail: SessionDetailView }) {
-  const drafts = useActionDrafts(detail.identity.key);
-  return <AskCards detail={detail} drafts={drafts} disabled={false} onAction={vi.fn()} />;
+  return <><AskCards asks={detail.asks.filter((ask) => ask.actionable)} /><ReadOnlyAsks detail={detail} /></>;
 }
 const showAsks = (detail: Partial<SessionDetailView>) =>
   render(<Asks detail={{ ...base, ...detail } as SessionDetailView} />);
@@ -72,9 +72,12 @@ describe("asks", () => {
     full_redacted_bytes: 20, actionable: true, ownership_note: "",
   };
 
-  it("offers an answer control for an actionable ask", () => {
+  it("shows an actionable ask with no answer control (the composer answers it)", () => {
     showAsks({ asks: [ask] });
-    expect(screen.getByLabelText("answer ask-1")).toBeInTheDocument();
+    expect(screen.getByText("Question from codex-a")).toBeInTheDocument();
+    expect(screen.queryByLabelText("answer ask-1")).toBeNull();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Answer" })).toBeNull();
   });
 
   it("shows a wrong-session ask as evidence with no answer control", () => {
@@ -97,7 +100,7 @@ describe("asks", () => {
     expect(group.textContent).toContain("ask-2");
     expect(group.textContent).toContain("ask-3");
     expect(group.textContent).not.toContain("ask-1");
-    expect(screen.getByLabelText("answer ask-1")).toBeInTheDocument();
+    expect(screen.getAllByText(/Ask ask-1/)).toHaveLength(1);
   });
 
   it("labels a truncated question and never implies the remainder exists", () => {
@@ -109,7 +112,7 @@ describe("asks", () => {
 });
 
 describe("session controls", () => {
-  it("no longer renders ask or terminal-required controls (they live in the Summary)", () => {
+  it("renders no ask or terminal-required controls, and no Pause or Stop button", () => {
     const ask = { object_key: "o-" + "a".repeat(32), ask_id: "ask-1", mode: "stage", emitted_at: "t", slug: "s",
       stage: "coding", worker: null, snippet: "q", question_text: "q", text_state: "full" as const, text_label: "l",
       saved_bytes: 1, full_redacted_bytes: 1, actionable: true, ownership_note: "" };
@@ -120,7 +123,20 @@ describe("session controls", () => {
     show({ asks: [ask], board_items: [row] });
     expect(screen.queryByLabelText("answer ask-1")).toBeNull();
     expect(screen.queryByText("Terminal required")).toBeNull();
-    expect(screen.getByRole("button", { name: "Pause" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Pause" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+    expect(screen.getByText(/does not kill tmux or any running worker/)).toBeInTheDocument();
+  });
+
+  it("offers Insert forge-resume and the sending help in the Control card", () => {
+    const onInsertResume = vi.fn();
+    render(<ActionCards detail={base} mutationsEnabled onAction={vi.fn()} busy={false} receipt={null} problem={null}
+      onInsertResume={onInsertResume} />);
+    fireEvent.click(screen.getByRole("button", { name: /Insert forge-resume/ }));
+    expect(onInsertResume).toHaveBeenCalled();
+    expect(screen.getByText("How sending works")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Resume$/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Skip/i })).toBeNull();
   });
 });
 

@@ -3,9 +3,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactElement } from "react";
 import * as api from "../../api";
-import { Obligations, SummaryPanel, TranscriptPanel } from "../OrchestratorView";
+import { OpenItems, StageLine, SummaryStrip, TranscriptPanel } from "../OrchestratorView";
 import SessionDetail from "../SessionDetail";
-import { useActionDrafts } from "../ActionCards";
 import type {
   AwaitingOwner, BoardItem, OperationReceipt, OrchestratorView, SessionDetailView, TranscriptMessage, TranscriptPage,
 } from "../../types";
@@ -61,87 +60,96 @@ function receipt(action: string, requestId = "req-1"): OperationReceipt {
                   offers_redispatch: false }, uncertainty: "" };
 }
 
-function Harness(props: { d: SessionDetailView; onAction?: () => void }) {
-  const drafts = useActionDrafts(props.d.identity.key);
-  return <Obligations detail={props.d} drafts={drafts} disabled={false} onAction={props.onAction ?? vi.fn()} />;
-}
-
 const terminal = (over: Partial<AwaitingOwner> = {}): AwaitingOwner => ({ kind: "terminal", text: "The orchestrator is asking in the terminal: Pick?",
   pane_label: "pane 0", question: "Pick?", options: ["A", "B"], question_count: 2, tool_name: "AskUserQuestion",
   command: null, ask_key: null, evidence: "exact", detail: "Answer in the terminal.", ...over });
 
+const ask = { object_key: "o-" + "a".repeat(32), ask_id: "ask-1", mode: "stage", emitted_at: "t", slug: "s",
+  stage: "coding", worker: null, snippet: "Which option?", question_text: "Which option?", text_state: "full" as const,
+  text_label: "Saved question", saved_bytes: 1, full_redacted_bytes: 1, actionable: true, ownership_note: "" };
+
+const openItems = (d: SessionDetailView) => render(<OpenItems detail={d} matched={new Set()} />);
+
 beforeEach(() => { vi.resetAllMocks(); window.sessionStorage.clear(); });
 
-describe("SummaryPanel", () => {
-  it("renders state, activity, pipeline progress and the latest update as TEXT, never HTML", () => {
-    const { container } = render(<SummaryPanel view={orch({ state: "working", activity: "Working on your request.",
-      progress: { phase: "running", text: "coding is running for alpha on codex-a · started 3m ago", slug: "alpha",
-                  stage: "coding", worker: "codex-a", started_at: null, source_at: null, fresh: true },
+describe("StageLine and SummaryStrip", () => {
+  it("renders state, stage, progress and the latest update as TEXT, never HTML", () => {
+    const d = detail({ stage: { ...stage, session_pending_stage: "coding" }, orchestrator: orch({ state: "working", activity: "Working on your request.",
+      progress: { phase: "running", text: "coding is running for alpha on codex-a · started 3m ago (context file)", slug: "alpha",
+                  stage: "coding", worker: "codex-a", started_at: null, source_at: null, fresh: false },
       latest_update: { text: "<b>bold</b> result", occurred_at: null, age: "1m ago", text_state: "full",
-                       predates_open_turn: false, association: "proved", legacy: false } })} />);
+                       predates_open_turn: false, association: "proved", legacy: false } }) });
+    const { container } = render(<><StageLine view={d.orchestrator} stage={d.stage} /><SummaryStrip detail={d} /></>);
     expect(screen.getByText("Working")).toBeInTheDocument();
-    expect(screen.getByText(/coding is running for alpha on codex-a/)).toBeInTheDocument();
-    expect(screen.getByText("Latest update")).toBeInTheDocument();
+    expect(screen.getByText(/coding is running for alpha on codex-a · started 3m ago$/)).toHaveAttribute("title", "Source: context file");
+    expect(screen.getByText(/not recently confirmed/)).toBeInTheDocument();
     expect(screen.getByText("<b>bold</b> result")).toBeInTheDocument();
     expect(container.querySelector("b")).toBeNull();
   });
 
-  it("says Last reply while a newer turn is open, and labels limited evidence", () => {
-    render(<SummaryPanel view={orch({ evidence: "legacy", latest_update: { text: "old", occurred_at: null, age: null,
-      text_state: "truncated", predates_open_turn: true, association: "proved", legacy: false } })} />);
-    expect(screen.getByText("Last reply")).toBeInTheDocument();
-    expect(screen.getByText(/Excerpt — the full message is in the Transcript/)).toBeInTheDocument();
-    expect(screen.getByText(/Limited evidence/)).toBeInTheDocument();
+  it("notes a reply that predates the open turn, an excerpt, and limited evidence", () => {
+    const d = detail({ orchestrator: orch({ evidence: "legacy", latest_update: { text: "old", occurred_at: null, age: null,
+      text_state: "truncated", predates_open_turn: true, association: "proved", legacy: false } }) });
+    render(<><StageLine view={d.orchestrator} stage={d.stage} /><SummaryStrip detail={d} /></>);
+    expect(screen.getByText("Sent before the work now in progress.")).toBeInTheDocument();
+    expect(screen.getByText(/limited evidence/)).toBeInTheDocument();
   });
 
-  it("shows the unconfirmed-activity wording verbatim", () => {
-    render(<SummaryPanel view={orch({ state: "unknown", activity: "Turn started at 10:04 · current activity unconfirmed." })} />);
+  it("shows the unconfirmed wording and falls back to the activity sentence", () => {
+    const d = detail({ orchestrator: orch({ state: "unknown", activity: "Turn started at 10:04 · current activity unconfirmed." }) });
+    render(<><StageLine view={d.orchestrator} stage={d.stage} /><SummaryStrip detail={d} /></>);
+    expect(screen.getByText("Status unconfirmed")).toBeInTheDocument();
     expect(screen.getByText(/Turn started at 10:04 · current activity unconfirmed\./)).toBeInTheDocument();
+  });
+
+  it("never drops the third cell, and builds no stage bar", () => {
+    const d = detail();
+    const { container } = render(<><StageLine view={d.orchestrator} stage={d.stage} /><SummaryStrip detail={d} /></>);
+    expect(screen.getByText("Waiting on you")).toBeInTheDocument();
+    expect(screen.getByText("Nothing right now")).toBeInTheDocument();
+    expect(container.querySelector('[role="img"]')).toBeNull();
+    expect(container.textContent).not.toMatch(/\d+ of \d+/);
   });
 });
 
-describe("Obligations", () => {
-  it("renders a pane-0 dialog with its question and options and NO approval control", () => {
-    render(<Harness d={detail({ orchestrator: orch({ state: "waiting_terminal", awaiting_owner: [terminal()] }) })} />);
-    expect(screen.getByText("Terminal required · pane 0")).toBeInTheDocument();
+describe("OpenItems", () => {
+  it("renders a pane-0 dialog with its question and options and NO button", () => {
+    openItems(detail({ orchestrator: orch({ state: "waiting_terminal", awaiting_owner: [terminal()] }) }));
+    expect(screen.getByText("Answer in the terminal · pane 0")).toBeInTheDocument();
     expect(screen.getByText("A")).toBeInTheDocument();
     expect(screen.getByText("Question 1 of 2")).toBeInTheDocument();
     expect(screen.getByText(/not a Forge ask/)).toBeInTheDocument();
     expect(screen.queryByRole("button")).toBeNull();
   });
 
-  it("labels worker notices by pane", () => {
-    render(<Harness d={detail({ orchestrator: orch({ awaiting_owner: [terminal({ pane_label: "pane 2", question: null, options: [], evidence: "board" })] }) })} />);
-    expect(screen.getByText("Terminal required · pane 2")).toBeInTheDocument();
+  it("names a worker notice by pane and never as the orchestrator waiting", () => {
+    openItems(detail({ orchestrator: orch({ awaiting_owner: [terminal({ pane_label: "pane 2", question: null, options: [], evidence: "board", detail: "" })] }) }));
+    expect(screen.getByText("A worker (pane 2) is waiting for terminal permission.")).toBeInTheDocument();
+    expect(screen.queryByText(/Answer in the terminal/)).toBeNull();
   });
 
-  it("falls back to terminal-required board rows when the orchestrator view is absent (old ActionCards test, moved)", () => {
+  it("falls back to terminal-required board rows when the orchestrator view is absent", () => {
     const row: BoardItem = { condition: "NEEDS-PERMISSION", row_class: "hot", state: "needs-input", msg: "allow Bash(rm)?",
       slug: null, stage: null, acked: false, session: "forge-x", root: "/p/a", label: "a" };
-    render(<Harness d={detail({ orchestrator: null, board_items: [row] })} />);
-    expect(screen.getByText("Terminal required")).toBeInTheDocument();
+    openItems(detail({ orchestrator: null, board_items: [row] }));
+    expect(screen.getByText("Answer in the terminal")).toBeInTheDocument();
     expect(screen.getByText(/not a Forge ask/)).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Answer" })).toBeNull();
-    expect(screen.queryByLabelText(/^answer /)).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
   });
 
-  it("shows a conversational question and points to the composer", () => {
-    render(<Harness d={detail({ orchestrator: orch({ awaiting_owner: [{ ...terminal(), kind: "message",
-      text: "May be waiting for your reply.", question: "Which table?", detail: "Reply with the composer below." }] }) })} />);
-    expect(screen.getByText("May be waiting for your reply.")).toBeInTheDocument();
+  it("shows an unmatched conversational question as a trailing block", () => {
+    openItems(detail({ orchestrator: orch({ awaiting_owner: [{ ...terminal(), kind: "message", pane_label: null,
+      text: "May be waiting for your reply.", question: "Which table?" }] }) }));
+    expect(screen.getByText("Orchestrator is asking")).toBeInTheDocument();
     expect(screen.getByText("Which table?")).toBeInTheDocument();
   });
 
-  it("renders structured asks once and answers them with the ask handle", () => {
-    const onAction = vi.fn();
-    const ask = { object_key: "o-" + "a".repeat(32), ask_id: "ask-1", mode: "stage", emitted_at: "t", slug: "s",
-      stage: "coding", worker: null, snippet: "Which option?", question_text: "Which option?", text_state: "full" as const,
-      text_label: "Saved question", saved_bytes: 1, full_redacted_bytes: 1, actionable: true, ownership_note: "" };
-    render(<Harness d={detail({ asks: [ask] })} onAction={onAction} />);
-    fireEvent.change(screen.getByLabelText("answer ask-1"), { target: { value: "option a" } });
-    fireEvent.click(screen.getByRole("button", { name: "Answer" }));
-    expect(onAction).toHaveBeenCalledWith("answer", { ask_key: ask.object_key, text: "option a" });
-    expect(screen.getAllByLabelText("answer ask-1")).toHaveLength(1);
+  it("shows a Forge ask with its full text and no input", () => {
+    openItems(detail({ asks: [ask] }));
+    expect(screen.getByText("Question")).toBeInTheDocument();
+    expect(screen.getByText("Which option?")).toBeInTheDocument();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
   });
 });
 
@@ -151,7 +159,7 @@ describe("TranscriptPanel", () => {
       msg("a", "owner", "please do X", { delivery: "accepted", origin: "dispatch" }),
       msg("b", "orchestrator", "done X"),
       msg("c", "sender", "relay note", { sender_label: "codex-a", delivery: "queued", origin: "dispatch" })]));
-    wrap(<TranscriptPanel sessionKey="s-1" view={orch()} />);
+    wrap(<TranscriptPanel detail={detail()} />);
     expect(await screen.findByText("please do X")).toBeInTheDocument();
     expect(screen.getByText("You")).toBeInTheDocument();
     expect(screen.getByText("Orchestrator")).toBeInTheDocument();
@@ -165,39 +173,39 @@ describe("TranscriptPanel", () => {
   it("refetches only when transcript_revision changes", async () => {
     vi.mocked(api.getTranscript).mockResolvedValue(pageOf([msg("a", "owner", "one")]));
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const ui = render(<QueryClientProvider client={client}><TranscriptPanel sessionKey="s-1" view={orch()} /></QueryClientProvider>);
+    const ui = render(<QueryClientProvider client={client}><TranscriptPanel detail={detail()} /></QueryClientProvider>);
     await screen.findByText("one");
-    ui.rerender(<QueryClientProvider client={client}><TranscriptPanel sessionKey="s-1" view={{ ...orch(), collection: "ok" }} /></QueryClientProvider>);
+    ui.rerender(<QueryClientProvider client={client}><TranscriptPanel detail={detail({ revision: 2 })} /></QueryClientProvider>);
     expect(api.getTranscript).toHaveBeenCalledTimes(1);
-    ui.rerender(<QueryClientProvider client={client}><TranscriptPanel sessionKey="s-1" view={orch({}, { transcript_revision: "r2" })} /></QueryClientProvider>);
+    ui.rerender(<QueryClientProvider client={client}><TranscriptPanel detail={detail({ orchestrator: orch({}, { transcript_revision: "r2" }) })} /></QueryClientProvider>);
     await waitFor(() => expect(api.getTranscript).toHaveBeenCalledTimes(2));
   });
 
   it("labels incomplete coverage as Retained transcript with the exact note", async () => {
     vi.mocked(api.getTranscript).mockResolvedValue(pageOf([], { coverage: "retained",
       coverage_note: "Retained transcript: 1 malformed turn record(s) skipped." }));
-    wrap(<TranscriptPanel sessionKey="s-1" view={orch({}, { transcript_coverage: "retained" })} />);
+    wrap(<TranscriptPanel detail={detail({ orchestrator: orch({}, { transcript_coverage: "retained" }) })} />);
     expect(await screen.findByText("Retained transcript")).toBeInTheDocument();
-    expect(await screen.findByText(/1 malformed turn record/)).toBeInTheDocument();   // the heading is already "Retained" from the view prop before the page resolves
+    expect(await screen.findByText(/1 malformed turn record/)).toBeInTheDocument();
   });
 
   it("marks truncated, snippet, unavailable and unresolved messages", async () => {
     vi.mocked(api.getTranscript).mockResolvedValue(pageOf([
       msg("a", "orchestrator", "x", { text_state: "truncated" }), msg("b", "owner", "y", { text_state: "snippet" }),
       msg("c", "orchestrator", "", { text_state: "unavailable" }), msg("d", "orchestrator", "z", { association: "unresolved" })]));
-    wrap(<TranscriptPanel sessionKey="s-1" view={orch()} />);
+    wrap(<TranscriptPanel detail={detail()} />);
     expect(await screen.findByText(/Clipped to 64 KiB/)).toBeInTheDocument();
     expect(screen.getByText(/Only a short snippet/)).toBeInTheDocument();
     expect(screen.getByText(/Message text unavailable/)).toBeInTheDocument();
     expect(screen.getByText(/Could not be paired/)).toBeInTheDocument();
   });
 
-  it("loads older pages, keeps order, and resets on cursor_invalid", async () => {
+  it("loads earlier pages, keeps order, and resets on cursor_invalid", async () => {
     vi.mocked(api.getTranscript).mockImplementation(async (_k, cursor) => cursor === "o-older"
       ? pageOf([msg("001", "owner", "oldest")])
       : pageOf([msg("005", "owner", "newest")], { has_older: true, older_cursor: "o-older" }));
-    wrap(<TranscriptPanel sessionKey="s-1" view={orch()} />);
-    fireEvent.click(await screen.findByRole("button", { name: "Load older" }));
+    wrap(<TranscriptPanel detail={detail()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Show earlier messages" }));
     expect(await screen.findByText("oldest")).toBeInTheDocument();
     const items = screen.getAllByRole("listitem").map((li) => li.textContent);
     expect(items[0]).toContain("oldest");
@@ -206,11 +214,28 @@ describe("TranscriptPanel", () => {
       if (cursor) throw new api.ApiProblem(409, { code: "cursor_invalid", detail: "x", revision: null, current_object_key: null });
       return pageOf([msg("005", "owner", "newest")], { has_older: true, older_cursor: "o-older" });
     });
-    // second wrap: a fresh panel whose first older-page request fails
-    wrap(<TranscriptPanel sessionKey="s-2" view={orch()} />);
-    const buttons = await screen.findAllByRole("button", { name: "Load older" });
+    wrap(<TranscriptPanel detail={detail({ identity: { ...detail().identity, key: "s-2" } })} />);
+    const buttons = await screen.findAllByRole("button", { name: "Show earlier messages" });
     fireEvent.click(buttons[buttons.length - 1]!);
     expect(await screen.findByText(/reloaded from the newest page/)).toBeInTheDocument();
+  });
+
+  it("marks the message that asked a conversational question in place, with no extra block", async () => {
+    vi.mocked(api.getTranscript).mockResolvedValue(pageOf([msg("a", "orchestrator", "QA found duplicates.\n\nFix the key, or scope per tenant?")]));
+    const question: AwaitingOwner = { ...terminal(), kind: "message", pane_label: null, text: "May be waiting.", question: "Fix the key, or scope per tenant?" };
+    wrap(<TranscriptPanel detail={detail({ orchestrator: orch({ awaiting_owner: [question] }) })} />);
+    expect(await screen.findByText(/QA found duplicates/)).toBeInTheDocument();
+    expect(screen.getAllByText("Orchestrator is asking")).toHaveLength(1);
+    expect(screen.getByRole("listitem")).toHaveClass("asking");
+  });
+
+  it("renders an unpaired orchestrator reply as an ordinary message and no notification text", async () => {
+    vi.mocked(api.getTranscript).mockResolvedValue(pageOf([msg("b", "orchestrator", "Harness turn reply.", { association: "proved" })]));
+    wrap(<TranscriptPanel detail={detail()} />);
+    const item = (await screen.findByText("Harness turn reply.")).closest("li")!;
+    expect(item).toHaveClass("message-orchestrator");
+    expect(screen.getAllByRole("listitem")).toHaveLength(1);
+    expect(screen.queryByText(/notification/i)).toBeNull();
   });
 });
 
@@ -218,50 +243,87 @@ describe("SessionDetail layout", () => {
   const base = { mutationsEnabled: true, draft: "", draftTick: 0, onDraftChange: vi.fn(), onAction: vi.fn(),
                  busy: false, receipt: null, problem: null };
 
-  it("defaults to Summary, keeps diagnostics collapsed, and keeps the composer in both tabs", async () => {
+  it("has no tabs, shows the conversation, keeps Details closed, and has Pause and Stop in the header", async () => {
     vi.mocked(api.getTranscript).mockResolvedValue(pageOf([]));
     wrap(<SessionDetail {...base} detail={detail()} />);
-    expect(screen.getByRole("tab", { name: "Summary" })).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByText("Reply to orchestrator")).toBeInTheDocument();
-    expect(screen.queryByText("Stage facts")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Pause" })).toBeNull();
-    expect(api.getTranscript).not.toHaveBeenCalled();              // fetched only in its tab
-    fireEvent.click(screen.getByRole("tab", { name: "Transcript" }));
+    expect(screen.queryByRole("tab")).toBeNull();
     await waitFor(() => expect(api.getTranscript).toHaveBeenCalledTimes(1));
-    expect(screen.getByText("Reply to orchestrator")).toBeInTheDocument();
-    const toggle = screen.getByRole("button", { name: "Session controls and diagnostics" });
+    expect(screen.getByLabelText("message")).toBeInTheDocument();
+    expect(screen.queryByText("Stage facts")).toBeNull();
+    expect(screen.getByRole("button", { name: "Pause" })).toHaveAttribute("title", expect.stringMatching(/does not kill tmux/));
+    expect(screen.getByRole("button", { name: "Stop" })).toBeInTheDocument();
+    const toggle = screen.getByRole("button", { name: "Details" });
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(toggle);
     expect(screen.getByText("Stage facts")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Pause" })).toBeInTheDocument();
     expect(screen.getByText("Source excerpt")).toBeInTheDocument();
+    expect(screen.getByLabelText("message")).toBeInTheDocument();          // the composer stays
   });
 
-  it("opens the disclosure ONCE per control outcome and shows it there", () => {
-    const outcome = { action: "pause", requestId: "req-9", receipt: receipt("pause", "req-9") };
+  it("sends Pause and Stop from the header and shows their outcome above the composer without opening Details", () => {
+    const onAction = vi.fn();
+    const ui = wrap(<SessionDetail {...base} onAction={onAction} detail={detail()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    expect(onAction).toHaveBeenNthCalledWith(1, "pause", { control: "pause" });
+    expect(onAction).toHaveBeenNthCalledWith(2, "stop", { control: "stop" });
+    ui.unmount();
+    const { container } = wrap(<SessionDetail {...base} detail={detail()} outcome={{ action: "pause", requestId: "p1", receipt: receipt("pause", "p1") }} />);
+    expect(container.querySelector(".composer-dock")?.textContent).toContain("pause outcome");
+    expect(screen.getByRole("button", { name: "Details" })).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("opens Details ONCE per park/resolve/ack outcome and shows it there", () => {
+    const outcome = { action: "ack", requestId: "req-9", receipt: receipt("ack", "req-9") };
     const ui = wrap(<SessionDetail {...base} detail={detail()} outcome={outcome} />);
-    expect(screen.getByRole("button", { name: "Session controls and diagnostics" })).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByText("pause outcome")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Session controls and diagnostics" }));
+    expect(screen.getByRole("button", { name: "Details" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("region", { name: "Details" })).toHaveTextContent("ack outcome");
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
     ui.rerender(<QueryClientProvider client={new QueryClient()}><SessionDetail {...base} detail={{ ...detail(), revision: 2 }} outcome={outcome} /></QueryClientProvider>);
-    expect(screen.getByRole("button", { name: "Session controls and diagnostics" })).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByRole("button", { name: "Details" })).toHaveAttribute("aria-expanded", "false");
+    ui.unmount();                                   // a session switch or reload remounts the pane
+    wrap(<SessionDetail {...base} detail={detail()} outcome={outcome} />);
+    expect(screen.getByRole("button", { name: "Details" })).toHaveAttribute("aria-expanded", "false");
   });
 
-  it("places answer outcomes in the Summary and message outcomes by the composer, once each", () => {
-    const answer = { action: "answer", requestId: "a1", receipt: receipt("answer", "a1") };
-    const ui = wrap(<SessionDetail {...base} detail={detail()} outcome={answer} />);
+  it("shows answer and message outcomes once, by the composer", () => {
+    const ui = wrap(<SessionDetail {...base} detail={detail()} outcome={{ action: "answer", requestId: "a1", receipt: receipt("answer", "a1") }} />);
     expect(screen.getAllByText("answer outcome")).toHaveLength(1);
-    expect(screen.getByRole("button", { name: "Session controls and diagnostics" })).toHaveAttribute("aria-expanded", "false");
     ui.unmount();
     wrap(<SessionDetail {...base} detail={detail()} outcome={{ action: "message", requestId: "m1", error: "Response lost" }} />);
     expect(screen.getAllByRole("alert")).toHaveLength(1);
   });
 
-  it("shares ONE draft owner between the obligations ask and the diagnostics notes", () => {
+  it("keeps loaded earlier pages while Details is open, with no further transcript request", async () => {
+    vi.mocked(api.getTranscript).mockImplementation(async (_k, cursor) => cursor === "o-older"
+      ? pageOf([msg("001", "owner", "oldest")])
+      : pageOf([msg("005", "owner", "newest")], { has_older: true, older_cursor: "o-older" }));
+    wrap(<SessionDetail {...base} detail={detail()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Show earlier messages" }));
+    expect(await screen.findByText("oldest")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    expect(screen.getByText("oldest")).toBeVisible();
+    expect(api.getTranscript).toHaveBeenCalledTimes(2);
+  });
+
+  it("Insert forge-resume (in Details) sets a plain-message draft, clears an ask choice and focuses the box", () => {
+    const onDraftChange = vi.fn();
+    const onChooseAsk = vi.fn();
+    wrap(<SessionDetail {...base} onDraftChange={onDraftChange} onChooseAsk={onChooseAsk} chosenAsk={ask.object_key} detail={detail({ asks: [ask] })} />);
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    fireEvent.click(screen.getByRole("button", { name: /Insert forge-resume/ }));
+    expect(onDraftChange).toHaveBeenCalledWith("forge-resume");
+    expect(onChooseAsk).toHaveBeenCalledWith(undefined);
+    expect(screen.getByLabelText("message")).toHaveFocus();
+    expect(screen.getByText("How sending works")).toBeInTheDocument();
+  });
+
+  it("keeps ONE draft owner for the park and resolve notes in Details", () => {
     const p = { object_key: "o-" + "c".repeat(32), slug: "alpha", stage: "coding", worker: null, timestamp: "t",
                 parked_at: null, parked_reason: null, uncommitted: null, prompt_sha256: null };
     wrap(<SessionDetail {...base} detail={detail({ stage: { ...stage, current_pending: p } })} />);
-    fireEvent.click(screen.getByRole("button", { name: "Session controls and diagnostics" }));
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
     fireEvent.change(screen.getByLabelText("note alpha/coding"), { target: { value: "hold" } });
     expect(JSON.parse(window.sessionStorage.getItem("forge-web.action-drafts:s-1") || "{}")).toEqual({ [p.object_key]: "hold" });
   });

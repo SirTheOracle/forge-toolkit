@@ -1,4 +1,4 @@
-import { expandDiagnostics, resetFixture } from "./helpers";
+import { dispatchCalls, expandDiagnostics, resetFixture } from "./helpers";
 import { expect, test } from "@playwright/test";
 test.beforeEach(resetFixture);
 
@@ -9,6 +9,7 @@ test("message -> response.<id>.txt -> the reply appears and survives a reload",
     await page.getByLabel("message").fill("what is the status?");
     await page.getByRole("button", { name: "Send" }).click();
     await expect(page.getByText(/Delivered to pane 0/)).toBeVisible();
+    expect(dispatchCalls().at(-1)).not.toContain("--answers");              // a plain message, not an answer
 
     // The stub wrote .dev/attention/payloads/response.cc-e2e-0001.txt and a matching
     // stop.forge-e2e.json; the collector reconstructs the association from those records.

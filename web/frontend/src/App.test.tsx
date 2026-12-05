@@ -6,7 +6,7 @@ import * as api from "./api";
 import type { FleetSnapshot, SessionDetailView, OperationReceipt } from "./types";
 vi.mock("./api", async () => {
   const actual=await vi.importActual<typeof api>("./api");
-  return {...actual,getFleet:vi.fn(),getSession:vi.fn(),getOperation:vi.fn(),postAction:vi.fn(),postSpawn:vi.fn()};
+  return {...actual,getFleet:vi.fn(),getSession:vi.fn(),getOperation:vi.fn(),postAction:vi.fn(),postSpawn:vi.fn(),getTranscript:vi.fn()};
 });
 const stage={session_pending_stage:null,session_pending_source:"",current_pending:null,concurrent_pending:[],parked:[],running:false,running_evidence:"",active_pipeline:"alpha",last_stage_completed:null,last_stage_status:null,last_worker:null,next_stage_intent:"qa",context_updated_at:null,board_stages:[],ambiguous:false,ambiguity_detail:"",status_excerpt:"context only status"};
 function detail(key: string): SessionDetailView {
@@ -23,6 +23,7 @@ beforeEach(()=>{
  vi.resetAllMocks();window.localStorage.clear();window.sessionStorage.clear();
  vi.mocked(api.getFleet).mockResolvedValue(fleet());vi.mocked(api.getSession).mockImplementation(async key=>detail(key));
  vi.mocked(api.postAction).mockResolvedValue(receipt());vi.mocked(api.getOperation).mockResolvedValue(receipt("exited"));
+ vi.mocked(api.getTranscript).mockResolvedValue({messages:[],has_older:false,older_cursor:null,coverage:"complete",coverage_note:"",transcript_revision:"r"});
 });
 it("polls a queued receipt to a partial outcome and keeps it on its originating session",async()=>{
  mount();await screen.findByRole("button",{name:/^a · /});fireEvent.click(screen.getByRole("button",{name:/^a · /}));
@@ -62,12 +63,12 @@ it("starts a fresh intent after a completed spawn selected its session",async()=
 });
 it("scope changes replace target and outside-fleet preview before submission",async()=>{
  const d=detail("a");const scope={target:"a",target_kind:"session",visible:[],outside_fleet_count:0,estimate_note:"estimate",available:true,unavailable_reason:""};d.ack_scope=scope;d.ack_scopes={session:scope,root_basename:{...scope,target:"project",target_kind:"root_basename",outside_fleet_count:3}};
- vi.mocked(api.getSession).mockResolvedValue(d);mount();fireEvent.click(await screen.findByRole("button",{name:/^a · /}));fireEvent.click(await screen.findByRole("button",{name:"Session controls and diagnostics"}));await screen.findByLabelText("Ack scope");fireEvent.change(screen.getByLabelText("Ack scope"),{target:{value:"root_basename"}});
+ vi.mocked(api.getSession).mockResolvedValue(d);mount();fireEvent.click(await screen.findByRole("button",{name:/^a · /}));fireEvent.click(await screen.findByRole("button",{name:"Details"}));await screen.findByLabelText("Ack scope");fireEvent.change(screen.getByLabelText("Ack scope"),{target:{value:"root_basename"}});
  await screen.findByText(/Plus 3 matching/);fireEvent.click(screen.getByRole("button",{name:"Acknowledge project"}));await waitFor(()=>expect(api.postAction).toHaveBeenCalledWith("a","ack",expect.objectContaining({scope:"root_basename"})));
 });
 it("parked-only and concurrent entries submit their own handles and retain notes",async()=>{
  const d=detail("a");const p={object_key:"parked",slug:"alpha",stage:"coding",worker:null,timestamp:"t",parked_at:"t",parked_reason:"wait",uncommitted:null,prompt_sha256:null};
- d.stage={...stage,parked:[p],concurrent_pending:[{...p,object_key:"other",slug:"beta",parked_at:null}]};vi.mocked(api.getSession).mockResolvedValue(d);mount();fireEvent.click(await screen.findByRole("button",{name:/^a · /}));fireEvent.click(await screen.findByRole("button",{name:"Session controls and diagnostics"}));
+ d.stage={...stage,parked:[p],concurrent_pending:[{...p,object_key:"other",slug:"beta",parked_at:null}]};vi.mocked(api.getSession).mockResolvedValue(d);mount();fireEvent.click(await screen.findByRole("button",{name:/^a · /}));fireEvent.click(await screen.findByRole("button",{name:"Details"}));
  fireEvent.change(await screen.findByLabelText("note alpha/coding"),{target:{value:"done"}});fireEvent.click(screen.getByRole("button",{name:"Resolve"}));
  await waitFor(()=>expect(api.postAction).toHaveBeenCalledWith("a","resolve",expect.objectContaining({pending_key:"parked",note:"done"})));
 });
@@ -161,4 +162,159 @@ it("keeps the stored selection over the default and never takes the owner's choi
  await new Promise(r=>setTimeout(r,50));
  expect(screen.getByRole("button",{name:/^a · /})).toHaveAttribute("aria-pressed","true");
  expect(window.localStorage.getItem("forge-web.selection")).toBe("a");
+});
+
+// Plan §3.5 and §3.6: one reply box, an explicit ask target, and "Send and next".
+const theAsk={object_key:"k-a",ask_id:"ask-alpha",mode:"stage",emitted_at:"2026-12-04T11:00:00Z",slug:"alpha",stage:"coding",worker:"codex-a",snippet:"Choose a path",question_text:"Choose a path",text_state:"full" as const,text_label:"Saved question",saved_bytes:1,full_redacted_bytes:1,actionable:true,ownership_note:""};
+function withAsks(keys:string[]=["a","b"]){
+ const f=fleet();f.sessions=f.sessions.map(c=>keys.includes(c.identity.key)?{...c,open_ask_count:1}:c);vi.mocked(api.getFleet).mockResolvedValue(f);
+ vi.mocked(api.getSession).mockImplementation(async key=>({...detail(key),asks:keys.includes(key)?[{...theAsk,object_key:`k-${key}`,ask_id:`ask-${key}`}]:[]}));
+}
+async function openA(){mount();fireEvent.click(await screen.findByRole("button",{name:/^a · /}));await screen.findByText(/Plain message/);}
+it("with an ask open and nothing chosen, Send posts a plain message (C13)",async()=>{
+ withAsks(["a"]);await openA();
+ fireEvent.change(screen.getByLabelText("message"),{target:{value:"hello"}});fireEvent.click(screen.getByRole("button",{name:"Send"}));
+ await waitFor(()=>expect(api.postAction).toHaveBeenCalledWith("a","message",expect.objectContaining({text:"hello"})));
+});
+it("an explicit answer choice posts answer and survives a remount and a reload (C11)",async()=>{
+ withAsks(["a"]);const first=mount();fireEvent.click(await screen.findByRole("button",{name:/^a · /}));
+ fireEvent.change(await screen.findByLabelText("message"),{target:{value:"take path A"}});
+ fireEvent.click(await screen.findByRole("button",{name:"Answer ask-a instead"}));
+ await screen.findByText(/Answering ask-a from codex-a/);
+ expect(JSON.parse(window.sessionStorage.getItem("forge-web.draft-targets")||"{}")).toEqual({"a:composer":"k-a"});
+ first.unmount();mount();                                   // a reload: fresh render reading sessionStorage
+ await screen.findByText(/Answering ask-a from codex-a/);
+ expect(screen.getByLabelText("message")).toHaveValue("take path A");
+ fireEvent.click(screen.getByRole("button",{name:"Send"}));
+ await waitFor(()=>expect(api.postAction).toHaveBeenCalledWith("a","answer",expect.objectContaining({ask_key:"k-a",text:"take path A"})));
+});
+it("an ask arriving mid-draft does not change the target",async()=>{
+ mount();fireEvent.click(await screen.findByRole("button",{name:/^a · /}));
+ fireEvent.change(await screen.findByLabelText("message"),{target:{value:"draft"}});
+ expect(screen.queryByText(/Plain message/)).toBeNull();
+ withAsks(["a"]);const f=await vi.mocked(api.getFleet)();vi.mocked(api.getFleet).mockResolvedValue({...f,revision:2});
+ await screen.findByText(/Plain message/,{},{timeout:5000});
+ expect(screen.getByLabelText("message")).toHaveValue("draft");
+ fireEvent.click(screen.getByRole("button",{name:"Send"}));
+ await waitFor(()=>expect(api.postAction).toHaveBeenCalledWith("a","message",expect.objectContaining({text:"draft"})));
+});
+it("clears the draft and its stored choice on confirmed delivery of a composer answer",async()=>{
+ withAsks(["a"]);vi.mocked(api.postAction).mockImplementation(echo("exited", true));
+ await openA();fireEvent.change(screen.getByLabelText("message"),{target:{value:"path A"}});
+ fireEvent.click(screen.getByRole("button",{name:"Answer ask-a instead"}));await screen.findByText(/Answering ask-a/);
+ fireEvent.click(screen.getByRole("button",{name:"Send"}));
+ await waitFor(()=>expect(screen.getByLabelText("message")).toHaveValue(""));
+ await waitFor(()=>expect(JSON.parse(window.sessionStorage.getItem("forge-web.draft-targets")||"{}")).toEqual({}));
+ expect(api.postAction).toHaveBeenCalledWith("a","answer",expect.objectContaining({ask_key:"k-a"}));
+});
+it("Send and next selects the next session that needs the owner on confirmed delivery",async()=>{
+ withAsks(["a","b"]);vi.mocked(api.postAction).mockImplementation(echo("exited", true));
+ await openA();fireEvent.change(screen.getByLabelText("message"),{target:{value:"go"}});
+ fireEvent.click(screen.getByRole("button",{name:"Send and next"}));
+ await waitFor(()=>expect(screen.getByRole("button",{name:/^b · /})).toHaveAttribute("aria-pressed","true"));
+});
+it("does not advance on a failed delivery",async()=>{
+ withAsks(["a","b"]);vi.mocked(api.postAction).mockImplementation(echo("exited", false));
+ await openA();fireEvent.change(screen.getByLabelText("message"),{target:{value:"go"}});
+ fireEvent.click(screen.getByRole("button",{name:"Send and next"}));
+ await waitFor(()=>expect(api.postAction).toHaveBeenCalled());await new Promise(r=>setTimeout(r,100));
+ expect(screen.getByRole("button",{name:/^a · /})).toHaveAttribute("aria-pressed","true");
+});
+it("does not advance after a manual selection or after opening Details",async()=>{
+ for (const cancel of ["select","details"]) {
+   window.sessionStorage.clear();window.localStorage.clear();vi.mocked(api.postAction).mockReset();
+   withAsks(["a","b"]);
+   let release:(v:OperationReceipt)=>void=()=>{};
+   vi.mocked(api.postAction).mockImplementation((_o,action,body)=>new Promise(r=>{release=(v)=>r({...v,action,request_id:body.request_id});}));
+   const ui=mount();fireEvent.click(await screen.findByRole("button",{name:/^a · /}));
+   fireEvent.change(await screen.findByLabelText("message"),{target:{value:"go"}});
+   fireEvent.click(screen.getByRole("button",{name:"Send and next"}));
+   if (cancel==="select") { fireEvent.click(screen.getByRole("button",{name:/^b · /})); fireEvent.click(screen.getByRole("button",{name:/^a · /})); }
+   else fireEvent.click(screen.getByRole("button",{name:"Details"}));
+   release({...receipt("exited"),session_key:"a",components:{...receipt().components,delivered:true,cleanup:null}});
+   await new Promise(r=>setTimeout(r,100));
+   expect(screen.getByRole("button",{name:/^a · /})).toHaveAttribute("aria-pressed","true");
+   ui.unmount();
+ }
+});
+
+it("a stored choice whose ask is gone is deleted, says so until the next edit, and sends a plain message (rule 6)",async()=>{
+ window.sessionStorage.setItem("forge-web.draft-targets",JSON.stringify({"a:composer":"k-gone"}));
+ withAsks(["a"]);await openA();
+ await screen.findByText("That question is no longer open. This will be sent as a plain message.");
+ await waitFor(()=>expect(JSON.parse(window.sessionStorage.getItem("forge-web.draft-targets")||"{}")).toEqual({}));
+ fireEvent.change(screen.getByLabelText("message"),{target:{value:"hi"}});
+ expect(screen.queryByText(/no longer open/)).toBeNull();
+ fireEvent.click(screen.getByRole("button",{name:"Send"}));
+ await waitFor(()=>expect(api.postAction).toHaveBeenCalledWith("a","message",expect.objectContaining({text:"hi"})));
+});
+it("an answer recorded but not delivered keeps the draft, drops the vanished choice, and the next Send is a message (rule 11)",async()=>{
+ let rev=1;let open=true;
+ vi.mocked(api.getFleet).mockImplementation(async()=>{const f=fleet();f.revision=rev;f.sessions=f.sessions.map(c=>c.identity.key==="a"&&open?{...c,open_ask_count:1}:c);return f;});
+ vi.mocked(api.getSession).mockImplementation(async key=>({...detail(key),revision:rev,asks:key==="a"&&open?[{...theAsk}]:[]}));
+ vi.mocked(api.postAction).mockImplementation(async(_o,action,body)=>{open=false;rev=2;
+   return {...receipt("exited"),action,request_id:body.request_id,session_key:"a",summary:"Answer recorded; not delivered.",
+     components:{...receipt().components,recorded:true,delivered:false,cleanup:null,offers_redispatch:true}};});
+ mount();fireEvent.click(await screen.findByRole("button",{name:/^a · /}));
+ fireEvent.change(await screen.findByLabelText("message"),{target:{value:"path A"}});
+ fireEvent.click(await screen.findByRole("button",{name:"Answer ask-alpha instead"}));await screen.findByText(/Answering ask-alpha/);
+ fireEvent.click(screen.getByRole("button",{name:"Send"}));
+ await screen.findByText("That question is no longer open. This will be sent as a plain message.",{},{timeout:5000});
+ expect(screen.getByLabelText("message")).toHaveValue("path A");
+ expect(JSON.parse(window.sessionStorage.getItem("forge-web.draft-targets")||"{}")).toEqual({});
+ vi.mocked(api.postAction).mockClear();
+ fireEvent.click(screen.getByRole("button",{name:"Send"}));
+ await waitFor(()=>expect(api.postAction).toHaveBeenCalledWith("a","message",expect.objectContaining({text:"path A"})));
+});
+it("labels Send, not Send and next, when the only other Needs-you row is already covered",async()=>{
+ withAsks(["a","b"]);
+ const item=(key:string)=>({kind:"ask" as const,text:"Waiting for you.",pane_label:null,question:"Choose a path",options:[],question_count:null,tool_name:null,command:null,ask_key:`k-${key}`,evidence:"record" as const,detail:""});
+ vi.mocked(api.getSession).mockImplementation(async key=>({...detail(key),asks:[{...theAsk,object_key:`k-${key}`,ask_id:`ask-${key}`}],
+   orchestrator:{summary:{state:"waiting_owner",activity:"Waiting for you.",progress:null,latest_update:null,awaiting_owner:[item(key)],queued_count:0,evidence_at:"2026-12-04T11:00:00Z",fresh:true,evidence:"exact"},transcript_messages:0,transcript_coverage:"complete",transcript_coverage_note:"",transcript_revision:"r",collection:"ok"}}));
+ vi.mocked(api.postAction).mockImplementation(()=>new Promise(()=>{}));          // b's answer stays pending
+ mount();fireEvent.click(await screen.findByRole("button",{name:/^b · /}));
+ fireEvent.change(await screen.findByLabelText("message"),{target:{value:"for b"}});
+ fireEvent.click(await screen.findByRole("button",{name:"Answer ask-b instead"}));await screen.findByText(/Answering ask-b/);
+ fireEvent.click(screen.getByRole("button",{name:"Send and next"}));
+ await waitFor(()=>expect(api.postAction).toHaveBeenCalledWith("b","answer",expect.objectContaining({ask_key:"k-b"})));
+ fireEvent.click(screen.getByRole("button",{name:/^a · /}));
+ await screen.findByText(/Plain message/);
+ expect(screen.getByRole("button",{name:"Send"})).toBeInTheDocument();
+ expect(screen.queryByRole("button",{name:"Send and next"})).toBeNull();
+});
+it("keeps the spawn form open after the first session goes live, until the owner closes it",async()=>{
+ const empty=fleet();empty.sessions=[];vi.mocked(api.getFleet).mockResolvedValue(empty);
+ mount();await screen.findByText("No live Forge sessions.");
+ fireEvent.change(screen.getByLabelText("Spawn name"),{target:{value:"typed"}});
+ vi.mocked(api.getFleet).mockResolvedValue(fleet());                              // a session goes live on the next poll
+ await screen.findByRole("button",{name:/^a · /},{timeout:5000});
+ const form=screen.getByLabelText("Spawn name").closest("details")!;
+ expect(form).toHaveAttribute("open");
+ expect(screen.getByLabelText("Spawn name")).toHaveValue("typed");
+ form.open=false;fireEvent(form,new Event("toggle"));
+ await waitFor(()=>expect(screen.getByLabelText("Spawn name").closest("details")).not.toHaveAttribute("open"));
+},15_000);
+it("a lost response completed with Reconcile same request still advances",async()=>{
+ withAsks(["a","b"]);
+ let lost=true;
+ vi.mocked(api.postAction).mockImplementation(async(o,action,body)=>{if(lost){lost=false;throw new TypeError("lost response");}return echo("exited",true)(o,action,body);});
+ await openA();fireEvent.change(screen.getByLabelText("message"),{target:{value:"go"}});
+ fireEvent.click(screen.getByRole("button",{name:"Send and next"}));
+ fireEvent.click(await screen.findByRole("button",{name:"Reconcile same request"}));
+ await waitFor(()=>expect(screen.getByRole("button",{name:/^b · /})).toHaveAttribute("aria-pressed","true"));
+ const calls=vi.mocked(api.postAction).mock.calls;expect(calls[0]?.[2].request_id).toBe(calls[1]?.[2].request_id);
+});
+it("does not advance when the result is refused, unknown, unconfirmed, or an uncertain server error",async()=>{
+ const problem=new api.ApiProblem(409,{code:"stale_revision",detail:"stale",revision:null,current_object_key:null});
+ const impls=[echo("refused",null),echo("unknown",null),echo("exited",null),async()=>{throw problem;}];
+ for (const impl of impls) {
+   window.sessionStorage.clear();window.localStorage.clear();vi.mocked(api.postAction).mockReset();
+   withAsks(["a","b"]);vi.mocked(api.postAction).mockImplementation(impl as never);
+   const ui=mount();fireEvent.click(await screen.findByRole("button",{name:/^a · /}));
+   fireEvent.change(await screen.findByLabelText("message"),{target:{value:"go"}});
+   fireEvent.click(screen.getByRole("button",{name:"Send and next"}));
+   await waitFor(()=>expect(api.postAction).toHaveBeenCalled());await new Promise(r=>setTimeout(r,100));
+   expect(screen.getByRole("button",{name:/^a · /})).toHaveAttribute("aria-pressed","true");
+   ui.unmount();
+ }
 });

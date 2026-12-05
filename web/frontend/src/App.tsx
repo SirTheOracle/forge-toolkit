@@ -9,7 +9,8 @@ import SpawnForm from "./components/SpawnForm";
 import { Receipt } from "./components/ActionCards";
 import { useTheme } from "./hooks/useTheme";
 import { useSessionDetails } from "./hooks/useSessionDetails";
-import { buildInbox, defaultSelection, intentOpen, needCount } from "./inbox";
+import { loadTargets, saveTargets } from "./hooks/useReplyTarget";
+import { buildInbox, defaultSelection, intentOpen, needCount, nextNeedsYou } from "./inbox";
 
 interface Intent {
   owner: string; ownerLabel?: string; action: string; body: ActionBody; instance: string;
@@ -35,7 +36,11 @@ export default function App() {
   const [draftRevs, setDraftRevs] = useState<Record<string, number>>(() => {
     try { return JSON.parse(window.sessionStorage.getItem(REVS) || "{}"); } catch { return {}; }
   });
+  // Draft key → the ask chosen explicitly for that draft (plan §3.5 rule 3).
+  const [targets, setTargets] = useState<Record<string, string>>(loadTargets);
   const [intents, setIntents] = useState<Record<string, Intent>>(savedIntents);
+  // "Send and next" (plan §3.6): in memory only.
+  const [advance, setAdvance] = useState<{ from: string; requestId: string } | null>(null);
   const current = useRef(intents);
   const sending = useRef(new Set<string>());
   const [root, setRoot] = useState("");
@@ -57,18 +62,20 @@ export default function App() {
   useEffect(() => { current.current = intents; window.sessionStorage.setItem(STORE, JSON.stringify(intents)); }, [intents]);
   useEffect(() => { window.sessionStorage.setItem("forge-web.drafts", JSON.stringify(drafts)); }, [drafts]);
   useEffect(() => { window.sessionStorage.setItem(REVS, JSON.stringify(draftRevs)); }, [draftRevs]);
+  useEffect(() => { saveTargets(targets); }, [targets]);
   // Plan Step 8: clear a composer draft ONLY on confirmed delivered=true for the SAME request id,
   // from the ORIGINATING session, while the draft is still at the revision that was sent.
   useEffect(() => {
     for (const i of Object.values(intents)) {
       const r = i.receipt;
-      if (i.action !== "message" || !i.draftKey || i.draftCleared || !r) continue;
+      if (!["message", "answer"].includes(i.action) || !i.draftKey || i.draftCleared || !r) continue;
       if (r.state !== "exited" || r.components.delivered !== true) continue;
       if (r.request_id !== i.body.request_id || r.session_key !== i.owner) continue;
       if ((draftRevs[i.draftKey] ?? 0) !== i.draftRevision) { update(i.owner, { draftCleared: true }, i.body.request_id); continue; }
       const key = i.draftKey;
       setDrafts(old => { const next = { ...old }; delete next[key]; return next; });
       setDraftRevs(old => ({ ...old, [key]: (old[key] ?? 0) + 1 }));
+      setTargets(old => { if (!(key in old)) return old; const next = { ...old }; delete next[key]; return next; });
       update(i.owner, { draftCleared: true }, i.body.request_id);
     }
   }, [intents, draftRevs, update]);
@@ -124,13 +131,51 @@ export default function App() {
       else update(i.owner, { error: "Response lost; reconcile this exact request before another action.", retry: true });
     } finally { sending.current.delete(i.owner); }
   }, [update]);
-  const act = useCallback((action: string, body: Omit<ActionBody, "request_id" | "revision">) => {
-    if (!selected || !snapshot || (current.current[selected] && pending(current.current[selected]!))) return;
+  const act = useCallback((action: string, body: Omit<ActionBody, "request_id" | "revision">): string | null => {
+    if (!selected || !snapshot || (current.current[selected] && pending(current.current[selected]!))) return null;
     const dk = `${selected}:composer`;
+    const requestId = newRequestId();
     void submit({ owner: selected, ownerLabel: snapshot.sessions.find(s=>s.identity.key===selected)?.identity.name ?? selected, action, instance: snapshot.server_instance,
-      ...(action === "message" ? { draftKey: dk, draftRevision: draftRevs[dk] ?? 0 } : {}),
-      body: { ...body, request_id: newRequestId(), revision: snapshot.revision, expected_server_instance: snapshot.server_instance } });
+      ...(action === "message" || action === "answer" ? { draftKey: dk, draftRevision: draftRevs[dk] ?? 0 } : {}),
+      body: { ...body, request_id: requestId, revision: snapshot.revision, expected_server_instance: snapshot.server_instance } });
+    return requestId;
   }, [selected, snapshot, submit, draftRevs]);
+  // A manual selection cancels a pending "Send and next".
+  const select = useCallback((key: string) => { setAdvance(null); setSelected(key); }, []);
+  // "Send and next" when at least one OTHER Needs-you row is not covered, whichever group the
+  // selected session is in (plan §3.6).
+  const sendLabel = rows && rows.some(r => r.key !== selected && r.group === "needs" && !r.covered) ? "Send and next" : "Send";
+  const send = useCallback((action: string, body: Omit<ActionBody, "request_id" | "revision">) => {
+    const requestId = act(action, body);
+    if (requestId && selected && sendLabel === "Send and next") setAdvance({ from: selected, requestId });
+  }, [act, selected, sendLabel]);
+  // Advance on confirmed delivery of that exact request; cancel on refusal, failure, uncertainty
+  // or delivered-false. A lost response keeps waiting ("Reconcile same request" completes it).
+  useEffect(() => {
+    if (!advance) return;
+    const i = intents[advance.from];
+    if (!i || i.body.request_id !== advance.requestId) { setAdvance(null); return; }
+    const r = i.receipt;
+    if (i.uncertain) { setAdvance(null); return; }
+    if (!r || r.state === "queued" || r.state === "running") return;
+    if (r.state === "exited" && r.request_id === advance.requestId && r.components.delivered === true) {
+      setAdvance(null);
+      if (selectedNow.current === advance.from && rows) {
+        const next = nextNeedsYou(rows, advance.from);
+        if (next) setSelected(next);
+      }
+      return;
+    }
+    setAdvance(null);
+  }, [advance, intents, rows]);
+  const draftKeyOf = selected ? `${selected}:composer` : "";
+  const chooseAsk = useCallback((askKey: string | undefined) => {
+    if (!draftKeyOf) return;
+    setTargets(old => {
+      if (askKey === undefined) { if (!(draftKeyOf in old)) return old; const next = { ...old }; delete next[draftKeyOf]; return next; }
+      return { ...old, [draftKeyOf]: askKey };
+    });
+  }, [draftKeyOf]);
   const spawn = intents.spawn;
   useEffect(() => {
     if (!snapshot || !spawn?.receipt || spawn.receipt.state !== "exited" || spawn.receipt.rc !== 0) return;
@@ -171,9 +216,9 @@ export default function App() {
       {snapshot && !boardOk && <p role="status">Board: {snapshot.board.collection_state} · last successful read {snapshot.board.last_success_age_s === null ? "never" : `${Math.floor(snapshot.board.last_success_age_s)}s ago`}. {snapshot.board.unavailable_reason} {snapshot.board.stale && "Source heartbeat stale."}</p>}
       {Object.values(intents).filter(i => i.owner !== "spawn" && i.owner !== selected
         && (pending(i) || i.uncertain) && !snapshot?.sessions.some(s => s.identity.key === i.owner))
-        .map(i => <button key={i.owner} onClick={() => setSelected(i.owner)}>Recover operation for {i.ownerLabel ?? i.owner}</button>)}
+        .map(i => <button key={i.owner} onClick={() => select(i.owner)}>Recover operation for {i.ownerLabel ?? i.owner}</button>)}
       <div className="fleet-list">
-        <Inbox fleet={snapshot ?? null} rows={rows} selected={selected} onSelect={setSelected} />
+        <Inbox fleet={snapshot ?? null} rows={rows} selected={selected} onSelect={select} />
         {boardOk && <p className="inbox-foot"><span className="live" title={`Session data last read ${Math.floor(snapshot!.board.last_success_age_s ?? 0)}s ago`}>Live</span></p>}
       </div>
       {!noLive && spawnForm}
@@ -197,7 +242,9 @@ export default function App() {
           draft={drafts[draftKey] ?? ""}
           onDraftChange={v => { setDrafts(old => ({ ...old, [draftKey]: v }));
                                 setDraftRevs(old => ({ ...old, [draftKey]: (old[draftKey] ?? 0) + 1 })); }}
-          onAction={act} busy={Boolean(selectedIntent && pending(selectedIntent))}
+          onAction={act} onSend={send} sendLabel={sendLabel}
+          chosenAsk={targets[draftKey]} onChooseAsk={chooseAsk} onDetailsOpen={() => setAdvance(null)}
+          busy={Boolean(selectedIntent && pending(selectedIntent))}
           receipt={null} problem={null} draftTick={0}
           outcome={selectedIntent && selectedIntent.owner === selected ? {
             action: selectedIntent.action, requestId: selectedIntent.body.request_id,

@@ -155,6 +155,36 @@ p { margin: .35rem 0; }
   max-width: 52rem; margin-inline: auto; }
 .session-body > .disclosure { margin-top: 1.5rem; background: none; border-style: dashed; }
 
+/* session pane: header, stage line, strip, conversation or Details, docked reply box */
+.session-title { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.session-actions { display: flex; gap: 8px; margin-bottom: .7rem; }
+.session-actions button { background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+  padding: 0 14px; min-height: 44px; cursor: pointer; }
+.session-summary { padding: 0 1.5rem; }
+.stage-line { margin: 8px 0; font-size: 12px; color: var(--muted); }
+.summary-strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 8px; }
+.strip-cell { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.strip-label { font-size: 12px; color: var(--muted); }
+.strip-warn { color: var(--warn); }
+.strip-clamp { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.strip-note, .strip-muted { font-size: 12px; color: var(--muted); }
+.conversation { flex: 1; min-height: 0; overflow-y: auto; padding: 1rem 1.5rem; }
+.conversation[hidden], .details-panel[hidden] { display: none; }
+.details-panel { flex: 1; min-height: 0; overflow-y: auto; padding: 1rem 1.5rem; }
+.open-meta { color: var(--warn); font-size: 12px; font-weight: 600; margin: 0 0 4px; }
+.open-text { font-size: 16px; }
+.open-item { margin-top: 16px; }
+.worker-notice .open-meta { color: var(--muted); }
+.target-line { margin: 0 0 6px; font-size: 12px; color: var(--muted); }
+.target-ask { color: var(--warn); }
+.text-button { background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; font-size: 12px; }
+.composer-box { display: flex; gap: 8px; align-items: flex-end; }
+.composer-box textarea { flex: 1; }
+.composer-box .primary { min-height: 44px; padding: 0 18px; border-radius: 10px; border: 0; background: var(--btn);
+  color: var(--meText); font-weight: 600; cursor: pointer; }
+.composer-box .primary:disabled { opacity: .45; cursor: not-allowed; }
+.composer-note { margin: 4px 0 0; font-size: 12px; color: var(--muted); }
+
 /* status: the single loud element on the Summary tab */
 .status { display: flex; gap: .8rem; align-items: flex-start; padding: .75rem 1rem;
   border-radius: 8px; background: var(--panel); border-left: 4px solid var(--steel);

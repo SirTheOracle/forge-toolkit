@@ -12,9 +12,9 @@ export interface ActionDrafts {
   setAnswers: (v: Record<string, string>) => void;
 }
 
-/** The ONE owner of ask-answer and park/resolve note drafts (plan Step 8). The Obligations area
- * and the diagnostics disclosure share this state; it persists per session handle exactly where
- * it always did, so drafts survive the 2 s poll, a session switch and a reload. */
+/** The owner of park/resolve note drafts. Asks are answered through the composer; this state
+ * persists per session handle exactly where it always did, so notes survive the 2 s poll, a
+ * session switch and a reload. */
 export function useActionDrafts(sessionKey: string): ActionDrafts {
   const draftKey = `forge-web.action-drafts:${sessionKey}`;
   const [answers, setAnswerState] = useState<Record<string, string>>(() => {
@@ -32,6 +32,8 @@ interface Props {
   receipt: OperationReceipt | null;
   problem: string | null;
   drafts?: ActionDrafts;
+  /** "Insert forge-resume": puts the command in the composer as a plain message. */
+  onInsertResume?: () => void;
 }
 
 const ACTION_LABEL: Record<string, string> = {
@@ -122,82 +124,54 @@ export function Receipt({ receipt }: { receipt: OperationReceipt }) {
   );
 }
 
-/** Structured Forge asks. Rendered ONCE, in the Summary's obligations area; answering still
- * POSTs `answer` with the ask's server handle. */
-export function AskCards({ detail, drafts, disabled, onAction }: {
-  detail: SessionDetailView; drafts: ActionDrafts; disabled: boolean; onAction: OnAction;
-}) {
-  const { answers, setAnswers } = drafts;
-  const card = (ask: SessionDetailView["asks"][number]) => (
-    <div className={ask.actionable ? "card needs-you" : "card"} key={ask.object_key}>
-      <h3 title={`Ask ${ask.ask_id} · ${ask.mode}`}>
-        Question from {ask.worker ?? "a worker"}
-        {(ask.slug || ask.stage) && (
-          <span className="ask-context">{[ask.slug, ask.stage].filter(Boolean).join(" / ")}</span>
-        )}
-      </h3>
-      <p className="provenance">{ask.text_label} · Ask {ask.ask_id} · {ask.mode}</p>
-      <pre>{ask.question_text ?? ask.snippet}</pre>
-      {ask.text_state === "truncated" && (
-        <p className="stale">
-          The saved question was clipped; the remainder was never retained and is not
-          generated here.
-        </p>
-      )}
-      {!ask.actionable ? (
-        <p className="stale">{ask.ownership_note}</p>
-      ) : (
-        <>
-          <textarea
-            aria-label={`answer ${ask.ask_id}`}
-            placeholder="Type your answer"
-            value={answers[ask.object_key] ?? ""}
-            onChange={(event) =>
-              setAnswers({ ...answers, [ask.object_key]: event.target.value })
-            }
-          />
-          <div className="actions">
-            <button
-              className="primary"
-              disabled={disabled || !(answers[ask.object_key] ?? "").trim()}
-              onClick={() =>
-                onAction("answer", {
-                  ask_key: ask.object_key,
-                  text: answers[ask.object_key] ?? "",
-                })
-              }
-            >
-              Answer
-            </button>
-          </div>
-        </>
-      )}
-    </div>
-  );
-  // Asks that can be answered here are obligations. The rest are records the owner can read
-  // but not act on from this page, so they stay folded away until asked for.
-  const open = detail.asks.filter((ask) => ask.actionable);
-  const readOnly = detail.asks.filter((ask) => !ask.actionable);
+/** Structured Forge asks, read-only. They are answered through the composer (plan §3.5), which
+ * POSTs `answer` with the ask's server handle; there is no input here. */
+export function AskCards({ asks }: { asks: SessionDetailView["asks"] }) {
   return (
     <>
-      {open.map(card)}
-      {readOnly.length > 0 && (
-        <details className="older-asks">
-          <summary>
-            {readOnly.length === 1
-              ? "1 other ask that cannot be answered from this page"
-              : `${readOnly.length} other asks that cannot be answered from this page`}
-          </summary>
-          {readOnly.map(card)}
-        </details>
-      )}
+      {asks.map((ask) => (
+        <div className={ask.actionable ? "card needs-you ask-block" : "card ask-block"} key={ask.object_key}>
+          <h3 title={`Ask ${ask.ask_id} · ${ask.mode}`}>
+            {ask.worker ? `Question from ${ask.worker}` : "Question"}
+            {(ask.slug || ask.stage) && (
+              <span className="ask-context">{[ask.slug, ask.stage].filter(Boolean).join(" / ")}</span>
+            )}
+          </h3>
+          <p className="provenance">{ask.text_label} · Ask {ask.ask_id} · {ask.mode}</p>
+          <pre>{ask.question_text ?? ask.snippet}</pre>
+          {ask.text_state === "truncated" && (
+            <p className="stale">
+              The saved question was clipped; the remainder was never retained and is not
+              generated here.
+            </p>
+          )}
+          {!ask.actionable && <p className="stale">{ask.ownership_note}</p>}
+        </div>
+      ))}
     </>
   );
 }
 
-/** Session controls (inside "Session controls and diagnostics"): park/resolve, ack, pause/stop. */
+/** Asks that cannot be answered from this page, folded away until asked for (Details). */
+export function ReadOnlyAsks({ detail }: { detail: SessionDetailView }) {
+  const readOnly = detail.asks.filter((ask) => !ask.actionable);
+  if (readOnly.length === 0) return null;
+  return (
+    <details className="older-asks">
+      <summary>
+        {readOnly.length === 1
+          ? "1 other ask that cannot be answered from this page"
+          : `${readOnly.length} other asks that cannot be answered from this page`}
+      </summary>
+      <AskCards asks={readOnly} />
+    </details>
+  );
+}
+
+/** Session controls inside Details: park/resolve, ack, and the pause/stop explanation. Pause and
+ * Stop themselves are in the session header. */
 export default function ActionCards(props: Props) {
-  const { detail, mutationsEnabled, onAction, busy, receipt, problem } = props;
+  const { detail, mutationsEnabled, onAction, busy, receipt, problem, onInsertResume } = props;
   const own = useActionDrafts(detail.identity.key);
   const { answers, setAnswers } = props.drafts ?? own;
   const [scope, setScope] = useState<"session" | "slug" | "root_basename" | "root">("session");
@@ -267,23 +241,28 @@ export default function ActionCards(props: Props) {
 
       <div className="card">
         <h3>Control</h3>
-        <div className="actions">
-          <button disabled={disabled} onClick={() => onAction("pause", { control: "pause" })}>
-            Pause
-          </button>
-          <button
-            className="danger"
-            disabled={disabled}
-            onClick={() => onAction("stop", { control: "stop" })}
-          >
-            Stop
-          </button>
-        </div>
         <p className="provenance">
-          Both send a fixed literal phrase to pane 0 and are REQUESTS. Stop does not kill tmux
-          or any running worker. Resume with <code>forge-resume</code> through the composer
-          below — there is no Resume or Skip control, and nothing here can bypass verify.
+          Pause and Stop, in the session header, both send a fixed literal phrase to pane 0 and are
+          REQUESTS. Stop does not kill tmux or any running worker. Resume with <code>forge-resume</code>{" "}
+          through the reply box — there is no Resume or Skip control, and nothing here can bypass verify.
         </p>
+        {onInsertResume && (
+          <div className="actions">
+            <button disabled={disabled} onClick={onInsertResume}
+              title="Puts the command forge-resume in the reply box as a plain message. Sending it restarts a paused pipeline.">
+              Insert forge-resume
+            </button>
+          </div>
+        )}
+        <details className="composer-help">
+          <summary>How sending works</summary>
+          <p className="provenance">
+            Your message goes to this session's orchestrator (pane 0), the same as typing it there.
+            It is a plain message unless you chose to answer a question in the line above the box.
+            An unsent draft is kept when you switch sessions or reload the page. It is cleared only
+            once this exact message is confirmed delivered and you have not edited it since.
+          </p>
+        </details>
       </div>
     </>
   );

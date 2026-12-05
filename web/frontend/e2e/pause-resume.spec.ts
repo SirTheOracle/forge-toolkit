@@ -8,8 +8,8 @@ test("pause sends the fixed literal phrase with no pointer, and says REQUESTED",
     await page.goto("/");
     await page.getByRole("button", { name: /^forge-e2e/ }).click();
     const before = dispatchCalls().length;
-    await expandDiagnostics(page);
-    await page.getByRole("button", { name: "Pause" }).click();
+    await expect(page.getByRole("button", { name: "Details", exact: true })).toHaveAttribute("aria-expanded", "false");
+    await page.getByRole("button", { name: "Pause", exact: true }).click();     // in the header
     await expect(page.getByText(/Pause REQUESTED/)).toBeVisible();
 
     const argv = dispatchCalls()[before];
@@ -26,13 +26,15 @@ test("resume goes through the composer; there is no Resume or Skip control anywh
     await expect(page.getByRole("button", { name: /Skip/i })).toHaveCount(0);
 
     const before = dispatchCalls().length;
-    await page.getByRole("button", { name: /Insert forge-resume/ }).click();
+    await page.getByRole("button", { name: /Insert forge-resume/ }).click();    // inside Details
     await expect(page.getByLabel("message")).toHaveValue("forge-resume");
+    await expect(page.getByLabel("message")).toBeFocused();
     await page.getByRole("button", { name: "Send" }).click();
     await expect(page.getByText(/Delivered to pane 0/)).toBeVisible();
 
     const argv = dispatchCalls()[before];
     expect(argv[argv.length - 1]).toBe("forge-resume");
+    expect(argv).not.toContain("--answers");                                     // a plain message
   });
 
 test("stop is a request and says so", async ({ page }) => {
@@ -40,6 +42,6 @@ test("stop is a request and says so", async ({ page }) => {
   await page.getByRole("button", { name: /^forge-e2e/ }).click();
   await expandDiagnostics(page);
   await expect(page.getByText(/does not kill tmux or any running worker/)).toBeVisible();
-  await page.getByRole("button", { name: "Stop" }).click();
+  await page.getByRole("button", { name: "Stop", exact: true }).click();     // in the header
   await expect(page.getByText(/Stop REQUESTED/)).toBeVisible();
 });

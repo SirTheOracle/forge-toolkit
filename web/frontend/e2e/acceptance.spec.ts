@@ -2,7 +2,7 @@ import { test, expect } from "@playwright/test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { execFileSync } from "node:child_process";
-import { FIXTURE, collapseDiagnostics, dispatchCalls, expandDiagnostics, resetEmptyFixture } from "./helpers";
+import { FIXTURE, answerAsk, collapseDiagnostics, dispatchCalls, expandDiagnostics, resetEmptyFixture } from "./helpers";
 test.beforeEach(resetEmptyFixture);
 function alter(change: Record<string, unknown>) {
   const path=resolve(FIXTURE,"fixture-state.json");
@@ -31,10 +31,13 @@ test("empty fleet through spawn, answer, park/resolve, scoped ack, failures and 
   await expect(page.getByText("Build the alpha capability for operators.").last()).toBeVisible();
   await expect(page.getByText("beta needs input")).toHaveCount(0);
   await collapseDiagnostics(page);
-  await page.getByLabel("answer ask-alpha").fill("take path A");            // now in the Summary
-  await page.getByRole("button",{name:"Answer",exact:true}).click();
+  await answerAsk(page, "ask-alpha");                                        // explicit: the default is a plain message
+  await page.getByLabel("message").fill("take path A");
+  await page.getByRole("button",{name:"Send and next",exact:true}).click();  // forge-beta still holds an ask
+  await expect(page.getByRole("button",{name:/^forge-beta.*beta/})).toHaveAttribute("aria-pressed","true",{timeout:15_000});
+  await page.getByRole("button",{name:/^forge-e2e.*alpha/}).click();
   await expect(page.getByText(/Delivered to pane 0/)).toBeVisible();
-  await expect(page.getByText("reply: take path A",{exact:true})).toBeVisible({timeout:15_000});
+  await expect(page.getByText("reply: take path A",{exact:true}).first()).toBeVisible({timeout:15_000});
   await expandDiagnostics(page);
   await page.getByLabel("note alpha/coding").fill("wait for operator");
   await page.getByRole("button",{name:"Park",exact:true}).click();
@@ -55,7 +58,7 @@ test("empty fleet through spawn, answer, park/resolve, scoped ack, failures and 
     if (!lost) { lost=true; await route.fetch(); await route.abort(); }
     else await route.continue();
   });
-  await page.getByRole("button",{name:"Send",exact:true}).click();
+  await page.getByRole("button",{name:"Send and next",exact:true}).click();  // the POST is lost: nothing advances
   await expect(page.getByRole("button",{name:"Reconcile same request"})).toBeVisible();
   await page.getByRole("button",{name:/^forge-beta.*beta/}).click();
   await expect(page.getByText(/Response lost/)).toHaveCount(0);

@@ -1,16 +1,14 @@
-import { useEffect, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import { useMemo, useRef, useState, useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ApiProblem, getTranscript } from "../api";
-import type { ActionBody } from "../api";
 import type {
-  AwaitingOwner, OrchestratorView, SessionDetailView, TranscriptMessage, TranscriptPage,
+  AwaitingOwner, OrchestratorView, SessionDetailView, StageFacts, TranscriptMessage, TranscriptPage,
 } from "../types";
 import { AskCards, TERMINAL_REQUIRED } from "./ActionCards";
-import type { ActionDrafts } from "./ActionCards";
 import RichText from "./RichText";
-
-type OnAction = (action: string, body: Omit<ActionBody, "request_id" | "revision">) => void;
+import { findAskingMessage, isPaneZeroDialog, summaryCells, workerNotices } from "../session";
+import { relativeAge } from "../text";
+import { useStickToBottom } from "../hooks/useStickToBottom";
 
 const STATE_LABEL: Record<OrchestratorView["summary"]["state"], string> = {
   queued: "Queued",
@@ -21,139 +19,107 @@ const STATE_LABEL: Record<OrchestratorView["summary"]["state"], string> = {
   unknown: "Status unconfirmed",
 };
 
-function when(at: string | null): string {
-  if (!at) return "time unknown";
-  const d = new Date(at);
-  return Number.isNaN(d.getTime()) ? at : d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-}
-
-/** What the orchestrator is doing right now. Every string is a React text node (never HTML). */
-export function StatusBanner({ view }: { view: OrchestratorView | null | undefined }) {
-  if (!view) return <p className="unknown">Orchestrator status unavailable for this session.</p>;
+/** One 12px line where the mockup has its stage bar: state word, stage, progress text, freshness.
+ * No segments and no "n of N" (plan §3.4 item 2). Every string is a text node. */
+export function StageLine({ view, stage }: { view: OrchestratorView | null | undefined; stage: StageFacts }) {
+  if (!view) return <p className="stage-line unknown">Orchestrator status unavailable for this session.</p>;
   const s = view.summary;
-  // The activity sentence sometimes only restates the state; say it once.
-  const said = s.activity.trim().replace(/\.$/, "").toLowerCase();
-  const label = STATE_LABEL[s.state].toLowerCase();
-  const repeats = said === label || said === `${label} on your request` || said === s.progress?.text.toLowerCase();
-  // "Idle · last turn complete." under a heading that already says Idle: keep only the news.
-  const rest = said.startsWith(label) ? s.activity.trim().slice(label.length).replace(/^[\s·:—–-]+/, "") : "";
-  const activity = rest ? rest[0]!.toUpperCase() + rest.slice(1) : s.activity;
-  // "(context file)" names where the fact was read; it stays available on hover.
   const source = s.progress ? /\s*\(([^()]+)\)\s*$/.exec(s.progress.text) : null;
   const progress = s.progress ? s.progress.text.replace(/\s*\([^()]+\)\s*$/, "") : null;
   return (
-    <div className={`status status-${s.state}`}>
-      <span className="status-dot" aria-hidden="true" />
-      <div className="status-text">
-        <p className="status-label"><strong>{STATE_LABEL[s.state]}</strong></p>
-        {!repeats && <p className="status-activity">{activity}</p>}
-        {progress && (
-          <p className="pipeline" title={source ? `Source: ${source[1]}` : undefined}>
-            <span className="provenance">Pipeline </span>{progress}
-            {!s.progress!.fresh && <span className="stale"> · not recently confirmed</span>}
-          </p>
-        )}
-        {view.collection === "stale" && (
-          <p className="stale">Collection budget deferred this session; showing the last good view.</p>
-        )}
+    <p className={`stage-line stage-${s.state}`}>
+      <strong className="stage-state">{STATE_LABEL[s.state]}</strong>
+      {stage.session_pending_stage && <span> · {stage.session_pending_stage}</span>}
+      {progress && <span title={source ? `Source: ${source[1]}` : undefined}> · {progress}</span>}
+      {s.progress && !s.progress.fresh && <span> · not recently confirmed</span>}
+      {s.evidence !== "exact" && (
+        <span> · {s.evidence === "legacy" ? "limited evidence (legacy records)" : "no orchestrator turn recorded yet"}</span>
+      )}
+      {view.collection === "stale" && <span> · collection deferred; showing the last good view</span>}
+    </p>
+  );
+}
+
+/** Working on / Latest / Waiting on you (plan §3.4 item 3). The third cell never disappears. */
+export function SummaryStrip({ detail }: { detail: SessionDetailView }) {
+  const cells = summaryCells(detail);
+  return (
+    <div className="summary-strip">
+      <div className="strip-cell">
+        <span className="strip-label">Working on</span>
+        <span className="strip-value strip-clamp" title={cells.working.title}>{cells.working.text}</span>
+      </div>
+      <div className="strip-cell">
+        <span className="strip-label">Latest{cells.latest.age && <span className="strip-age"> · {cells.latest.age}</span>}</span>
+        <span className="strip-value strip-clamp">{cells.latest.text}</span>
+        {cells.latest.note && <span className="strip-note">{cells.latest.note}</span>}
+      </div>
+      <div className="strip-cell">
+        <span className={cells.waiting.active ? "strip-label strip-warn" : "strip-label"}>Waiting on you</span>
+        <span className={cells.waiting.active ? "strip-value strip-clamp" : "strip-value strip-muted"}>
+          {cells.waiting.text}{cells.waiting.more > 0 && <span className="strip-more"> +{cells.waiting.more} more</span>}
+        </span>
       </div>
     </div>
   );
 }
 
-/** The orchestrator's most recent word to the owner, plus where the pipeline stands. */
-export function SummaryBody({ view }: { view: OrchestratorView | null | undefined }) {
-  if (!view) return null;
-  const s = view.summary;
-  return (
-    <>
-      {s.latest_update && (
-        <section className="latest-update">
-          <h4>{s.latest_update.predates_open_turn ? "Last reply" : "Latest update"}
-            {s.latest_update.age && <span className="age">{s.latest_update.age}</span>}
-            {s.latest_update.predates_open_turn && (
-              <span className="age">sent before the work now in progress</span>
-            )}
-          </h4>
-          <div className="bubble bubble-orchestrator"><RichText text={s.latest_update.text} /></div>
-          {s.latest_update.text_state !== "full" && (
-            <p className="provenance">Excerpt — the full message is in the Transcript.</p>
-          )}
-          {s.latest_update.legacy && (
-            <p className="provenance">Recovered from a legacy reply record; turn pairing is uncertain.</p>
-          )}
-        </section>
-      )}
-      {s.evidence !== "exact" && (
-        <p className="provenance">
-          {s.evidence === "legacy"
-            ? "Limited evidence: no exact turn records for this session yet; using legacy records."
-            : "No orchestrator turn has been recorded for this session yet."}
-        </p>
-      )}
-    </>
-  );
+function boardTerminal(detail: SessionDetailView): AwaitingOwner[] {
+  return detail.board_items.filter((row) => TERMINAL_REQUIRED.has(row.condition)).map((row): AwaitingOwner => ({
+    kind: "terminal", text: row.msg, pane_label: null, question: null, options: [],
+    question_count: null, tool_name: null, command: null, ask_key: null, evidence: "board",
+    detail: "An ordinary message to pane 0 is still available below, but it is not modal approval.",
+  }));
 }
 
-/** Status and latest update together (the Summary tab without its obligations). */
-export function SummaryPanel({ view }: { view: OrchestratorView | null | undefined }) {
+function TerminalBlock({ item, name }: { item: AwaitingOwner; name: string }) {
   return (
-    <div className="orch-summary">
-      <StatusBanner view={view} />
-      <SummaryBody view={view} />
-    </div>
-  );
-}
-
-function TerminalNotice({ item, name }: { item: AwaitingOwner; name: string }) {
-  return (
-    <div className="card needs-you terminal-required">
-      <h3>Terminal required{item.pane_label ? ` · ${item.pane_label}` : ""}</h3>
+    <div className="open-item terminal-required">
+      <p className="open-meta">Answer in the terminal{item.pane_label ? ` · ${item.pane_label}` : ""}</p>
+      {item.question && <p className="open-text">{item.question}</p>}
       <p>{item.text}</p>
       {item.question && item.question_count !== null && item.question_count > 1 && (
         <p className="provenance">Question 1 of {item.question_count}</p>
       )}
-      {item.options.length > 0 && (
-        <ul className="feed">{item.options.map((o) => <li key={o}>{o}</li>)}</ul>
-      )}
+      {item.options.length > 0 && <ul className="feed">{item.options.map((o) => <li key={o}>{o}</li>)}</ul>}
       {item.command && <p className="provenance">{item.tool_name}: {item.command}</p>}
       <p className="provenance">
         This is a native permission or trust selector in the pane, not a Forge ask. It cannot be
-        answered from the browser and no answer control is offered. Attach to {name} in tmux.
-        Answer in the terminal. {item.detail}
+        answered from the browser. Attach to {name} in tmux and answer it there. {item.detail}
       </p>
     </div>
   );
 }
 
-/** Every simultaneous obligation: terminal dialogs (pane 0 exact/limited, worker notices),
- * conversational questions (answered with the composer) and structured asks. */
-export function Obligations({ detail, drafts, disabled, onAction, outcome }: {
-  detail: SessionDetailView; drafts: ActionDrafts; disabled: boolean; onAction: OnAction;
-  outcome?: ReactNode;
-}) {
+/** What is still open, after the last message (plan §3.4 item 5). Render-only, no inputs.
+ * `matched` holds the conversational questions already marked in place in the transcript. */
+export function OpenItems({ detail, matched }: { detail: SessionDetailView; matched: Set<AwaitingOwner> }) {
   const items = detail.orchestrator?.summary.awaiting_owner;
-  const terminal = items
-    ? items.filter((i) => i.kind === "terminal")
-    : detail.board_items.filter((row) => TERMINAL_REQUIRED.has(row.condition)).map((row): AwaitingOwner => ({
-        kind: "terminal", text: row.msg, pane_label: null, question: null, options: [],
-        question_count: null, tool_name: null, command: null, ask_key: null, evidence: "board",
-        detail: "An ordinary message to pane 0 is still available below, but it is not modal approval.",
-      }));
-  const messages = (items ?? []).filter((i) => i.kind === "message");
+  const dialogs = items ? items.filter(isPaneZeroDialog) : boardTerminal(detail);
+  const questions = (items ?? []).filter((item) => item.kind === "message" && !matched.has(item));
+  const notices = workerNotices(detail);
+  const asks = detail.asks.filter((ask) => ask.actionable);
   return (
-    <>
-      {terminal.map((item, n) => <TerminalNotice key={`t${n}${item.text}`} item={item} name={detail.identity.name} />)}
-      {messages.map((item, n) => (
-        <div className="card needs-you" key={`m${n}`}>
-          <h3>{item.text}</h3>
-          {item.question && <div className="bubble bubble-orchestrator"><RichText text={item.question} /></div>}
-          <p className="provenance">{item.detail}</p>
+    <div className="open-items">
+      {dialogs.map((item, n) => <TerminalBlock key={`t${n}${item.text}`} item={item} name={detail.identity.name} />)}
+      {questions.map((item, n) => (
+        <div className="open-item asking" key={`m${n}`}>
+          <p className="open-meta">Orchestrator is asking</p>
+          <div className="open-text"><RichText text={item.question ?? item.text} /></div>
         </div>
       ))}
-      <AskCards detail={detail} drafts={drafts} disabled={disabled} onAction={onAction} />
-      {outcome}
-    </>
+      <AskCards asks={asks} />
+      {notices.map((item, n) => {
+        const heading = `A worker (${item.pane_label ?? "another pane"}) is waiting for terminal permission.`;
+        return (
+          <div className="open-item worker-notice" key={`w${n}${item.text}`}>
+            <p className="open-meta">{heading}</p>
+            {item.text && item.text !== heading && <p>{item.text}</p>}
+            <p className="provenance">It never means the orchestrator is waiting. {item.detail}</p>
+          </div>
+        );
+      })}
+    </div>
   );
 }
 
@@ -170,13 +136,15 @@ const DELIVERY_LABEL: Record<string, string> = {
   failed: "delivery failed",
 };
 
-function MessageItem({ m }: { m: TranscriptMessage }) {
+function MessageItem({ m, now, asking }: { m: TranscriptMessage; now: string; asking: boolean }) {
+  const age = relativeAge(m.occurred_at, now);
   return (
-    <li className={`message message-${m.role}`}>
+    <li className={`message message-${m.role}${asking ? " asking" : ""}`}>
       <div className="message-head">
-        <strong className="speaker">{speaker(m)}</strong>{" "}
-        <span className="provenance">
-          {when(m.occurred_at)}{m.time_uncertain ? " (approximate)" : ""}
+        <span className={asking ? "speaker open-meta" : "speaker"}>{asking ? "Orchestrator is asking" : speaker(m)}</span>
+        {" "}
+        <span className="message-meta" title={m.occurred_at ?? undefined}>
+          {age ?? "time unknown"}{m.time_uncertain ? " (approximate)" : ""}
           {m.delivery ? ` · ${DELIVERY_LABEL[m.delivery]}` : ""}
           {m.identity === "limited" ? " · limited identity evidence" : ""}
           {m.turn_state === "working" ? " · in progress" : ""}
@@ -204,9 +172,12 @@ function merge(a: TranscriptMessage[], b: TranscriptMessage[]): TranscriptMessag
   return [...byId.values()].sort((x, y) => (x.sort_key < y.sort_key ? -1 : x.sort_key > y.sort_key ? 1 : 0));
 }
 
-/** Fetched ONLY while this tab is shown (the component is mounted only then), keyed by session +
- * transcript revision so a bare 2 s poll never refetches. Older pages are kept across revisions. */
-export function TranscriptPanel({ sessionKey, view }: { sessionKey: string; view: OrchestratorView | null | undefined }) {
+/** The conversation, always mounted for the selected session (hidden, not unmounted, while Details
+ * is open). Keyed by session + transcript revision so a bare 2 s poll never refetches; earlier
+ * pages are kept across revisions. Open items follow the last message. */
+export function TranscriptPanel({ detail, hidden = false }: { detail: SessionDetailView; hidden?: boolean }) {
+  const sessionKey = detail.identity.key;
+  const view = detail.orchestrator;
   const revision = view?.transcript_revision ?? "none";
   const newest = useQuery({
     queryKey: ["transcript", sessionKey, revision],
@@ -220,10 +191,7 @@ export function TranscriptPanel({ sessionKey, view }: { sessionKey: string; view
   const [loading, setLoading] = useState(false);
   const alive = useRef(true);
   const loadedOlder = useRef(false);
-  const end = useRef<HTMLDivElement | null>(null);
-  const newestId = newest.data?.messages[newest.data.messages.length - 1]?.message_id;
-  // Open at the newest message, and follow new ones as they arrive.
-  useEffect(() => { end.current?.scrollIntoView?.({ block: "end" }); }, [newestId]);
+  const scroller = useRef<HTMLDivElement | null>(null);
   useEffect(() => () => { alive.current = false; }, []);
   useEffect(() => {
     if (!newest.data) return;
@@ -248,25 +216,42 @@ export function TranscriptPanel({ sessionKey, view }: { sessionKey: string; view
         setNote("History changed or the server restarted; reloaded from the newest page.");
         void newest.refetch();
       } else {
-        setNote("Older messages unavailable right now.");
+        setNote("Earlier messages unavailable right now.");
       }
     } finally { if (alive.current) setLoading(false); }
   };
   const page = newest.data;
   const messages = merge(older, page?.messages ?? []);
+  useStickToBottom(scroller, messages[0]?.message_id, messages[messages.length - 1]?.message_id, hidden);
+  // A conversational question is marked on the message that asked it (F6); else a trailing block.
+  const { askingIds, matched } = useMemo(() => {
+    const ids = new Set<string>();
+    const found = new Set<AwaitingOwner>();
+    if (page) {
+      for (const item of view?.summary.awaiting_owner ?? []) {
+        const id = findAskingMessage(messages, item);
+        if (id) { ids.add(id); found.add(item); }
+      }
+    }
+    return { askingIds: ids, matched: found };
+  }, [page, messages, view]);
   const coverage = page?.coverage ?? view?.transcript_coverage ?? "loading";
   return (
-    <div className="transcript">
-      <h3 className="transcript-title">{coverage === "complete" ? "Transcript" : "Retained transcript"}</h3>
-      <p className="provenance">{(page?.coverage_note ?? view?.transcript_coverage_note ?? "Still loading retained history.").replace(/^Retained transcript:\s*/i, "")}</p>
-      {newest.isError && <p className="stale">Transcript unavailable right now.</p>}
-      {hasOlder && (
-        <div className="actions"><button disabled={loading} onClick={() => { void loadOlder(); }}>Load older</button></div>
-      )}
-      {note && <p className="stale">{note}</p>}
-      {messages.length === 0 && page && <p className="empty-note">No messages recorded yet.</p>}
-      <ol className="transcript-list">{messages.map((m) => <MessageItem key={m.message_id} m={m} />)}</ol>
-      <div ref={end} />
+    <div className="conversation" ref={scroller} hidden={hidden}>
+      <div className="conversation-col">
+        <h3 className="transcript-title">{coverage === "complete" ? "Transcript" : "Retained transcript"}</h3>
+        <p className="provenance">{(page?.coverage_note ?? view?.transcript_coverage_note ?? "Still loading retained history.").replace(/^Retained transcript:\s*/i, "")}</p>
+        {newest.isError && <p className="stale">Transcript unavailable right now.</p>}
+        {hasOlder && (
+          <div className="actions"><button disabled={loading} onClick={() => { void loadOlder(); }}>Show earlier messages</button></div>
+        )}
+        {note && <p className="stale">{note}</p>}
+        {messages.length === 0 && page && <p className="empty-note">No messages recorded yet.</p>}
+        <ol className="transcript-list">
+          {messages.map((m) => <MessageItem key={m.message_id} m={m} now={detail.generated_at} asking={askingIds.has(m.message_id)} />)}
+        </ol>
+        <OpenItems detail={detail} matched={matched} />
+      </div>
     </div>
   );
 }
