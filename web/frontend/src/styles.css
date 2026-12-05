@@ -8,31 +8,26 @@
  * working glows amber, a settled one is cool steel.
  */
 :root {
-  --bg: #1b2028;
-  --rail: #171b22;
-  --panel: #232a35;
-  --raised: #2c3442;
-  --well: #151920;
-  --line: #36404f;
-  --text: #ece8e0;
-  --muted: #9ba5b5;
-  --ember: #ff7d4a;
-  --glow: #f3b643;
-  --quench: #62c9b3;
-  --steel: #8d99ad;
-  --owner: #2d4263;
-  --link: #8dbcff;
-  /* legacy names still used by the diagnostics cards */
-  --hot: var(--ember);
-  --warn: var(--glow);
-  --ok: var(--quench);
-  --ui: "Avenir Next", "Segoe UI", system-ui, sans-serif;
-  --prose: Charter, "Iowan Old Style", "Palatino Linotype", Georgia, serif;
-  --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+  /* Legacy names, aliased to the brief's tokens (src/tokens.css) until the stylesheet is
+   * rewritten on the tokens. The brief's own names (--bg, --panel, --line, --text, --muted,
+   * --warn) are defined only in tokens.css. */
+  --rail: var(--panel);
+  --raised: var(--accentBg);
+  --well: var(--bg);
+  --ember: var(--warn);
+  --glow: var(--warn);
+  --quench: var(--accent);
+  --steel: var(--muted);
+  --owner: var(--me);
+  --link: var(--accent);
+  --hot: var(--warn);
+  --ok: var(--accent);
+  --ui: var(--font-ui);
+  --prose: var(--font-ui);
+  --mono: var(--font-mono);
   font-family: var(--ui);
   font-size: 14px;
   line-height: 1.45;
-  color-scheme: dark;
 }
 
 * { box-sizing: border-box; }
@@ -41,11 +36,18 @@ button, select, input { font: inherit; color: inherit; }
 :focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
 p { margin: .35rem 0; }
 
-.app { display: grid; grid-template-columns: 19rem minmax(0, 1fr); height: 100vh; }
+.shell { display: flex; flex-direction: column; height: 100vh; }
+.product-head { flex: none; display: flex; align-items: center; gap: 16px; padding: 10px 28px;
+  border-bottom: 1px solid var(--line); }
+.product-name { font-size: 15px; font-weight: 700; }
+.head-actions { margin-left: auto; display: flex; align-items: center; gap: 16px; }
+.theme-toggle { min-height: 44px; padding: 0 14px; border: 1px solid var(--line); background: var(--panel);
+  border-radius: 8px; font-size: 13px; cursor: pointer; }
+.app { flex: 1; min-height: 0; display: grid; grid-template-columns: 19rem minmax(0, 1fr); }
 
 /* ── fleet rail: heading, scrolling list, start-a-session footer ─────────── */
 .fleet { background: var(--rail); border-right: 1px solid var(--line); display: flex;
-  flex-direction: column; height: 100vh; min-width: 0; overflow: hidden; }
+  flex-direction: column; height: 100%; min-width: 0; overflow: hidden; }
 .fleet > p[role="status"] { margin: 0; padding: .45rem 1rem; font-size: 12px; color: var(--glow);
   border-bottom: 1px solid var(--line); }
 .fleet > button { margin: .5rem 1rem; }
@@ -108,7 +110,7 @@ p { margin: .35rem 0; }
 .heat-unknown { background: transparent; border: 2px solid var(--steel); }
 
 /* ── session column: header, scrolling body, docked reply box ─────────────── */
-.detail { display: flex; flex-direction: column; height: 100vh; min-width: 0; overflow: hidden; }
+.detail { display: flex; flex-direction: column; height: 100%; min-width: 0; overflow: hidden; }
 .detail > p { margin: 0; padding: 1rem 1.5rem; }
 .detail > .empty { color: var(--muted); font-size: 15px; padding-top: 3rem; }
 .detail > .card { margin: 1rem 1.5rem; }
@@ -293,6 +295,7 @@ pre { font-family: var(--mono); font-size: 12.5px; white-space: pre-wrap; word-b
 .disclosure-body { margin-top: .7rem; }
 
 @media (max-width: 760px) {
+  .shell { height: auto; }
   .app { grid-template-columns: 1fr; height: auto; }
   .fleet { height: auto; max-height: 45vh; border-right: 0; border-bottom: 1px solid var(--line); }
   .detail { height: auto; min-height: 60vh; overflow: visible; }

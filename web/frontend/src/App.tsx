@@ -6,6 +6,7 @@ import type { OperationReceipt } from "./types";
 import FleetList from "./components/FleetList";
 import SessionDetail from "./components/SessionDetail";
 import { Receipt } from "./components/ActionCards";
+import { useTheme } from "./hooks/useTheme";
 
 interface Intent {
   owner: string; ownerLabel?: string; action: string; body: ActionBody; instance: string;
@@ -33,6 +34,7 @@ export default function App() {
   const sending = useRef(new Set<string>());
   const [root, setRoot] = useState("");
   const [name, setName] = useState("");
+  const theme = useTheme();
   const fleet = useQuery({ queryKey: ["fleet"], queryFn: getFleet, refetchInterval: 2000 });
   const detail = useQuery({ queryKey: ["session", selected], queryFn: () => getSession(selected!),
     enabled: Boolean(selected), refetchInterval: 2000, retry: false });
@@ -121,7 +123,14 @@ export default function App() {
   const retry = (i: Intent | undefined) => i?.retry && !i.uncertain && (
     <button onClick={() => { void submit(i); }}>Reconcile same request</button>
   );
-  return <div className="app">
+  return <div className="shell">
+    <header className="product-head">
+      <strong className="product-name">Forge Command Center</strong>
+      <span className="head-actions">
+        <button className="theme-toggle" onClick={theme.toggle}>{theme.label}</button>
+      </span>
+    </header>
+    <div className="app">
     <aside className="fleet">
       {snapshot && !snapshot.mutations_enabled && <p role="status">Read-only: {snapshot.mutations_detail}</p>}
       {snapshot?.tmux_state === "unavailable" && <p role="status">tmux unavailable; retained fleet is stale. {snapshot.tmux_detail}</p>}
@@ -177,5 +186,6 @@ export default function App() {
           } : null} />
       </>}
     </main>
+    </div>
   </div>;
 }
