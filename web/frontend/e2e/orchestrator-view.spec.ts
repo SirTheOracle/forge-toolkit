@@ -59,14 +59,14 @@ test("a terminal turn reports Working, then its reply becomes the latest update"
   // the headline again.
   fixtureCli("turn-start", "--name", "forge-e2e", "--text", "typed directly in pane 0");
   await expect(page.locator(".status").getByText("Working", { exact: true })).toBeVisible({ timeout: 15_000 });
-  // The session list reads the same state as the page.
-  await expect(page.locator("button.session .state-word")).toHaveText("Working");
+  // The standing ask keeps the row under "Needs you" whatever the turn state.
+  await expect(page.getByRole("region", { name: "Needs you" }).getByRole("button", { name: /^forge-e2e/ })).toBeVisible();
   await expect(page.getByText(/also waiting for your reply/)).toBeVisible();
   await expect(page.getByLabel("answer ask-alpha")).toBeVisible();      // the ask stays listed
   fixtureCli("turn-complete", "--name", "forge-e2e", "--text", "Here is the finished summary.");
   await expect(page.getByText("Here is the finished summary.")).toBeVisible({ timeout: 15_000 });
   await expect(page.locator(".status").getByText("Waiting for you", { exact: true })).toBeVisible();
-  await expect(page.locator("button.session .state-word")).toHaveText("Waiting for you");
+  await expect(page.getByRole("region", { name: "Needs you" }).getByRole("button", { name: /^forge-e2e/ })).toBeVisible();
   await expect(page.getByText("Latest update")).toBeVisible();
   await page.getByRole("tab", { name: "Transcript" }).click();
   await expect(page.getByText("typed directly in pane 0")).toBeVisible({ timeout: 15_000 });

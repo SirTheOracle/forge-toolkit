@@ -182,7 +182,8 @@ function lastActive(row: InboxRow): number {
   return times.length ? Math.max(...times) : Number.NEGATIVE_INFINITY;
 }
 
-const intentOpen = (intent: CoverIntent | undefined) =>
+/** A pending or uncertain intent: the recovery path keeps a departed session selected. */
+export const intentOpen = (intent: CoverIntent | undefined) =>
   Boolean(intent && (intent.uncertain || isPending(intent.receipt)));
 
 /** §3.9 default selection, from the coherent pair only. Null means "leave it as it is". */

@@ -1,12 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ApiProblem, getFleet, getSession, getOperation, newRequestId, postAction, postSpawn } from "./api";
+import { ApiProblem, getFleet, getOperation, newRequestId, postAction, postSpawn } from "./api";
 import type { ActionBody } from "./api";
 import type { OperationReceipt } from "./types";
-import FleetList from "./components/FleetList";
+import Inbox from "./components/Inbox";
 import SessionDetail from "./components/SessionDetail";
+import SpawnForm from "./components/SpawnForm";
 import { Receipt } from "./components/ActionCards";
 import { useTheme } from "./hooks/useTheme";
+import { useSessionDetails } from "./hooks/useSessionDetails";
+import { buildInbox, defaultSelection, intentOpen, needCount } from "./inbox";
 
 interface Intent {
   owner: string; ownerLabel?: string; action: string; body: ActionBody; instance: string;
@@ -22,7 +25,10 @@ function savedIntents(): Record<string, Intent> {
 }
 
 export default function App() {
-  const [selected, setSelected] = useState<string | null>(() => window.localStorage.getItem("forge-web.selection"));
+  // Nothing is selected until the first coherent pair has settled (plan §3.9); the stored
+  // selection is an input to the default, read once.
+  const stored = useRef(window.localStorage.getItem("forge-web.selection"));
+  const [selected, setSelected] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>(() => {
     try { return JSON.parse(window.sessionStorage.getItem("forge-web.drafts") || "{}"); } catch { return {}; }
   });
@@ -34,11 +40,12 @@ export default function App() {
   const sending = useRef(new Set<string>());
   const [root, setRoot] = useState("");
   const [name, setName] = useState("");
+  const [spawnOpen, setSpawnOpen] = useState(false);
   const theme = useTheme();
   const fleet = useQuery({ queryKey: ["fleet"], queryFn: getFleet, refetchInterval: 2000 });
-  const detail = useQuery({ queryKey: ["session", selected], queryFn: () => getSession(selected!),
-    enabled: Boolean(selected), refetchInterval: 2000, retry: false });
   const snapshot = fleet.data;
+  const details = useSessionDetails(snapshot, selected);
+  const settled = details.settled;
   const update = useCallback((owner: string, change: Partial<Intent>, requestId?: string) => {
     setIntents(old => {
       if (requestId && old[owner]?.body.request_id !== requestId) return old;
@@ -66,6 +73,24 @@ export default function App() {
     }
   }, [intents, draftRevs, update]);
   useEffect(() => { if (selected) window.localStorage.setItem("forge-web.selection", selected); }, [selected]);
+  const rows = useMemo(() => settled ? buildInbox(settled.fleet, settled.details, intents) : null, [settled, intents]);
+  // Default selection (plan §3.9): applied once from the first coherent pair, and again only
+  // when the selection is empty or its session left the fleet with no recovery intent.
+  const defaulted = useRef(false);
+  const selectedNow = useRef(selected);
+  selectedNow.current = selected;
+  useEffect(() => {
+    if (!settled || !rows || settled.fleet.tmux_state !== "ok") return;
+    const chosen = selectedNow.current;
+    const live = chosen !== null && settled.fleet.sessions.some(s => s.identity.key === chosen);
+    if (chosen !== null && (live || intentOpen(current.current[chosen]))) { defaulted.current = true; return; }
+    const next = defaultSelection(settled.fleet, rows, defaulted.current ? null : stored.current, current.current);
+    defaulted.current = true;
+    if (next !== chosen) setSelected(next);
+  }, [settled, rows]);
+  // The spawn form is forced open while no session is live, and stays open until closed.
+  const noLive = Boolean(snapshot && snapshot.sessions.length === 0);
+  useEffect(() => { if (noLive) setSpawnOpen(true); }, [noLive]);
   useEffect(() => {
     if (!snapshot) return;
     for (const i of Object.values(current.current)) {
@@ -115,6 +140,8 @@ export default function App() {
       && Boolean(reported) && s.identity.name === reported);
     if (found && !spawn.uncertain) { setSelected(found.identity.key); update("spawn", { uncertain: true }); }
   }, [snapshot, spawn, update]);
+  const count = rows ? needCount(rows) : 0;
+  const selectedDetail = details.selectedDetail;
   const boardOk = Boolean(snapshot && snapshot.board.collection_state === "ok" && !snapshot.board.stale
     && !snapshot.board.unavailable_reason && snapshot.board.last_success_age_s !== null);
   const chosenRoot = root || snapshot?.spawn_roots[0]?.key || "";
@@ -123,10 +150,16 @@ export default function App() {
   const retry = (i: Intent | undefined) => i?.retry && !i.uncertain && (
     <button onClick={() => { void submit(i); }}>Reconcile same request</button>
   );
+  const spawnForm = <SpawnForm snapshot={snapshot} root={chosenRoot} onRoot={setRoot} name={name} onName={setName}
+    busy={Boolean(spawn && pending(spawn))} open={spawnOpen} forced={noLive} onToggle={setSpawnOpen}
+    onStart={() => { if (snapshot) void submit({ owner: "spawn", action: "spawn", instance: snapshot.server_instance,
+      body: { request_id: newRequestId(), revision: snapshot.revision, expected_server_instance: snapshot.server_instance, root_key: chosenRoot, ...(name ? { name } : {}) } }); }}
+    receipt={spawn?.receipt} error={spawn?.error} recovery={retry(spawn)} />;
   return <div className="shell">
     <header className="product-head">
       <strong className="product-name">Forge Command Center</strong>
       <span className="head-actions">
+        {count > 0 && <span className="need-count">{count} need you</span>}
         <button className="theme-toggle" onClick={theme.toggle}>{theme.label}</button>
       </span>
     </header>
@@ -135,44 +168,31 @@ export default function App() {
       {snapshot && !snapshot.mutations_enabled && <p role="status">Read-only: {snapshot.mutations_detail}</p>}
       {snapshot?.tmux_state === "unavailable" && <p role="status">tmux unavailable; retained fleet is stale. {snapshot.tmux_detail}</p>}
       {fleet.isError && <p role="status">Backend unreachable; cached data is stale.</p>}
-      <div className="rail-head">
-        <h2>Sessions{snapshot ? <span className="count">{snapshot.sessions.length}</span> : null}</h2>
-        {boardOk && <span className="live" title={`Session data last read ${Math.floor(snapshot!.board.last_success_age_s ?? 0)}s ago`}>Live</span>}
-      </div>
       {snapshot && !boardOk && <p role="status">Board: {snapshot.board.collection_state} · last successful read {snapshot.board.last_success_age_s === null ? "never" : `${Math.floor(snapshot.board.last_success_age_s)}s ago`}. {snapshot.board.unavailable_reason} {snapshot.board.stale && "Source heartbeat stale."}</p>}
       {Object.values(intents).filter(i => i.owner !== "spawn" && i.owner !== selected
         && (pending(i) || i.uncertain) && !snapshot?.sessions.some(s => s.identity.key === i.owner))
         .map(i => <button key={i.owner} onClick={() => setSelected(i.owner)}>Recover operation for {i.ownerLabel ?? i.owner}</button>)}
       <div className="fleet-list">
-        <FleetList fleet={snapshot ?? null} selected={selected} onSelect={setSelected} />
+        <Inbox fleet={snapshot ?? null} rows={rows} selected={selected} onSelect={setSelected} />
+        {boardOk && <p className="inbox-foot"><span className="live" title={`Session data last read ${Math.floor(snapshot!.board.last_success_age_s ?? 0)}s ago`}>Live</span></p>}
       </div>
-      <details className="spawn">
-        <summary>Start a new session</summary>
-        <label>Project <select aria-label="Spawn root" value={chosenRoot} onChange={e => setRoot(e.target.value)}>
-          {snapshot?.spawn_roots.map(r => <option key={r.key} value={r.key}>{r.label} · {r.root}</option>)}
-        </select></label>
-        <label>Name (optional) <input aria-label="Spawn name" value={name} onChange={e => setName(e.target.value)} /></label>
-        <button disabled={!snapshot?.mutations_enabled || !chosenRoot || Boolean(spawn && pending(spawn))}
-          onClick={() => { if (snapshot) void submit({ owner: "spawn", action: "spawn", instance: snapshot.server_instance,
-            body: { request_id: newRequestId(), revision: snapshot.revision, expected_server_instance: snapshot.server_instance, root_key: chosenRoot, ...(name ? { name } : {}) } }); }}>Start session</button>
-        {spawn?.receipt && <Receipt receipt={spawn.receipt} />}
-        {spawn?.error && <p role="alert">{spawn.error}</p>}{retry(spawn)}
-      </details>
+      {!noLive && spawnForm}
     </aside>
     <main className="detail">
-      {!selected && <p className="empty">Select a session on the left to see what its orchestrator is doing.</p>}
-      {selected && detail.isError && <p role="alert">{detail.error instanceof ApiProblem && detail.error.status === 404
+      {!selected && noLive && spawnForm}
+      {!selected && !noLive && <p className="empty">{settled ? "Select a session in the inbox." : "Loading sessions…"}</p>}
+      {selected && details.selectedIsError && <p role="alert">{details.selectedError instanceof ApiProblem && details.selectedError.status === 404
         ? "Session absent from the latest confirmed inventory. Select another."
         : "Session data unavailable; retained detail is stale."}</p>}
       {/* Outside-detail recovery ONLY when the detail is missing (departed/unavailable session);
           otherwise the outcome renders once, beside the control that produced it. */}
-      {selected && !(detail.data && snapshot) && <>
+      {selected && !(selectedDetail && snapshot) && <>
         {retry(selectedIntent)}
         {selectedIntent?.receipt && <Receipt receipt={selectedIntent.receipt} />}
         {selectedIntent?.error && <p role="alert">{selectedIntent.error}</p>}
       </>}
-      {selected && detail.data && snapshot && <>
-        <SessionDetail key={selected} detail={detail.data}
+      {selected && selectedDetail && snapshot && <>
+        <SessionDetail key={selected} detail={selectedDetail}
           mutationsEnabled={snapshot.mutations_enabled && snapshot.tmux_state === "ok"}
           draft={drafts[draftKey] ?? ""}
           onDraftChange={v => { setDrafts(old => ({ ...old, [draftKey]: v }));
