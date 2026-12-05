@@ -31,7 +31,7 @@ it("polls a queued receipt to a partial outcome and keeps it on its originating 
  fireEvent.click(screen.getByRole("button",{name:/^b · /}));
  await waitFor(()=>expect(api.getOperation).toHaveBeenCalled());expect(screen.queryByText(/callback cleanup FAILED/)).toBeNull();
  fireEvent.click(screen.getByRole("button",{name:/^a · /}));await screen.findByText(/callback cleanup FAILED/);
- expect(screen.getByLabelText("message")).toHaveValue("hello");
+ expect(screen.getByLabelText("message")).toHaveValue("");
 });
 it("reconciles a dropped POST using exactly the original ID and body",async()=>{
  vi.mocked(api.postAction).mockRejectedValueOnce(new TypeError("network"));mount();fireEvent.click(await screen.findByRole("button",{name:/^a · /}));
@@ -104,15 +104,21 @@ async function send(text: string) {
   fireEvent.change(await screen.findByLabelText("message"),{target:{value:text}});
   fireEvent.click(screen.getByRole("button",{name:"Send"}));
 }
-it("clears the composer only on confirmed delivery of the same request from the same session",async()=>{
- vi.mocked(api.postAction).mockImplementation(echo("exited", true));mount();await send("ship it");
- await waitFor(()=>expect(screen.getByLabelText("message")).toHaveValue(""));
+it("empties the reply box as soon as Send is pressed, before any outcome is known",async()=>{
+ vi.mocked(api.postAction).mockImplementation(()=>new Promise(()=>{}));mount();await send("ship it");
+ expect(screen.getByLabelText("message")).toHaveValue("");
 });
-it("keeps the draft when delivery failed, is unknown, or the receipt names another session",async()=>{
- for (const impl of [echo("exited", false), echo("exited", null), echo("exited", true, "b")]) {
-   window.sessionStorage.clear();vi.mocked(api.postAction).mockImplementation(impl);const ui=mount();await send("keep me");
-   await waitFor(()=>expect(api.postAction).toHaveBeenCalled());await new Promise(r=>setTimeout(r,50));
-   expect(screen.getByLabelText("message")).toHaveValue("keep me");ui.unmount();vi.mocked(api.postAction).mockClear();
+it("leaves the reply box empty once delivery is confirmed",async()=>{
+ vi.mocked(api.postAction).mockImplementation(echo("exited", true));mount();await send("ship it");
+ await waitFor(()=>expect(api.postAction).toHaveBeenCalled());await new Promise(r=>setTimeout(r,50));
+ expect(screen.getByLabelText("message")).toHaveValue("");
+});
+it("puts the text back when delivery failed or the request was lost, and not when the outcome is merely unreported",async()=>{
+ const lost=async()=>{throw new TypeError("network");};
+ for (const [impl,want] of [[echo("exited", false),"keep me"],[lost,"keep me"],[echo("exited", null),""]] as const) {
+   window.sessionStorage.clear();vi.mocked(api.postAction).mockImplementation(impl as never);const ui=mount();await send("keep me");
+   await waitFor(()=>expect(api.postAction).toHaveBeenCalled());
+   await waitFor(()=>expect(screen.getByLabelText("message")).toHaveValue(want));ui.unmount();vi.mocked(api.postAction).mockClear();
  }
 });
 it("keeps a draft edited after the send even when delivery is later confirmed",async()=>{
@@ -131,7 +137,7 @@ it("applies the clear rule after a reload using the persisted revision",async()=
    ?{...receipt("exited"),action:"message",request_id:rid,session_key:"a",components:{...receipt().components,delivered:true}}
    :{...receipt("queued"),action:"message",request_id:rid,session_key:"a"});
  const first=mount();await send("survive reload");await waitFor(()=>expect(api.getOperation).toHaveBeenCalled());
- expect(screen.getByLabelText("message")).toHaveValue("survive reload");
+ expect(screen.getByLabelText("message")).toHaveValue("");
  first.unmount();delivered=true;
  mount();fireEvent.click(await screen.findByRole("button",{name:/^a · /}));
  await waitFor(()=>expect(screen.getByLabelText("message")).toHaveValue(""));
