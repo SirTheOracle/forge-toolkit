@@ -51,4 +51,13 @@ describe("design tokens", () => {
     expect(declared).toBeTruthy();
     expect(first).toBe(declared);
   });
+  it("is the only source of colour for the stylesheet, which uses no legacy variable names", () => {
+    const styles = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8");
+    const allowed = new Set([...Object.values(LIGHT), ...Object.values(DARK)]);
+    for (const hex of styles.match(/#[0-9a-fA-F]{3,8}\b/g) ?? []) expect(allowed.has(hex.toLowerCase()), hex).toBe(true);
+    for (const legacy of ["--rail", "--raised", "--well", "--ember", "--glow", "--quench", "--steel", "--owner", "--link",
+      "--hot", "--ok", "--ui", "--prose", "--mono"]) {
+      expect(styles.includes(`var(${legacy})`), legacy).toBe(false);
+    }
+  });
 });
