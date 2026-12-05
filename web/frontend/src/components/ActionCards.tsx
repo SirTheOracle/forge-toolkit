@@ -38,7 +38,7 @@ interface Props {
 
 const ACTION_LABEL: Record<string, string> = {
   message: "Message", answer: "Answer", park: "Park", resolve: "Resolve", ack: "Acknowledge",
-  pause: "Pause request", stop: "Stop request", spawn: "New session",
+  pause: "Pause request", stop: "Stop request", clear: "Clear context", spawn: "New session",
 };
 
 /** The result of one action: a one-line verdict, the server's sentence, and the raw record

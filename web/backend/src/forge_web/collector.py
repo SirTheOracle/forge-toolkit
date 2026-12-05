@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from . import readers
+from . import panes
 from .ack import ack_scope
 from .config import Config, child_env
 from .discovery import Inventory, LiveSession, collect, label_for, list_sessions, spawn_roots, unowned_roots
@@ -54,6 +55,7 @@ from .projection import stage_facts
 from .sampler import BoardOutcome, BoardSampler, MAX_SCAN_S
 
 FAST_TICK_S = 2.0
+PANE_TICK_S = 6.0
 BOARD_TICK_S = 0.25
 
 
@@ -105,6 +107,9 @@ class Collector:
                 board=BoardFreshness(),
             ),
         )
+        #: session id + incarnation -> pane context, refreshed by its own slow loop.
+        self._pane_ctx: dict[str, list[Any]] = {}
+        self._pane_targets: list[tuple[str, str]] = []
         self._tasks: list[asyncio.Task] = []
         self._stopping = asyncio.Event()
 
@@ -114,6 +119,7 @@ class Collector:
         self._tasks = [
             asyncio.create_task(self._fast_loop(), name="forge-web-fast"),
             asyncio.create_task(self._board_loop(), name="forge-web-board"),
+            asyncio.create_task(self._pane_loop(), name="forge-web-panes"),
         ]
 
     async def stop(self) -> None:
@@ -187,6 +193,22 @@ class Collector:
                 self._snapshot.fleet.tmux_detail = "collection error: %s" % exc
             elapsed = time.monotonic() - started
             await asyncio.sleep(max(0.0, FAST_TICK_S - elapsed))
+
+    async def _pane_loop(self) -> None:
+        """Context usage per pane. Slower than the fast tick and off its work budget: it is a
+        handful of tmux reads per session and nothing else depends on it."""
+        while not self._stopping.is_set():
+            try:
+                loop = asyncio.get_running_loop()
+                targets = list(self._pane_targets)
+                fresh: dict[str, list[Any]] = {}
+                for cache_key, session_id in targets:
+                    fresh[cache_key] = await loop.run_in_executor(
+                        None, panes.read_pane_context, self.cfg, session_id)
+                self._pane_ctx = fresh
+            except Exception:                              # noqa: BLE001 - never die
+                pass
+            await asyncio.sleep(PANE_TICK_S)
 
     async def _board_loop(self) -> None:
         while not self._stopping.is_set():
@@ -389,6 +411,12 @@ class Collector:
             scopes[identity.key] = scope
             sources.update(source_map)
 
+        self._pane_targets = [(s.session_id + "|" + s.created, s.session_id) for s in sessions]
+        for card in cards:
+            ctx = self._pane_ctx.get(card.identity.session_id + "|" + card.identity.created, [])
+            card.pane_context = list(ctx)
+            if card.identity.key in details:
+                details[card.identity.key].pane_context = list(ctx)
         self._project_index = (self._project_index + refreshed) % max(1, len(sessions))
         transcripts: dict[str, Any] = {}
         for card in cards:

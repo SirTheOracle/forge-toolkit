@@ -158,6 +158,14 @@ export interface AckScope {
   unavailable_reason: string;
 }
 
+/** How full one pane's context window is. `used_pct` is percent USED; null = unreadable. */
+export interface PaneContext {
+  pane: number;
+  label: string;
+  used_pct: number | null;
+  tokens: string | null;
+}
+
 export interface SessionCard {
   identity: SessionIdentity;
   objective_excerpt: string | null;
@@ -176,6 +184,7 @@ export interface SessionCard {
   /** How many things the Summary says the owner must answer. */
   awaiting_count?: number;
   last_update_age?: string | null;
+  pane_context?: PaneContext[];
 }
 
 export interface RootNotice {
@@ -209,6 +218,7 @@ export interface FleetSnapshot {
 
 export interface SessionDetailView {
   revision: number;
+  pane_context?: PaneContext[];
   generated_at: string;
   identity: SessionIdentity;
   objective_excerpt: string | null;

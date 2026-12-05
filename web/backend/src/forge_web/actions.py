@@ -51,6 +51,7 @@ OPERATIONS_MAX = 256
 
 PAUSE_TEXT = "forge-pause"
 STOP_TEXT = "forge-stop"
+CLEAR_TEXT = "/clear"
 
 
 def _now_iso() -> str:
@@ -118,6 +119,23 @@ class CommandTable:
         argv += self._expect(root, sid, created)
         argv += ["--", PAUSE_TEXT if which == "pause" else STOP_TEXT]
         return argv
+
+    def clear(self, sid: str) -> list[str]:
+        """Clear the orchestrator's context: type `/clear` into pane 0 and press Enter.
+
+        The same keystroke sequence the bridge uses to reset a worker pane (leave copy mode,
+        literal text, a short commit wait, Enter), as ONE tmux invocation and no shell. The
+        target is the session id tmux issued, resolved server-side and revalidated under the
+        lock; nothing here comes from the request body.
+        """
+        target = "%s:0.0" % sid
+        return [
+            str(self.cfg.exe.tmux),
+            "if-shell", "-F", "-t", target, "#{pane_in_mode}", "send-keys -t '%s' -X cancel" % target, ";",
+            "send-keys", "-t", target, "-l", CLEAR_TEXT, ";",
+            "run-shell", "sleep 0.3", ";",
+            "send-keys", "-t", target, "Enter",
+        ]
 
     def park(self, name: str, root: str, sid: str, created: str, *, slug: str, stage: str,
              reason: str, pending_ts: str, callback_id: str, callback_sha: str) -> list[str]:
@@ -426,6 +444,12 @@ class ActionRunner:
             if plan.action in ("message", "answer", "pause", "stop"):
                 receipt.components = parse_dispatch(out, err, rc, plan.action == "answer")
                 receipt.summary = _dispatch_summary(plan.action, receipt.components, rc)
+            elif plan.action == "clear":
+                receipt.components = OutcomeComponents(delivered=(completed and rc == 0))
+                receipt.summary = (
+                    "Clear context sent to the orchestrator pane. It starts its next message "
+                    "with no memory of this conversation." if completed and rc == 0
+                    else "Clear context was NOT sent (rc %d)." % rc)
             elif plan.action in ("park", "resolve"):
                 receipt.components = parse_park(out, err)
                 receipt.summary = _park_summary(receipt.components, rc)

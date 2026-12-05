@@ -324,3 +324,21 @@ def test_finalize_ready_and_deferred_are_preserved():
 )
 def test_every_spawn_receipt_shape_is_recognised(out, err, expected):
     assert parse_spawn(out, err).spawn_result == expected
+
+def test_clear_types_the_fixed_command_into_pane_zero_of_the_resolved_session(checkout):
+    from forge_web.actions import CLEAR_TEXT
+    cfg = checkout.cfg()
+    argv = CommandTable(cfg).clear(SID)
+    target = "%s:0.0" % SID
+    assert argv[0] == str(cfg.exe.tmux)
+    assert argv[argv.index("-l") + 1] == CLEAR_TEXT == "/clear"
+    assert argv[-3:] == ["-t", target, "Enter"]
+    assert all(a == target for i, a in enumerate(argv) if argv[i - 1] == "-t")
+
+
+def test_pane_context_is_normalised_to_percent_used():
+    from forge_web.panes import parse_context
+    assert parse_context("stuff\n  [Opus 5.5] ctx: 91k (9%)\n  auto mode on\n") == (9, "91k")
+    assert parse_context("› Ask Codex\n  GPT high · Context 42% left · ~/x\n") == (58, None)
+    assert parse_context("$ ls\nfile\n") == (None, None)
+    assert parse_context("") == (None, None)

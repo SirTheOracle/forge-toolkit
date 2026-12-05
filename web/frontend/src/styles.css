@@ -106,8 +106,24 @@ code, pre { font-family: var(--font-mono); }
 .session-actions button { min-height: var(--tap); padding: 0 14px; border: 1px solid var(--line); background: none;
   border-radius: var(--r-8); font-size: var(--fs-13); }
 .session-actions button[aria-expanded="true"] { border-color: var(--accentLine); background: var(--accentBg); color: var(--accent); }
+.session-actions .confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.confirm-text { font-size: var(--fs-13); color: var(--warn); }
+.session-actions .confirm-yes { border-color: var(--warn); background: var(--warnBg); color: var(--warn); font-weight: 600; }
 .session-summary { padding: 12px 40px 0; max-width: calc(var(--col) + 80px); }
 .stage-line { margin: 0 0 16px; font-size: var(--fs-12); color: var(--muted); }
+/* context used per pane: one quiet meter each, same measure for every agent */
+.context { margin: 0 0 16px; }
+.context-caption { margin: 0 0 6px; font-size: var(--fs-12); color: var(--muted); }
+.context-meters { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 10px 20px; margin: 0; }
+.context-meter { min-width: 0; font-size: var(--fs-12); color: var(--muted); }
+.context-meter dt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.context-meter dd { display: flex; align-items: center; gap: 8px; margin: 4px 0 0; }
+.context-track { flex: 1; height: 4px; border-radius: 2px; background: var(--track); overflow: hidden; }
+.context-fill { display: block; height: 100%; background: var(--muted); }
+.context-value { min-width: 2.4em; text-align: right; line-height: 1; font-variant-numeric: tabular-nums; color: var(--text); }
+.context-high .context-fill { background: var(--warn); }
+.context-high .context-value { color: var(--warn); font-weight: 600; }
+.context-unknown .context-value { color: var(--muted); }
 .stage-state { font-weight: 600; color: var(--text); }
 .stage-waiting_owner .stage-state, .stage-waiting_terminal .stage-state { color: var(--warn); }
 .summary-strip { border: 1px solid var(--line); border-radius: var(--r-14); padding: 18px 20px; display: grid;

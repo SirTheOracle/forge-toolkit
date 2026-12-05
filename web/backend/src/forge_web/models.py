@@ -252,6 +252,17 @@ class ResponseCard(Strict):
 # ── snapshots ────────────────────────────────────────────────────────────────
 
 
+class PaneContext(Strict):
+    """How full one pane's context window is, read from that agent's own status line."""
+
+    pane: int
+    label: str = Field(max_length=64)
+    #: Percent of the context window USED (Codex's "N% left" is converted). None = unreadable.
+    used_pct: int | None = None
+    #: Token count as the agent prints it (Claude only), e.g. "91k".
+    tokens: str | None = Field(default=None, max_length=16)
+
+
 class SessionCard(Strict):
     identity: SessionIdentity
     objective_excerpt: str | None = None
@@ -270,6 +281,7 @@ class SessionCard(Strict):
     #: How many things the Summary says the owner must answer (asks, questions, dialogs).
     awaiting_count: int = 0
     last_update_age: str | None = Field(default=None, max_length=64)
+    pane_context: list[PaneContext] = Field(default_factory=list)
 
 
 class RootNotice(Strict):
@@ -454,6 +466,7 @@ class SessionDetailView(Strict):
     #: a separate /ack-scope route would be a sixth GET the plan does not authorise.
     ack_scope: "AckScope | None" = None
     ack_scopes: dict[str, "AckScope"] = Field(default_factory=dict)
+    pane_context: list[PaneContext] = Field(default_factory=list)
     #: command-center-orchestrator-view: the owner-facing Summary plus transcript revision and
     #: coverage. Dialogue is NOT carried on this two-second route (4 KiB excerpt + bounded
     #: obligations only); it is paged through GET /api/sessions/{key}/transcript. None only when
@@ -498,9 +511,9 @@ class AnswerRequest(MessageRequest):
 
 
 class ControlRequest(ActionEnvelope):
-    """Pause / stop. No free text at all: the literal phrase is fixed server-side."""
+    """Pause / stop / clear context. No free text at all: the literal phrase is fixed server-side."""
 
-    control: Literal["pause", "stop"]
+    control: Literal["pause", "stop", "clear"]
 
 
 class AckRequest(ActionEnvelope):
