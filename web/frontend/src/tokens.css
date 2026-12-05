@@ -1,0 +1,77 @@
+/* Design tokens from design/handoff.md ("Design tokens"), under the brief's own names and values.
+ * Nothing stored: no data-theme attribute, the system setting decides. A click stores
+ * forge-web.theme and sets data-theme on <html>. No colour outside this table is defined. */
+:root,
+:root[data-theme="light"] {
+  --bg: #fbfbfa;
+  --panel: #ffffff;
+  --line: #e6e5e0;
+  --text: #1b1b18;
+  --muted: #5d5c55;
+  --accent: #2449b8;
+  --accentBg: #eef2fd;
+  --accentLine: #c9d4f5;
+  --warn: #9a4505;
+  --warnBg: #fdf0e3;
+  --me: #1b1b18;
+  --meText: #ffffff;
+  --btn: #2449b8;
+  --track: #dddcd6;
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    --bg: #0f1217;
+    --panel: #171b22;
+    --line: #2a303a;
+    --text: #e8eaed;
+    --muted: #9aa3ae;
+    --accent: #a9c1ff;
+    --accentBg: #1b2440;
+    --accentLine: #34447a;
+    --warn: #f5a524;
+    --warnBg: #33240a;
+    --me: #2a3448;
+    --meText: #e8eaed;
+    --btn: #3d63dd;
+    --track: #2a303a;
+    color-scheme: dark;
+  }
+}
+
+:root[data-theme="dark"] {
+  --bg: #0f1217;
+  --panel: #171b22;
+  --line: #2a303a;
+  --text: #e8eaed;
+  --muted: #9aa3ae;
+  --accent: #a9c1ff;
+  --accentBg: #1b2440;
+  --accentLine: #34447a;
+  --warn: #f5a524;
+  --warnBg: #33240a;
+  --me: #2a3448;
+  --meText: #e8eaed;
+  --btn: #3d63dd;
+  --track: #2a303a;
+  color-scheme: dark;
+}
+
+/* The brief's sizes, radii, tap target and column, and nothing else. */
+:root {
+  --fs-12: 12px;
+  --fs-13: 13px;
+  --fs-14: 14px;
+  --fs-15: 15px;
+  --fs-16: 16px;
+  --fs-20: 20px;
+  --r-8: 8px;
+  --r-10: 10px;
+  --r-14: 14px;
+  --r-16: 16px;
+  --tap: 44px;
+  --col: 800px;
+  --font-ui: "Inter Variable", Inter, system-ui, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+}

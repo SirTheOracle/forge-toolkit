@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { alterFixture, dispatchCalls, expandDiagnostics, fixtureCli, resetFixture, stubLines } from "./helpers";
+import { alterFixture, dispatchCalls, expandDiagnostics, fixtureCli, removeAsk, resetFixture, stubLines } from "./helpers";
 test.beforeEach(resetFixture);
 
 const open = async (page: import("@playwright/test").Page) => {
@@ -7,19 +7,18 @@ const open = async (page: import("@playwright/test").Page) => {
   await page.getByRole("button", { name: /^forge-e2e/ }).click();
 };
 
-test("Summary is the default, diagnostics are collapsed, and the composer is in both tabs", async ({ page }) => {
+test("the conversation is shown by default, Details is collapsed, and the reply box is docked", async ({ page }) => {
   const transcriptRequests: string[] = [];
   page.on("request", (r) => { if (r.url().includes("/transcript")) transcriptRequests.push(r.url()); });
   await open(page);
-  await expect(page.getByRole("tab", { name: "Summary" })).toHaveAttribute("aria-selected", "true");
-  await expect(page.getByRole("button", { name: "Session controls and diagnostics" })).toHaveAttribute("aria-expanded", "false");
-  await expect(page.getByRole("button", { name: "Pause" })).toHaveCount(0);
-  await expect(page.getByText("Reply to orchestrator")).toBeVisible();
-  await page.waitForTimeout(4500);                                   // two polls
-  expect(transcriptRequests).toHaveLength(0);                        // fetched only in its tab
-  await page.getByRole("tab", { name: "Transcript" }).click();
-  await expect(page.getByText("Reply to orchestrator")).toBeVisible();
+  await expect(page.getByRole("heading", { name: /transcript/i })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Details", exact: true })).toHaveAttribute("aria-expanded", "false");
+  await expect(page.getByRole("button", { name: "Pause", exact: true })).toBeVisible();
+  await expect(page.getByLabel("message")).toBeVisible();
   await expect.poll(() => transcriptRequests.length).toBeGreaterThan(0);
+  const loaded = transcriptRequests.length;
+  await page.waitForTimeout(4500);                                   // two polls
+  expect(transcriptRequests.length).toBe(loaded);                    // once per revision, never per poll
 });
 
 test("a delivered reply clears the composer and appears in the transcript with delivery", async ({ page }) => {
@@ -30,8 +29,7 @@ test("a delivered reply clears the composer and appears in the transcript with d
   await expect(page.getByText(/Delivered to pane 0/)).toBeVisible();
   await expect(page.getByLabel("message")).toHaveValue("", { timeout: 10_000 });
   expect(dispatchCalls().length).toBe(before + 1);
-  await expect(page.getByText("reply: summarize the plan")).toBeVisible({ timeout: 15_000 });  // Summary latest update
-  await page.getByRole("tab", { name: "Transcript" }).click();
+  await expect(page.locator(".summary-strip").getByText("reply: summarize the plan")).toBeVisible({ timeout: 15_000 });  // Latest cell
   // fixture sessions are created=1700000000 → older than retention → labelled, never hidden
   await expect(page.getByRole("heading", { name: "Retained transcript" })).toBeVisible({ timeout: 15_000 });
   await expect(page.getByText(/retention window/)).toBeVisible();
@@ -47,7 +45,6 @@ test("a held dispatch is shown as not yet received", async ({ page }) => {
   await page.getByLabel("message").fill("hold this");
   await page.getByRole("button", { name: "Send" }).click();
   await expect(page.getByText(/Delivered to pane 0/)).toBeVisible();
-  await page.getByRole("tab", { name: "Transcript" }).click();
   await expect(page.getByText(/delivery unconfirmed|queued · not yet received/).first()).toBeVisible({ timeout: 15_000 });
   await expect(page.getByText(/received by the orchestrator/)).toHaveCount(0);
 });
@@ -58,36 +55,38 @@ test("a terminal turn reports Working, then its reply becomes the latest update"
   // open, fresh turn still reads Working, with the ask listed; once the turn completes the ask is
   // the headline again.
   fixtureCli("turn-start", "--name", "forge-e2e", "--text", "typed directly in pane 0");
-  await expect(page.locator(".status").getByText("Working", { exact: true })).toBeVisible({ timeout: 15_000 });
-  // The session list reads the same state as the page.
-  await expect(page.locator("button.session .state-word")).toHaveText("Working");
-  await expect(page.getByText(/also waiting for your reply/)).toBeVisible();
-  await expect(page.getByLabel("answer ask-alpha")).toBeVisible();      // the ask stays listed
+  await expect(page.locator(".stage-line").getByText("Working", { exact: true })).toBeVisible({ timeout: 15_000 });
+  // The standing ask keeps the row under "Needs you" whatever the turn state.
+  await expect(page.getByRole("region", { name: "Needs you" }).getByRole("button", { name: /^forge-e2e/ })).toBeVisible();
+  await expect(page.locator(".ask-block").filter({ hasText: "Choose a path for alpha" })).toBeVisible();  // the ask stays listed
+  await expect(page.getByText(/Plain message/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Answer ask-alpha instead" })).toBeVisible();
   fixtureCli("turn-complete", "--name", "forge-e2e", "--text", "Here is the finished summary.");
-  await expect(page.getByText("Here is the finished summary.")).toBeVisible({ timeout: 15_000 });
-  await expect(page.locator(".status").getByText("Waiting for you", { exact: true })).toBeVisible();
-  await expect(page.locator("button.session .state-word")).toHaveText("Waiting for you");
-  await expect(page.getByText("Latest update")).toBeVisible();
-  await page.getByRole("tab", { name: "Transcript" }).click();
+  await expect(page.locator(".summary-strip").getByText("Here is the finished summary.")).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator(".stage-line").getByText("Waiting for you", { exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Needs you" }).getByRole("button", { name: /^forge-e2e/ })).toBeVisible();
   await expect(page.getByText("typed directly in pane 0")).toBeVisible({ timeout: 15_000 });
 });
 
 test("a pane-0 dialog is terminal required with its question and options, and has no approve control", async ({ page }) => {
   await open(page);
   fixtureCli("perm", "--name", "forge-e2e", "--question", "Which branch should I use?", "--options", "main,release");
-  await expect(page.getByText("Terminal required · pane 0")).toBeVisible({ timeout: 15_000 });
-  await expect(page.getByText("Waiting for you in the terminal")).toBeVisible();
+  await expect(page.getByText("Answer in the terminal · pane 0")).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole("region", { name: "Needs you" }).getByRole("button", { name: /^forge-e2e.*Answer in the terminal: Which branch/ })).toBeVisible();
+  await expect(page.locator(".stage-line").getByText("Waiting for you in the terminal", { exact: true })).toBeVisible();
   await expect(page.getByText("Which branch should I use?").first()).toBeVisible();
   await expect(page.getByText("release", { exact: true })).toBeVisible();
-  const card = page.locator(".terminal-required").filter({ hasText: "Terminal required · pane 0" });
+  const card = page.locator(".terminal-required").filter({ hasText: "Answer in the terminal · pane 0" });
   await expect(card.getByRole("button")).toHaveCount(0);
 });
 
 test("a worker permission notice is labelled by pane and never means the orchestrator waits", async ({ page }) => {
   alterFixture({ worker_perm: true });
+  removeAsk("alpha");                                                // so nothing else holds the row in "Needs you"
   await open(page);
-  await expect(page.getByText("Terminal required · pane 2")).toBeVisible({ timeout: 15_000 });
-  await expect(page.getByText("Waiting for you in the terminal")).toHaveCount(0);
+  await expect(page.locator(".open-items").getByText("A worker (pane 2) is waiting for terminal permission.")).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole("region", { name: "Running without you" }).getByRole("button", { name: /^forge-e2e/ })).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator(".stage-line").getByText("Waiting for you in the terminal", { exact: true })).toHaveCount(0);
 });
 
 test("pipeline progress comes from session-proved bridge events", async ({ page }) => {
@@ -99,19 +98,16 @@ test("pipeline progress comes from session-proved bridge events", async ({ page 
 
 test("the transcript route never runs a subprocess", async ({ page }) => {
   await open(page);
-  await page.getByRole("tab", { name: "Transcript" }).click();
   await page.waitForTimeout(3000);
   const before = stubLines().filter((p) => p[1] !== "board").length;
   for (let i = 0; i < 5; i++) await page.request.get(page.url().replace(/\/?$/, "") + "/api/fleet");
-  await page.getByRole("tab", { name: "Summary" }).click();
-  await page.getByRole("tab", { name: "Transcript" }).click();
   await page.waitForTimeout(2500);
   expect(stubLines().filter((p) => p[1] !== "board").length).toBe(before);
 });
 
-test("diagnostics still hold every control and the existing feed", async ({ page }) => {
+test("Pause and Stop are in the header, and Details holds the diagnostics", async ({ page }) => {
   await open(page);
+  for (const name of ["Pause", "Stop"]) await expect(page.getByRole("button", { name, exact: true })).toBeVisible();
   await expandDiagnostics(page);
-  for (const name of ["Pause", "Stop"]) await expect(page.getByRole("button", { name })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Stage facts" })).toBeVisible();
 });

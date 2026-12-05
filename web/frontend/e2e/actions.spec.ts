@@ -52,5 +52,5 @@ test("the selected session survives a reload", async ({ page }) => {
   await expect(page.getByRole("heading", { name: /^forge-e2e/ })).toBeVisible();
   await page.reload();
   await expect(page.getByRole("heading", { name: /^forge-e2e/ })).toBeVisible();
-  await expect(page.getByText("Reply to orchestrator")).toBeVisible();
+  await expect(page.getByLabel("message")).toBeVisible();
 });

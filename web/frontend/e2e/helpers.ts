@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -52,17 +52,26 @@ export async function resetFixture() { await reset(false); }
 export async function resetEmptyFixture() { await reset(true); }
 
 type Page = import("@playwright/test").Page;
-const DIAGNOSTICS = "Session controls and diagnostics";
-/** Idempotent: opens the collapsed disclosure only if it is closed. */
+const DIAGNOSTICS = "Details";
+/** Idempotent: opens Details only if it is closed. */
 export async function expandDiagnostics(page: Page) {
-  const toggle = page.getByRole("button", { name: DIAGNOSTICS });
+  const toggle = page.getByRole("button", { name: DIAGNOSTICS, exact: true });
   if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
   await (await import("@playwright/test")).expect(toggle).toHaveAttribute("aria-expanded", "true");
 }
 export async function collapseDiagnostics(page: Page) {
-  const toggle = page.getByRole("button", { name: DIAGNOSTICS });
+  const toggle = page.getByRole("button", { name: DIAGNOSTICS, exact: true });
   if ((await toggle.getAttribute("aria-expanded")) === "true") await toggle.click();
   await (await import("@playwright/test")).expect(toggle).toHaveAttribute("aria-expanded", "false");
+}
+/** Delete a session's standing ask; the collector drops a cached ask whose file is gone. */
+export function removeAsk(slug: string) {
+  rmSync(resolve(FIXTURE, "fixture/.dev/attention", `ask-${slug}.json`));        // throws on a wrong path
+}
+/** Choose to answer an ask explicitly in the reply box (the default target is a plain message). */
+export async function answerAsk(page: Page, askId: string) {
+  await page.getByRole("button", { name: `Answer ${askId} instead` }).click();
+  await (await import("@playwright/test")).expect(page.getByText(`Answering ${askId}`)).toBeVisible();
 }
 /** Run the fixture CLI (never real Forge or tmux). */
 export function fixtureCli(...args: string[]) {
