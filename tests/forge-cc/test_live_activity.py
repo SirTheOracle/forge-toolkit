@@ -1,3 +1,4 @@
+import datetime
 import hashlib
 import json
 import os
@@ -39,16 +40,32 @@ class LiveActivityHookTests(unittest.TestCase):
         return json.loads(paths[0].read_text())
 
     def prompt(self, transcript=None):
+        """The hook's own output, UNTOUCHED (F-030): the six-field seam has no real host registry
+        in this test environment, so production itself writes provider "unknown" here — exactly
+        what a real, unregistered deployment writes. No test may edit that field afterwards."""
         payload = {"prompt": "hello", "session_id": "native", "turn_id": "turn"}
         if transcript:
             payload["transcript_path"] = str(transcript)
         self.assertEqual(self.run_hook("userpromptsubmit", payload).returncode, 0)
-        # The six-field seam has no real host registry; model the frozen admission case where
-        # provider is absent (production's verified host writes the matching provider instead).
+
+    def prompt_verified(self, transcript=None):
+        """Models a host that corroborated this pane as a qualified native Claude launch."""
+        self.prompt(transcript)
         turn_path = next((self.root / ".dev/attention/turns").glob("turn.*.json"))
         turn = json.loads(turn_path.read_text())
-        turn.pop("provider", None)
+        turn["provider"] = "claude"
+        turn["provider_observation"] = "verified"
         turn_path.write_text(json.dumps(turn))
+
+    def test_fixtures_do_not_strip_the_provider_field(self):
+        # F-030: a test that deletes `provider` after the hook wrote it never exercises the real
+        # admission gate. The forbidden substring is built at runtime so this check never matches
+        # its own source line.
+        forbidden = "pop(" + "'provider'"
+        forbidden2 = "pop(" + '"provider"'
+        source = Path(__file__).read_text()
+        self.assertNotIn(forbidden, source)
+        self.assertNotIn(forbidden2, source)
 
     def test_pretooluse_writes_bounded_redacted_live_record(self):
         self.prompt()
@@ -153,6 +170,105 @@ class LiveActivityHookTests(unittest.TestCase):
         before = self.live()
         self.run_hook("pretooluse", {"session_id":"native", "tool_name":"Read", "tool_use_id":"u"})
         self.assertEqual(self.live(), before)
+
+    def test_verified_matching_provider_still_authorizes_activity(self):
+        self.prompt_verified()
+        self.run_hook("pretooluse", {"session_id": "native", "tool_name": "Read",
+                                     "tool_use_id": "u", "tool_input": {"file_path": "x"}})
+        self.assertEqual([x["id"] for x in self.live()["tools_open"]], ["u"])
+
+    # --- F-011: the host writes 'unknown' on every real, unregistered deployment -------------
+
+    def test_unknown_provider_turn_records_provider_as_the_hook_really_writes_it(self):
+        self.prompt()
+        turn = json.loads(next((self.root / ".dev/attention/turns").glob("turn.*.json")).read_text())
+        self.assertEqual(turn["provider"], "unknown")
+
+    def test_unknown_provider_turn_still_records_tool_agent_and_background(self):
+        self.prompt()
+        base = {"session_id": "native", "tool_name": "Bash", "tool_use_id": "u1",
+                "tool_input": {"command": "sleep 4", "run_in_background": True}}
+        self.run_hook("pretooluse", base)
+        self.assertEqual(len(self.live()["tools_open"]), 1)
+        self.run_hook("posttooluse", {**base, "tool_response": {"backgroundTaskId": "bg-1"}})
+        self.run_hook("subagentstart", {"session_id": "native", "agent_id": "ag-1",
+                                        "agent_type": "general-purpose"})
+        live = self.live()
+        self.assertEqual(live["tools_open"], [])
+        self.assertEqual(sorted(x["id"] for x in live["inflight"]), ["ag-1", "bg-1"])
+
+    # --- F-012 + F-027: the real <task-id> shape, and an untracked id still opens the turn -----
+
+    NOTE = ("<task-notification>\n<task-id>%s</task-id>\n<tool-use-id>toolu_x</tool-use-id>\n"
+            "<output-file>/tmp/x/tasks/%s.output</output-file>\n<status>completed</status>\n"
+            "<summary>%s</summary>\n</task-notification>")
+
+    def test_real_task_notification_clears_the_requested_background_command(self):
+        self.prompt()
+        base = {"session_id": "native", "tool_name": "Bash", "tool_use_id": "u5",
+                "tool_input": {"command": "sleep 600", "run_in_background": True}}
+        self.run_hook("pretooluse", base)
+        self.run_hook("posttooluse", {**base, "tool_response": {"backgroundTaskId": "b125cv83c"}})
+        self.run_hook("stop", {"session_id": "native", "last_assistant_message": "started"})
+        self.run_hook("userpromptsubmit", {"session_id": "native",
+            "prompt": self.NOTE % ("b125cv83c", "b125cv83c",
+                                   'Background command "sleep 600" completed (exit code 0)')})
+        self.assertEqual(self.live()["inflight"], [])
+
+    def test_notification_for_an_untracked_task_still_opens_a_working_turn(self):
+        self.prompt()
+        self.run_hook("stop", {"session_id": "native", "last_assistant_message": "x"})
+        for task_id, summary in (
+                ("bauto1", 'Background command "npm run dev" completed'),               # auto-backgrounded
+                ("bzz1", 'Background command "celery inspect task_id=abc123" completed'),  # id-shaped text in <summary>
+                ("ag-1", "Agent finished")):                                             # SubagentStop may have come first
+            self.run_hook("userpromptsubmit", {"session_id": "native",
+                "prompt": self.NOTE % (task_id, task_id, summary)})
+            current = json.loads(next((self.root / ".dev/attention/turns").glob("current.*.json")).read_text())
+            live = self.live()
+            self.assertEqual(live["turn"]["capture_id"], current["capture_id"], task_id)
+            self.assertEqual(live["turn"]["harness_tag"], "task-notification", task_id)
+            self.run_hook("stop", {"session_id": "native", "last_assistant_message": "noted"})
+
+    # --- F-016: a failed/denied tool (PreToolUse only, no PostToolUse) is not left "running" ---
+
+    def test_failed_tool_with_no_posttooluse_is_not_left_open(self):
+        self.prompt()
+        self.run_hook("pretooluse", {"session_id": "native", "tool_name": "Bash",
+                                     "tool_use_id": "f1", "tool_input": {"command": "false"}})
+        ok = {"session_id": "native", "tool_name": "Bash", "tool_use_id": "f2",
+              "tool_input": {"command": "ls src"}}
+        self.run_hook("pretooluse", ok)
+        self.run_hook("posttooluse", {**ok, "tool_response": {}})
+        self.assertEqual(self.live()["tools_open"], [])
+
+    def test_parallel_tools_in_one_batch_both_stay_open_until_each_closes(self):
+        self.prompt()
+        for tid in ("p1", "p2"):
+            self.run_hook("pretooluse", {"session_id": "native", "tool_name": "Read",
+                                         "tool_use_id": tid, "tool_input": {"file_path": "a.py"}})
+        self.assertEqual({x["id"] for x in self.live()["tools_open"]}, {"p1", "p2"})
+        self.run_hook("posttooluse", {"session_id": "native", "tool_name": "Read",
+            "tool_use_id": "p1", "tool_input": {"file_path": "a.py"}, "tool_response": {}})
+        self.assertEqual([x["id"] for x in self.live()["tools_open"]], ["p2"])
+
+    # --- F-013: an expired in-flight entry is not sticky past the next completed turn ----------
+
+    def test_expiry_is_not_sticky_past_the_next_completed_turn(self):
+        self.prompt()
+        self.run_hook("subagentstart", {"session_id": "native", "agent_id": "ag-9",
+                                        "agent_type": "general-purpose"})
+        self.run_hook("stop", {"session_id": "native", "last_assistant_message": "started"})
+        stale = (datetime.datetime.now(datetime.timezone.utc)
+                 - datetime.timedelta(seconds=7300)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        live_path = next((self.root / ".dev/attention/turns").glob("live.*.json"))
+        live = json.loads(live_path.read_text())
+        for entry in live["inflight"]:
+            entry["started_at"] = entry["last_seen_at"] = stale
+        live_path.write_text(json.dumps(live))
+        self.prompt()                                # a new prompt event; the expiry sweep runs on every event
+        self.run_hook("stop", {"session_id": "native", "last_assistant_message": "done"})
+        self.assertEqual(self.live()["inflight_expired"], 0)
 
     def test_unknown_completion_after_stop_is_noop(self):
         self.prompt()

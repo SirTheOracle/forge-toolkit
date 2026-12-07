@@ -56,6 +56,7 @@ SUMMARY_EXCERPT_BYTES = 4 * 1024
 RECORD_MAX = 64 * 1024             # a turn/current/dispatch/prompt/stop/perm record is small
 LIVENESS_S = 600
 TOOL_OPEN_MAX_S = 900              # G0 M13: unmeasured default
+AGENT_TOOL_OPEN_MAX_S = 1800       # F-028: a foreground Agent/Task call may legitimately run long
 INFLIGHT_MAX_S = 7200              # G0 M13: unmeasured default
 STAGE_WAIT_MAX_S = 1800            # G0 M13: measured stall-table maximum
 CAP_PANE_CHURN = False              # G0 M8: status-line part not measured
@@ -799,6 +800,9 @@ def _describe_live(pub: Published, progress: StageProgress | None, *, now: float
     conversation = "behind" if (tx.get("state") in ("backlog", "unreadable")
                                   or int(tx.get("dropped") or 0) or pub.preview_dropped) else "as_of"
     text_as_of = pub.preview_as_of or tx.get("at")
+    # F-003: "behind" and merely-mid-turn ("as_of") read identically today; name the gap.
+    conversation_note = ("Some messages are not shown yet." if conversation == "behind"
+                         else "Turn in progress")
 
     if fallback_state == "waiting_terminal":
         return OrchestratorActivity(state="waiting_terminal", line=fallback_line[:240],
@@ -808,7 +812,12 @@ def _describe_live(pub: Published, progress: StageProgress | None, *, now: float
                        and "forge-bridge wait" in str(newest.get("summary") or "")
                        and progress and progress.phase == "running"
                        and now - (_epoch(progress.started_at) or now) <= STAGE_WAIT_MAX_S)
-    fresh = bridge_wait or age <= (TOOL_OPEN_MAX_S if tools else LIVENESS_S)
+    # F-028: a foreground Agent/Task call may run far longer than an ordinary tool before its own
+    # PostToolUse; a child's tool events refresh it where they carry agent_id (see the hook), but
+    # even with none the open cap must not be the short, Bash-shaped default.
+    open_cap = (AGENT_TOOL_OPEN_MAX_S if newest and str(newest.get("tool")) in ("Agent", "Task")
+                else TOOL_OPEN_MAX_S) if tools else LIVENESS_S
+    fresh = bridge_wait or age <= open_cap
     if open_turn and counts_as_work and fresh and not pane_gone and not agent_exited:
         line, kind, since = "Thinking or writing", "model", turn.get("started_at")
         if bridge_wait and progress:
@@ -824,7 +833,9 @@ def _describe_live(pub: Published, progress: StageProgress | None, *, now: float
             kind, since = ("agent" if tool in ("Agent", "Task") else "tool"), newest.get("started_at") or since
         elif not bool((live.get("caps") or {}).get("tool_start")) and isinstance(live.get("last_tool"), dict):
             ended = _epoch(live["last_tool"].get("ended_at")) or event_at
-            line = "Working · last ran a command %s" % _ago(max(0.0, now - ended))
+            # F-008: the StageLine renders "Working" as its own state label already; this text
+            # must not repeat it.
+            line = "Last ran a command %s" % _ago(max(0.0, now - ended))
             kind, since = "tool", live["last_tool"].get("ended_at")
             if not bool((live.get("caps") or {}).get("mid_text")):
                 line += " · live text is unsupported"
@@ -836,7 +847,7 @@ def _describe_live(pub: Published, progress: StageProgress | None, *, now: float
             state="working", line=line[:240], since=since, kind=kind,
             in_flight_count=len(tools) + len(inflight), observed_at=last.get("at"),
             observed_by="hook", text_as_of=text_as_of, conversation=conversation,
-            conversation_note="Turn in progress")
+            conversation_note=conversation_note)
     # Needs-you precedence (final-plan "owed reply outranks pane gone and agent exited"): when the
     # orchestrator is not running in its pane, an owed reply is what the owner must act on.
     if fallback_state == "waiting_owner" or (owed and (pane_gone or agent_exited)):
@@ -855,7 +866,7 @@ def _describe_live(pub: Published, progress: StageProgress | None, *, now: float
         return OrchestratorActivity(state="unknown", line=line + ".", unknown_reason=reason,
                                     observed_by="pane" if pane_gone or agent_exited else "hook",
                                     observed_at=last.get("at"), text_as_of=text_as_of,
-                                    conversation=conversation, conversation_note="Turn in progress")
+                                    conversation=conversation, conversation_note=conversation_note)
     if pane_gone or agent_exited:
         reason = "pane_gone" if pane_gone else "agent_exited"
         tail = ""
@@ -883,24 +894,35 @@ def _describe_live(pub: Published, progress: StageProgress | None, *, now: float
     if int(live.get("inflight_expired") or 0):
         return OrchestratorActivity(state="unknown", line="Background work is no longer confirmed.",
                                     unknown_reason="silent", observed_by="hook", observed_at=last.get("at"))
-    if progress and progress.phase == "running" and now - (_epoch(progress.started_at) or now) <= STAGE_WAIT_MAX_S:
+    if progress and progress.phase == "running":
+        worker, on = progress.worker or "a worker", progress.stage or "the stage"
+        age_s = now - (_epoch(progress.started_at) or now)
+        if age_s <= STAGE_WAIT_MAX_S:
+            return OrchestratorActivity(
+                state="waiting_work", line=("Waiting on %s for %s" % (worker, on))[:240],
+                since=progress.started_at, kind="worker_stage", in_flight_count=1,
+                observed_by="records", observed_at=progress.source_at)
+        # F-002: past the cap, keep naming the worker and stage rather than dropping to a line
+        # that contradicts itself ("is running ... not confirmed running").
         return OrchestratorActivity(
-            state="waiting_work", line=("Waiting on %s for %s" %
-                (progress.worker or "a worker", progress.stage or "the stage"))[:240],
+            state="waiting_work", line=("Waiting on %s for %s · started %s · not recently confirmed" %
+                (worker, on, _ago(age_s)))[:240],
             since=progress.started_at, kind="worker_stage", in_flight_count=1,
             observed_by="records", observed_at=progress.source_at)
-    if progress and progress.phase in ("pending", "running"):
+    if progress and progress.phase == "pending":
         return OrchestratorActivity(state="unknown", line=(progress.text + " · not confirmed running")[:240],
                                     unknown_reason="unproved", observed_by="records", observed_at=progress.source_at)
     tail = ""
+    since_untracked = None
     untracked = live.get("untracked_bg")
     if isinstance(untracked, dict) and now - (_epoch(untracked.get("at")) or 0) <= INFLIGHT_MAX_S:
-        tail = " · started by a background result: a background %s started %s is not tracked" % (
-            str(untracked.get("kind") or "task"), _hhmm(_epoch(untracked.get("at")) or now))
+        # F-004: `kind` already says "background …"; do not prefix it with "background" again.
+        tail = " · a %s is not tracked" % str(untracked.get("kind") or "background task")
+        since_untracked = untracked.get("at")
     if progress and progress.phase == "returned":
         tail += " · implementation returned, not yet picked up"
     return OrchestratorActivity(state=fallback_state, line=(fallback_line.rstrip(".") + tail + ".")[:240],
-                                observed_by="records", observed_at=live.get("updated_at"))
+                                since=since_untracked, observed_by="records", observed_at=live.get("updated_at"))
 
 
 def project_view(pub: Published | None, *, asks: list[AskCard], rows: list[BoardItem],

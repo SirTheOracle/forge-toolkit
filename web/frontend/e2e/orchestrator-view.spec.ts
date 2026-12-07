@@ -130,6 +130,24 @@ test("activity is one live line and interims are one expandable line each", asyn
   await expect(first.getByText("Full first body")).toBeVisible();
 });
 
+test("F-005: a long unbroken token wraps instead of overflowing the stage line or an interim body", async ({ page }) => {
+  removeAsk("alpha");
+  await open(page);
+  const longToken = "x".repeat(150);
+  fixtureCli("turn-start", "--name", "forge-e2e", "--text", "work request");
+  fixtureCli("tool-start", "--name", "forge-e2e", "--summary", longToken);
+  await expect(page.locator(".stage-line")).toContainText(longToken, { timeout: 5000 });
+  const stageLine = page.locator(".stage-line").first();
+  await expect.poll(() => stageLine.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  fixtureCli("interim", "--name", "forge-e2e", "--key", "wide", "--text", `${longToken}\n\nFull body ${longToken}`);
+  const interim = page.locator("details.interim").first();
+  await expect(interim).toBeVisible({ timeout: 5000 });
+  await interim.locator("summary").click();
+  const body = interim.locator(".interim-body");
+  await expect(body).toBeVisible();
+  await expect.poll(() => body.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+});
+
 test("the open turn states its as-of time and final completion becomes newest", async ({ page }) => {
   removeAsk("alpha");
   await open(page);

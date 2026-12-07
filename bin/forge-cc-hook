@@ -593,6 +593,7 @@ def _ingest_transcript(live, final_body=None):
         os.close(fd)
     rec = _turn_for_ingest(live)
     consumed = 0
+    added_interim = False
     while rec is not None and consumed < len(chunk) and time.monotonic() - started < TRANSCRIPT_BUDGET_S:
         end = chunk.find(b'\n', consumed)
         if end < 0:
@@ -617,18 +618,38 @@ def _ingest_transcript(live, final_body=None):
             interim.append({'n': n, 'key': key, 'at': at, 'bytes': nbytes, 'state': state,
                             'sha': hashlib.sha256(shown.encode('utf-8')).hexdigest()})
             rec['interim'] = interim
+            added_interim = True
         consumed = end + 1
     tx.update(path=path, dev=st.st_dev, ino=st.st_ino, offset=offset + consumed,
               at=_event_at(), state='backlog' if offset + consumed < st.st_size else 'ok')
     live['tx'] = tx
+    if added_interim:
+        # F-016: a new text block proves the prior tool batch resolved, even when a failed or
+        # denied tool never sent PostToolUse (G0 M11) to close its own tools_open entry.
+        live['tools_open'] = []
     if rec is not None:
         if final_body is not None:
             _drop_final_duplicate(rec, final_body)
+        elif added_interim and rec.get('state') != 'working' and rec.get('assistant_payload'):
+            # F-019: a transcript line that lands only after Stop already closed the turn is
+            # ingested on the NEXT event (here, typically the next prompt) against a record
+            # that is already complete. Re-run the same dedupe against its own stored final body.
+            try:
+                with open(os.path.join(root, rec['assistant_payload']), encoding='utf-8') as stream:
+                    stored_final = stream.read(TURN_TEXT_MAX + 1)
+            except OSError:
+                stored_final = None
+            if stored_final is not None:
+                _drop_final_duplicate(rec, stored_final)
         rec['updated_at'] = _event_at()
         atomic(turn_path(rec['capture_id']), rec)
 
 def _notification_id(prompt):
-    for pattern in (r'<task-notification>.*?\btask[_-]?id[=:" ]+([A-Za-z0-9._-]+)',
+    # F-012: Claude Code's real shape is a `<task-id>ID</task-id>` element, not an attribute —
+    # match that FIRST so a `task_id=…` substring inside the notification's own <summary> (F-027)
+    # is never picked up instead.
+    for pattern in (r'<task-id>\s*([A-Za-z0-9._-]+)\s*</task-id>',
+                    r'<task-notification>.*?\btask[_-]?id[=:" ]+([A-Za-z0-9._-]+)',
                     r'\bbackgroundTaskId[=:" ]+([A-Za-z0-9._-]+)'):
         match = re.search(pattern, prompt or '', re.I | re.S)
         if match:
@@ -636,7 +657,26 @@ def _notification_id(prompt):
     return None
 
 def update_live(ev, capture_id=None, final_body=None):
-    if not (LIVE_ENABLED and EXACT) or CHILD_TOOL_EVENT:
+    if not (LIVE_ENABLED and EXACT):
+        return
+    if CHILD_TOOL_EVENT:
+        # F-028: a child's own tool events are never the orchestrator's activity (G0 M4), but a
+        # foreground Agent/Task call's PARENT entry has no other way to learn the delegated agent
+        # is still alive. Refresh only last_seen_at on the matching inflight agent; nothing else.
+        if ev == 'posttooluse':
+            aid = data.get('agent_id')
+            if aid:
+                with turn_lock(10):
+                    live = _read_live()
+                    native = data.get('session_id')
+                    if live.get('agent') == agent and bool(native) and live.get('native_session_id') == native:
+                        touched = False
+                        for entry in live.get('inflight') or []:
+                            if isinstance(entry, dict) and entry.get('id') == aid:
+                                entry['last_seen_at'] = _event_at()
+                                touched = True
+                        if touched:
+                            _write_live(live)
         return
     with turn_lock(10):
         live = _read_live()
@@ -645,8 +685,12 @@ def update_live(ev, capture_id=None, final_body=None):
                          and bool(native) and live.get('native_session_id') == native)
         turn = live.get('turn') if isinstance(live.get('turn'), dict) else {}
         turn_rec = read_turn(turn.get('capture_id')) if turn.get('capture_id') else None
+        # F-011 (option A): the host writes 'unknown' on every turn unless it corroborated THIS
+        # pane as a qualified native launch (rare today). Admit None, 'unknown' or the matching
+        # agent; reject only a DIFFERENT provider value — the only way that value is ever written
+        # is a verified different host, since an unverified host never overwrites the default.
         open_authorized = bool(turn_rec and turn_rec.get('state') == 'working'
-                               and turn_rec.get('provider') in (None, agent)
+                               and turn_rec.get('provider') in (None, 'unknown', agent)
                                and same_identity)
         inflight_all = [x for x in live.get('inflight') or [] if isinstance(x, dict)]
         completion_id = (data.get('agent_id') if ev == 'subagentstop' else
@@ -662,8 +706,9 @@ def update_live(ev, capture_id=None, final_body=None):
             return
         if ev == 'subagentstop' and not tracked_completion:
             return
-        if ev == 'userpromptsubmit' and completion_id and not tracked_completion:
-            return
+        # F-027: a notification for a task/agent id the hook never tracked (auto-backgrounded, or
+        # whose SubagentStop already cleared it) must still open/keep the turn Working — only the
+        # inflight removal below is conditioned on tracking, and that already no-ops by itself.
         if ev in ('userpromptsubmit', 'stop') and not same_identity:
             live = _live_default()
             live['native_session_id'] = native
@@ -681,6 +726,8 @@ def update_live(ev, capture_id=None, final_body=None):
             nid = _notification_id(prompt)
             if nid:
                 live['inflight'] = [x for x in inflight if x.get('id') != nid]
+            # F-013: a new prompt is itself proof the session is alive; forget any earlier expiry.
+            live['inflight_expired'] = 0
             rec = read_turn(capture_id) if capture_id else None
             live['turn'] = ({'capture_id': capture_id, 'origin': rec.get('origin'),
                              'harness_tag': next((tag for tag in WORK_HARNESS_TAGS
@@ -701,6 +748,12 @@ def update_live(ev, capture_id=None, final_body=None):
                           if (tid and x.get('id') == tid) or (not tid and x.get('tool') == tool)), None)
             if match:
                 opened.remove(match)
+                # F-016: a failed/denied tool never gets its own PostToolUse (G0 M11). The model
+                # starts a new batch only once the previous one resolved, so once THIS tool's
+                # completion is proved, any entry that started before it cannot still be running.
+                match_started = _epoch(match.get('started_at'))
+                if match_started is not None:
+                    opened = [x for x in opened if (_epoch(x.get('started_at')) or 0) >= match_started]
             live['tools_open'] = opened
             live['last_tool'] = {'tool': tool, 'summary': _tool_summary(), 'ended_at': now}
             ti = data.get('tool_input') if isinstance(data.get('tool_input'), dict) else {}
@@ -729,6 +782,8 @@ def update_live(ev, capture_id=None, final_body=None):
         elif ev == 'stop':
             _ingest_transcript(live, final_body=final_body or '')
             live['tools_open'] = []
+            # F-013: the turn completed; an earlier expiry is no longer a statement about now.
+            live['inflight_expired'] = 0
             rec = read_turn(capture_id) if capture_id else None
             live['turn'] = ({'capture_id': capture_id, 'origin': rec.get('origin'),
                              'harness_tag': (live.get('turn') or {}).get('harness_tag'),

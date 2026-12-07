@@ -52,7 +52,10 @@ class RepoEntry:
 class Inventory:
     sessions: list[LiveSession] = field(default_factory=list)
     #: None means list-panes failed; an empty mapping is a successful observation of no panes.
-    pane_commands: dict[str, dict[int, tuple[str, str]]] | None = None
+    #: Per session id, every (pane_index, pane_id, command) row tmux reports — list, not
+    #: index-keyed: pane INDEX resets per tmux window (F-017), so two windows can both have a
+    #: pane 0. The pane ID ("%N") is unique session-wide and is what a live record carries.
+    pane_commands: dict[str, list[tuple[int, str, str]]] | None = None
     #: "ok" | "unavailable". A tmux FAILURE is not an empty fleet: an empty list with
     #: state "ok" means "no sessions", state "unavailable" means "we do not know".
     state: str = "ok"
@@ -187,7 +190,7 @@ def list_sessions(cfg: Config, *, timeout_s: float = TMUX_TIMEOUT_S) -> tuple[li
     return sessions, "ok", ""
 
 
-def _pane_commands(cfg: Config) -> dict[str, dict[int, tuple[str, str]]] | None:
+def _pane_commands(cfg: Config) -> dict[str, list[tuple[int, str, str]]] | None:
     try:
         proc = subprocess.run(
             [str(cfg.exe.tmux), "list-panes", "-a", "-F",
@@ -198,14 +201,14 @@ def _pane_commands(cfg: Config) -> dict[str, dict[int, tuple[str, str]]] | None:
         return None
     if proc.returncode != 0:
         return None
-    out: dict[str, dict[int, tuple[str, str]]] = {}
+    out: dict[str, list[tuple[int, str, str]]] = {}
     for row in proc.stdout.splitlines():
         sid, sep1, rest = row.partition("\t")
         index, sep2, rest = rest.partition("\t")
         pane_id, sep3, command = rest.partition("\t")
         if not (sep1 and sep2 and sep3 and sid.startswith("$") and index.isdigit() and pane_id.startswith("%")):
             continue
-        out.setdefault(sid, {})[int(index)] = (pane_id, command)
+        out.setdefault(sid, []).append((int(index), pane_id, command))
     return out
 
 

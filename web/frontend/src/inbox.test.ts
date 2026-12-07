@@ -120,7 +120,7 @@ describe("buildInbox rows and order", () => {
         age: null, text_state: "full", predates_open_turn: false, association: "proved", legacy: false } }) }),
     });
     expect(rows.map((row) => [row.key, row.main, row.context, row.warning])).toEqual([
-      ["a", "A worker (pane 2) is waiting for terminal permission.", "coding", true],
+      ["a", "A worker (pane 2) is waiting for terminal permission.", "coding · working", true],
       ["b", "No evidence for 12m.", "unconfirmed", false],
       ["c", "Export handler done", "idle", false],
       ["d", "No activity recorded yet", "idle", false],
@@ -128,23 +128,22 @@ describe("buildInbox rows and order", () => {
   });
 });
 
-describe("live activity leaves the inbox unchanged (final-plan unchanged-path rows)", () => {
+describe("live activity (F-001: a working/waiting row shows its OWN current activity)", () => {
   const live: OrchestratorActivity = { state: "working", line: "Running a command: pytest", since: NOW, kind: "tool",
     in_flight_count: 2, observed_at: NOW, observed_by: "hook", unknown_reason: null, text_as_of: NOW,
     conversation: "as_of", conversation_note: "Turn in progress" };
   const latest = { text: "Export handler done\nmore", occurred_at: null, age: null, text_state: "full" as const,
     predates_open_turn: true, association: "proved" as const, legacy: false };
-  const shape = (rows: InboxRow[]) => rows.map((row) =>
-    [row.key, row.group, row.reason, row.main, row.context, row.warning, row.wait, row.items.length]);
 
-  it("a working card with a live line and interim data keeps the latest reply as the Running row's main line", () => {
+  it("shows the current activity, not an earlier finished reply, for a working session", () => {
     const plain = buildInbox(makeFleet([makeCard("a", { status: "working", status_text: "Working on your request." })]),
       { a: makeDetail("a", { orchestrator: orchestrator({ latest_update: latest }) }) });
     const withLive = buildInbox(makeFleet([makeCard("a", { status: "working", status_text: live.line, activity: live })]),
       { a: makeDetail("a", { orchestrator: orchestrator({ state: "working", activity: live.line, live, latest_update: latest },
         { transcript_messages: 9 }) }) });
-    expect(shape(withLive)).toEqual(shape(plain));
-    expect(withLive[0]!.main).toBe("Export handler done");
+    expect(plain[0]!.main).toBe("Working on your request.");
+    expect(withLive[0]!.main).toBe(live.line);
+    expect(`${withLive[0]!.context} ${withLive[0]!.main}`).toMatch(/working|Running a command: pytest/i);
     expect(withLive[0]!.group).toBe("running");
   });
 

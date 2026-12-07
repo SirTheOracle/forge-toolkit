@@ -39,14 +39,23 @@ export function StageLine({ view, stage, generatedAt }: {
   const s = view.summary;
   const live = s.live;
   const idleDetail = s.state === "idle" && /not tracked|returned, not yet picked up/i.test(live.line);
-  const liveState = s.state === "working" || s.state === "waiting_work"
-    || (s.state === "unknown" && live.unknown_reason !== null) || idleDetail;
+  // F-029 (regression): without real hook/pane evidence (no live record, or a live record that
+  // only carries the generic placeholder), `live.line` is just the fallback line this view itself
+  // computed — never prefer it over a worker/stage's own progress text when one exists.
+  const genericLive = (live.observed_by === "none" || live.observed_by === "records")
+    && (live.kind === "model" || live.kind === "none");
+  const preferProgress = genericLive && Boolean(s.progress);
+  const liveState = (s.state === "working" || s.state === "waiting_work"
+    || (s.state === "unknown" && live.unknown_reason !== null) || idleDetail) && !preferProgress;
   const liveLine = idleDetail
     ? live.line.replace(/^Idle(?: · last turn complete)?\.?\s*·?\s*/i, "")
     : live.line;
   const source = s.progress ? /\s*\(([^()]+)\)\s*$/.exec(s.progress.text) : null;
   const progress = s.progress ? s.progress.text.replace(/\s*\([^()]+\)\s*$/, "") : null;
   const duration = generatedAt ? elapsed(live.since, generatedAt) : null;
+  // F-009: `waiting_owner` never takes the liveState branch, so the background-task note the
+  // fleet card already carries in this same `live.line` was silently dropped here.
+  const waitingBgNote = s.state === "waiting_owner" ? /· \d+ background tasks? still running(?=\.?$)/.exec(live.line) : null;
   return (
     <p className={`stage-line stage-${s.state}`}>
       <strong className="stage-state">{STATE_LABEL[s.state]}</strong>
@@ -55,6 +64,7 @@ export function StageLine({ view, stage, generatedAt }: {
         <>
           {progress && <span title={source ? `Source: ${source[1]}` : undefined}> · {progress}</span>}
           {s.progress && !s.progress.fresh && <span> · not recently confirmed</span>}
+          {waitingBgNote && <span>{waitingBgNote[0]}</span>}
         </>
       )}
       {s.evidence !== "exact" && (

@@ -96,12 +96,45 @@ describe("StageLine and SummaryStrip", () => {
     expect(container.querySelector("b")).toBeNull();
   });
 
+  it("F-029 (regression): without real hook evidence, keeps the stage's own progress text instead of the generic fallback line", () => {
+    const d = detail({ stage: { ...stage, session_pending_stage: "coding" }, orchestrator: orch({
+      state: "working", activity: "Working on your request.",
+      live: { ...orch().summary.live, state: "working", line: "Working on your request.",
+              kind: "none", observed_by: "none" },
+      progress: { phase: "pending", text: "coding is pending · running status unconfirmed.", slug: "alpha",
+                  stage: "coding", worker: null, started_at: null, source_at: null, fresh: false } }) });
+    const { container } = render(<StageLine view={d.orchestrator} stage={d.stage} />);
+    expect(screen.getByText("Working")).toBeInTheDocument();
+    expect(container.textContent).toContain("coding is pending");
+    expect(container.textContent).not.toContain("Working on your request.");
+  });
+
+  it("a genuinely hook-tracked turn with no open tool keeps saying so even when a stage is also pending", () => {
+    const d = detail({ stage: { ...stage, session_pending_stage: "coding" }, orchestrator: orch({
+      state: "working", activity: "Thinking or writing",
+      live: { ...orch().summary.live, state: "working", line: "Thinking or writing",
+              kind: "model", observed_by: "hook" },
+      progress: { phase: "pending", text: "coding is pending · running status unconfirmed.", slug: "alpha",
+                  stage: "coding", worker: null, started_at: null, source_at: null, fresh: false } }) });
+    const { container } = render(<StageLine view={d.orchestrator} stage={d.stage} />);
+    expect(container.textContent).toContain("Thinking or writing");
+    expect(container.textContent).not.toContain("coding is pending");
+  });
+
   it("notes a reply that predates the open turn, an excerpt, and limited evidence", () => {
     const d = detail({ orchestrator: orch({ evidence: "legacy", latest_update: { text: "old", occurred_at: null, age: null,
       text_state: "truncated", predates_open_turn: true, association: "proved", legacy: false } }) });
     render(<><StageLine view={d.orchestrator} stage={d.stage} /><SummaryStrip detail={d} /></>);
     expect(screen.getByText("Sent before the work now in progress.")).toBeInTheDocument();
     expect(screen.getByText(/limited evidence/)).toBeInTheDocument();
+  });
+
+  it("F-009: a waiting-for-you line keeps the background-task note the fleet card already carries", () => {
+    const d = detail({ orchestrator: orch({ state: "waiting_owner", activity: "Which path? · 2 background tasks still running.",
+      live: { ...orch().summary.live, state: "waiting_owner", line: "Which path? · 2 background tasks still running." } }) });
+    render(<StageLine view={d.orchestrator} stage={d.stage} />);
+    expect(screen.getByText("Waiting for you")).toBeInTheDocument();
+    expect(screen.getByText(/2 background tasks still running/)).toBeInTheDocument();
   });
 
   it("shows the unconfirmed wording and falls back to the activity sentence", () => {

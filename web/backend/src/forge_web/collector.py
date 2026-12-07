@@ -405,7 +405,12 @@ class Collector:
                 steady.append(candidate)
             self._projection_stamps[cache_key] = stamp
         rotated = steady[self._project_index:] + steady[:self._project_index]
-        ordered = changed + rotated
+        # F-015 (regression vs 93d25f5): with 8+ sessions changing every tick, `changed` alone
+        # used to spend the whole per-tick budget, so a quiet session in `rotated` (e.g. one that
+        # just got a new ask, but whose own stamped files did not change) never advanced. Cap how
+        # much of the budget `changed` may take so the rotating set always gets a turn.
+        CHANGED_CAP = 6
+        ordered = changed[:CHANGED_CAP] + rotated + changed[CHANGED_CAP:]
         changed_keys = {candidate.root + candidate.identity_version for candidate in changed}
         refreshed = 0
         for session in ordered:
@@ -684,14 +689,19 @@ class Collector:
                 index = self._orch[feed_key] = orchestrator.ConversationIndex(
                     session=session, transcript_roots=self.cfg.transcript_roots)
             pub = index.refresh()
-            panes_for_session = inventory.pane_commands.get(session.session_id, {}) if inventory.pane_commands is not None else {}
-            pane0 = panes_for_session.get(0)
+            # F-014/F-017: look the pane up by the pane ID the live record carries, never by
+            # index 0 — tmux renumbers panes after a kill, and a second window can also have its
+            # own index-0 pane, so an index lookup can silently resolve to the wrong pane.
+            panes_for_session = inventory.pane_commands.get(session.session_id, []) if inventory.pane_commands is not None else []
+            recorded_pane_id = pub.live.get("tmux_pane") if pub.live else None
+            pane_match = next((cmd for (_idx, pid, cmd) in panes_for_session if pid == recorded_pane_id), None) \
+                if recorded_pane_id else None
             orch_view = orchestrator.project_view(
                 pub, asks=asks, rows=rows, facts=facts,
                 feed=index.note_milestones(state.entries[-200:]), board_fresh=board_ok,
                 pane_known=inventory.pane_commands is not None,
-                pane_present=pane0 is not None,
-                pane_command=pane0[1] if pane0 else None)
+                pane_present=pane_match is not None,
+                pane_command=pane_match)
         except Exception:
             orch_view = orchestrator.unavailable_view()
         summary = orch_view.summary

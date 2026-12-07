@@ -98,6 +98,56 @@ def test_pane_failure_does_not_prove_absence_but_successful_empty_does():
     assert (gone.state, gone.unknown_reason) == ("unknown", "pane_gone")
 
 
+def test_an_open_agent_tool_call_stays_working_past_the_ordinary_tool_cap():
+    # F-028: a foreground Agent/Task call may run far longer than TOOL_OPEN_MAX_S (900s) before
+    # its own PostToolUse; it gets its own, longer cap instead of reading "unconfirmed" early.
+    now = 2_000_000_000.0
+    open_turn = {"capture_id": "c"}
+    agent_tool = [{"tool": "Agent", "summary": "review the plan", "started_at": "x"}]
+    working = orchestrator._describe_live(
+        _pub(_live(now, age=960, tools=agent_tool), open_turn=open_turn), None, now=now, owed=False,
+        fallback_state="unknown", fallback_line="unknown", pane_known=False, pane_present=True,
+        pane_command=None)
+    assert working.state == "working"
+    silent = orchestrator._describe_live(
+        _pub(_live(now, age=orchestrator.AGENT_TOOL_OPEN_MAX_S + 1, tools=agent_tool), open_turn=open_turn),
+        None, now=now, owed=False, fallback_state="unknown", fallback_line="unknown",
+        pane_known=False, pane_present=True, pane_command=None)
+    assert (silent.state, silent.unknown_reason) == ("unknown", "silent")
+
+
+def test_behind_conversation_gets_a_note_distinct_from_merely_mid_turn():
+    # F-003: "behind" (dropped/backlogged text) used to read identically to a plain open turn.
+    now = 2_000_000_000.0
+    open_turn = {"capture_id": "c"}
+    live = _live(now, tools=[{"tool": "Bash", "summary": "pytest", "started_at": "x"}])
+    live["tx"] = {"state": "backlog", "at": live["tx"]["at"], "dropped": 0}
+    behind = orchestrator._describe_live(_pub(live, open_turn=open_turn), None, now=now, owed=False,
+        fallback_state="unknown", fallback_line="unknown", pane_known=False, pane_present=True,
+        pane_command=None)
+    current_turn = orchestrator._describe_live(_pub(_live(now, tools=[{"tool": "Bash", "summary": "pytest",
+        "started_at": "x"}]), open_turn=open_turn), None, now=now, owed=False, fallback_state="unknown",
+        fallback_line="unknown", pane_known=False, pane_present=True, pane_command=None)
+    assert behind.conversation == "behind"
+    assert behind.conversation_note != current_turn.conversation_note
+    assert "not shown yet" in behind.conversation_note.lower()
+
+
+def test_untracked_background_wording_names_one_background_not_two():
+    # F-004: `untracked_bg.kind` already says "background …"; the line must not say it twice,
+    # nor keep the "started by a background result" lead-in.
+    now = 2_000_000_000.0
+    stamp = datetime.datetime.fromtimestamp(now, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+    item = orchestrator._describe_live(
+        _pub(_live(now, turn=False, untracked={"kind": "background command", "at": stamp})),
+        None, now=now, owed=False, fallback_state="idle", fallback_line="Idle · last turn complete.",
+        pane_known=False, pane_present=True, pane_command=None)
+    assert "background background" not in item.line
+    assert "started by a background result" not in item.line
+    assert "not tracked" in item.line
+    assert item.since == stamp
+
+
 def test_read_pane_context_is_unchanged_by_read_panes(monkeypatch):
     from types import SimpleNamespace
     from forge_web import panes
@@ -258,7 +308,8 @@ def test_state_table_harness_codex_returned_and_expired_paths():
         "tool":"Bash", "summary":"pytest", "ended_at":codex["updated_at"]}
     codex_item = orchestrator._describe_live(_pub(codex, open_turn={"capture_id":"c"}), None, now=now,
         owed=False, fallback_state="idle", fallback_line="Idle", pane_known=False, pane_present=True, pane_command=None)
-    assert "last ran a command" in codex_item.line and "unsupported" in codex_item.line
+    # F-008: this text must not repeat the StageLine's own "Working" state label.
+    assert codex_item.line.startswith("Last ran a command") and "unsupported" in codex_item.line
     returned = SimpleNamespace(phase="returned", worker="w", stage="implementation", started_at=codex["updated_at"], source_at=codex["updated_at"], text="returned")
     idle_live = _live(now, turn=False)
     returned_item = orchestrator._describe_live(_pub(idle_live), returned, now=now, owed=False,
@@ -377,14 +428,18 @@ def test_an_unproved_pending_stage_is_unknown_and_named(root):
     assert s.live.line.startswith("coding is pending")
 
 
-def test_a_stage_wait_past_the_ceiling_is_not_waiting_work(root):
+def test_a_stage_wait_past_the_ceiling_keeps_naming_the_worker_and_stage(root):
+    # F-002: past STAGE_WAIT_MAX_S the line used to drop the worker/stage name and contradict
+    # itself ("is running ... not confirmed running"). It must keep naming them, marked unconfirmed.
     c = turn(root, 1, owner="run", assistant="dispatched", started=0, completed=10)
     current(root, c, state="complete")
     live_record(root, c, open_turn=False, last_event="stop", last=10)
     _, pub = build(root)
     late = at(0) + orchestrator.STAGE_WAIT_MAX_S + 1
     s = lview(pub, late, facts=pending(), feed=[event("DISPATCH", 50)]).summary
-    assert s.state == "unknown"
+    assert s.state == "waiting_work"
+    assert "not recently confirmed" in s.live.line
+    assert "is running" not in s.live.line and "not confirmed running" not in s.live.line
 
 
 # -- acceptance: the agent left its pane → unknown, never Working ------------------------------
@@ -537,6 +592,35 @@ def test_card_and_detail_carry_the_same_activity_object(checkout, root):
     assert live.state == "working" and live.line == "Running a command: pytest"
 
 
+# -- F-014 / F-017: the orchestrator's pane is looked up by the live record's OWN pane id -------
+
+
+def test_a_renumbered_pane_zero_is_not_mistaken_for_the_orchestrators_pane(checkout, root):
+    # tmux renumbers panes after a kill: the former pane 1 becomes index 0. An index-0 lookup
+    # would see a live pane and miss that the orchestrator's OWN pane ("%0") is simply gone.
+    c = turn(root, 1, state="working", owner="go", started=0)
+    current(root, c)
+    live_record(root, c, last=5, tools=[tool(started=5)], tmux_pane="%0")
+    col = collector(checkout)
+    col._publish(Inventory(sessions=[sess(root)], pane_commands={SID: [(0, "%1", "zsh")]}))
+    card = next(cc for cc in col.snapshot().fleet.sessions if cc.identity.name == "forge-a")
+    assert card.status == "unknown"
+    assert card.activity.unknown_reason == "pane_gone"
+
+
+def test_a_second_windows_pane_zero_does_not_shadow_the_orchestrators(checkout, root):
+    # A second tmux window has its own index-0 pane. An index lookup would pick whichever row
+    # the inventory lists last for index 0; looking up by pane id cannot be shadowed this way.
+    c = turn(root, 1, state="working", owner="go", started=0)
+    current(root, c)
+    live_record(root, c, last=5, tools=[tool(started=5)], tmux_pane="%0")
+    col = collector(checkout)
+    col._publish(Inventory(sessions=[sess(root)],
+        pane_commands={SID: [(0, "%0", "node"), (0, "%7", "zsh")]}))
+    card = next(cc for cc in col.snapshot().fleet.sessions if cc.identity.name == "forge-a")
+    assert card.activity.unknown_reason != "agent_exited"
+
+
 # -- P9: changed sessions are projected first; the bounded rotation still reaches everyone ----
 
 
@@ -574,6 +658,37 @@ def test_changed_sessions_are_projected_first(checkout, root, monkeypatch):
         assert len(calls) <= 8
         seen.update(name for name, _ in calls)
     assert len(seen) == 12
+
+
+# -- F-015 (regression vs 93d25f5): the rotating set is never starved by 8+ always-changing -----
+
+
+def test_a_quiet_session_is_still_refreshed_while_eight_others_keep_changing(checkout, root):
+    busy = [sess(root, name="busy-%d" % n, sid="$%d" % (n + 10)) for n in range(8)]
+    quiet = sess(root, name="quiet", sid="$30")
+    inv = Inventory(sessions=busy + [quiet])
+    col = collector(checkout)
+
+    def touch_current(s, n):
+        key = orchestrator.inc_key(str(root), s.name, s.session_id, s.created)
+        path = root / ".dev/attention/turns" / ("current.%s.json" % key)
+        write_json(path, {"n": n})
+        stamp_ns = time.time_ns() + n * 1000
+        os.utime(path, ns=(stamp_ns, stamp_ns))
+
+    for _ in range(4):                          # warm up: every session projected at least once
+        col._publish(inv)
+    assert next(c.open_ask_count for c in col.snapshot().fleet.sessions if c.identity.name == "quiet") == 0
+    write_json(root / ".dev/attention" / "ask-late.json", {
+        "schema": "cc-ask/1", "event": "ask", "ask_id": "ask-late", "session": "quiet", "root": str(root),
+        "emitted_at": iso(0), "slug": "alpha", "stage": "coding", "mode": "session-scope",
+        "question_sha256": "abc", "question_text": "Late question", "question_snippet": "Late question"})
+    for tick in range(20):                      # 20 ticks; busy sessions never stop changing
+        for n, s in enumerate(busy):
+            touch_current(s, tick * 10 + n)
+        col._publish(inv)
+    assert next(c.open_ask_count for c in col.snapshot().fleet.sessions if c.identity.name == "quiet") == 1, \
+        "the quiet session's new ask was never collected"
 
 
 # -- P8 / C2: the final message sorts after its interims (real records, equal timestamps) ----

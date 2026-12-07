@@ -110,7 +110,7 @@ code, pre { font-family: var(--font-mono); }
 .confirm-text { font-size: var(--fs-13); color: var(--warn); }
 .session-actions .confirm-yes { border-color: var(--warn); background: var(--warnBg); color: var(--warn); font-weight: 600; }
 .session-summary { padding: 12px 40px 0; max-width: calc(var(--col) + 80px); }
-.stage-line { margin: 0 0 16px; font-size: var(--fs-12); color: var(--muted); }
+.stage-line { margin: 0 0 16px; font-size: var(--fs-12); color: var(--muted); overflow-wrap: anywhere; }
 /* context used per pane: one quiet meter each, same measure for every agent */
 .context { margin: 0 0 16px; }
 .context-caption { margin: 0 0 6px; font-size: var(--fs-12); color: var(--muted); }
@@ -165,7 +165,7 @@ code, pre { font-family: var(--font-mono); }
 .interim > summary::-webkit-details-marker { display: none; }
 .interim > summary::before { content: "› "; }
 .interim[open] > summary::before { content: "⌄ "; }
-.interim-body { margin-top: 8px; color: var(--text); font-size: var(--fs-14); line-height: 1.5; }
+.interim-body { margin-top: 8px; color: var(--text); font-size: var(--fs-14); line-height: 1.5; overflow-wrap: anywhere; }
 .conversation-freshness { margin: -4px 0 0; color: var(--muted); font-size: var(--fs-12); }
 .open-meta { margin: 0; font-size: var(--fs-12); font-weight: 600; color: var(--warn); }
 .open-items { display: flex; flex-direction: column; gap: 16px; }
