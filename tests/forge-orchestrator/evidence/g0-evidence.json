@@ -1,0 +1,593 @@
+{
+  "completed": true,
+  "cost_bound": "Claude Code, model claude-sonnet-5-5, about 25 turns in at most 1800 s wall clock (an in-session deadline kills the server at 1920 s even if the supervisor dies): worst case about 2.5 M input tokens (mostly prompt-cache reads) and 60 k output tokens, about US$9 at Sonnet-class list prices if nothing is cached; under a subscription it is plan usage. codex exec: one short turn, at most 180 s. Worker replay: about 60 hook runs, under 2 min. Worst-case total duration about 38 min.",
+  "decisions": {
+    "AGENT_EXIT_SHELLS": [
+      "zsh"
+    ],
+    "AGENT_ID_PATH": "agent_id",
+    "BG_LAUNCH_ID_PATH": {
+      "auto": null,
+      "requested": "tool_response.backgroundTaskId"
+    },
+    "BUILD_G5": true,
+    "CAP_AGENT_EXIT": true,
+    "CAP_BG_AUTO": false,
+    "CAP_BG_REQUESTED": true,
+    "CAP_PANE_CHURN": false,
+    "CAP_SUBAGENTS": true,
+    "CAP_TOOL_START": true,
+    "CHILD_EVENT_KEY": null,
+    "CODEX_MID_TEXT": false,
+    "FINAL_DEDUPE": "equality-or-containment",
+    "HOOK_ASYNC": true,
+    "HOOK_INGEST": true,
+    "INCONCLUSIVE": false,
+    "INFLIGHT_MAX_S": 7200,
+    "PANE_QUIET_S": null,
+    "REGISTER_PRETOOLUSE": true,
+    "STAGE_WAIT_MAX_S": 1800,
+    "STALE_TOOL_CLEAR": "stop",
+    "STOP_BEFORE_G1": false,
+    "TOOL_OPEN_MAX_S": 900,
+    "UNMEASURED_CONSTANTS": [
+      "INFLIGHT_MAX_S",
+      "TOOL_OPEN_MAX_S"
+    ],
+    "WORK_HARNESS_TAGS": [
+      "agent-message",
+      "task-notification"
+    ]
+  },
+  "extra_settings_loaded": true,
+  "human_required": [],
+  "inconclusive_reasons": [],
+  "isolation_contract": "The probe runs only in a disposable tmux session on a private tmux server whose socket it creates inside a new scratch root under the system temp directory. It never sends keys to, captures, kills or restarts any pane, session or server it did not create; it never restarts forge-web or forge-watch; it never runs `forge register`; it never creates or modifies settings, hooks, config, credentials or Forge state under ~/.claude, ~/.codex or ~/.config. The agent and the hooks run with a scrubbed environment whose tmux and Forge variables name only the probe's own pane and scratch root. The providers' own session residue is listed separately.",
+  "measurements": {
+    "M1": {
+      "observed": {
+        "missing_keys": [],
+        "payload_keys": [
+          "agent_id",
+          "agent_type",
+          "cwd",
+          "effort",
+          "hook_event_name",
+          "permission_mode",
+          "prompt_id",
+          "scratchpad_dir",
+          "session_id",
+          "tool_input",
+          "tool_name",
+          "tool_use_id",
+          "transcript_path"
+        ],
+        "pretooluse_events": 24
+      },
+      "status": "PASS"
+    },
+    "M10": {
+      "observed": {
+        "tags": {
+          "task-notification": {
+            "stopped": 6,
+            "turns": 7
+          }
+        }
+      },
+      "proved_tags": [],
+      "status": "FAIL"
+    },
+    "M11": {
+      "observed": {
+        "denied": [
+          "PreToolUse"
+        ],
+        "failed": [
+          "PreToolUse"
+        ],
+        "other_events_in_turn": []
+      },
+      "status": "INFO"
+    },
+    "M12": {
+      "observed": {
+        "codex_ran": true,
+        "installed_version": "codex-cli 0.173.0",
+        "posttooluse_transcript_path": {
+          "all_have_transcript_path": true,
+          "posttooluse_events": 2,
+          "trace_version": "codex-cli 0.173.0"
+        },
+        "rollout_found": true,
+        "rollout_kinds": [
+          "tool",
+          "tool"
+        ]
+      },
+      "parts": {
+        "agent_message": "FAIL",
+        "transcript_path": "PASS"
+      },
+      "status": "FAIL"
+    },
+    "M13": {
+      "observed": {
+        "bash_max_timeout_ms_setting": null,
+        "longest_background_agent_s": null,
+        "stall_table_max_s": 1800,
+        "stall_table_values_s": [
+          600,
+          900,
+          1200,
+          1500,
+          1800
+        ],
+        "wait_documented_as": "foreground blocking call with optional --timeout",
+        "wait_runtime_mode": null
+      },
+      "status": "INFO"
+    },
+    "M2": {
+      "observed": {
+        "blocks_timed": 28,
+        "max_s": 0.64,
+        "median_s": 0.306,
+        "negative_delays_excluded": 0,
+        "note": "delays include up to one sample period of quantisation",
+        "sample_period_s": 0.25,
+        "share_within_1s": 1.0
+      },
+      "status": "PASS"
+    },
+    "M3": {
+      "observed": {
+        "async": "HONOURED",
+        "async_gap_ms": [
+          37.7,
+          38.3
+        ],
+        "pane0_posttooluse_hook_median_ms": 31.9,
+        "work_model_errors": [],
+        "work_model_max_ms": 3.6,
+        "work_model_median_ms": 0.6,
+        "work_model_samples": 24,
+        "worker_candidate": "applied",
+        "worker_delta_ms": -0.1,
+        "worker_note": "INFO: the candidate worker no-op is a prefix of the PostToolUse path, so it cannot fail; its cost is recorded, it selects nothing",
+        "worker_posttooluse_median_ms": 31.3,
+        "worker_pretooluse_median_ms": 31.2,
+        "worker_runs_traversed": "30/30"
+      },
+      "parts": {
+        "ingest": "PASS",
+        "worker": "INFO"
+      },
+      "status": "PASS"
+    },
+    "M4": {
+      "child_key": null,
+      "observed": {
+        "child_only_keys": [
+          "agent_id",
+          "agent_type"
+        ],
+        "child_tool_events": 2
+      },
+      "status": "FAIL"
+    },
+    "M5": {
+      "agent_id_path": "agent_id",
+      "observed": {
+        "agent_id_paths": [
+          "agent_id"
+        ],
+        "runs": [
+          {
+            "agent_called": true,
+            "run": 1,
+            "sent": true,
+            "start": true,
+            "stop": true,
+            "stop_after_main_stop": true
+          },
+          {
+            "agent_called": true,
+            "run": 2,
+            "sent": true,
+            "start": true,
+            "stop": true,
+            "stop_after_main_stop": true
+          },
+          {
+            "agent_called": true,
+            "run": 3,
+            "sent": true,
+            "start": true,
+            "stop": true,
+            "stop_after_main_stop": true
+          }
+        ]
+      },
+      "status": "PASS"
+    },
+    "M6": {
+      "observed": {
+        "auto": {
+          "complete_runs": 0,
+          "planned_runs": 1,
+          "reason": "a planned run is missing, made no Bash call, or was not followed by a task-notification",
+          "status": "NOT-MEASURED"
+        },
+        "requested": {
+          "complete_runs": 3,
+          "launch_id_path": "tool_response.backgroundTaskId",
+          "planned_runs": 3,
+          "status": "PASS"
+        }
+      },
+      "reason": "a launch type had a missing or un-notified run",
+      "status": "NOT-MEASURED"
+    },
+    "M7": {
+      "observed": {
+        "contained": 1,
+        "equal": 18,
+        "other": 1,
+        "stops_compared": 20
+      },
+      "status": "FAIL"
+    },
+    "M8": {
+      "observed": {
+        "after_esc_proved": true,
+        "after_esc_stable": true,
+        "candidate_pane_quiet_s": null,
+        "idle_stable": false,
+        "status_line": "absent: none configured (orchestrator ruling R2)",
+        "typing_distinct_screens": 9,
+        "without_status_line_would_pass": false,
+        "working_max_gap_s": 2.1
+      },
+      "parts": {
+        "with_operator_status_line": "NOT-MEASURED",
+        "without_status_line": "INFO"
+      },
+      "reason": "status-line churn not measured (no statusLine in the probe, ruling R2)",
+      "status": "INFO"
+    },
+    "M9": {
+      "observed": {
+        "after_exit": [
+          "zsh"
+        ],
+        "while_running": [
+          "2.1.336"
+        ]
+      },
+      "shells": [
+        "zsh"
+      ],
+      "status": "PASS"
+    }
+  },
+  "model": "claude-sonnet-5-5",
+  "not_measured": {
+    "M6": "a launch type had a missing or un-notified run"
+  },
+  "outcome_contract": [
+    {
+      "fallback_branch": "no tool-in-flight label; 'last ran' from PostToolUse",
+      "id": "M1",
+      "pass_branch": "tool-in-flight label possible (CAP_TOOL_START also needs M3)",
+      "pass_criterion": "PreToolUse carries transcript_path, tool_name, tool_input, tool_use_id on every event (>= 3 events)"
+    },
+    {
+      "fallback_branch": "BUILD_G5 = false: hook-only mid-turn text plus the 'as of' line",
+      "id": "M2",
+      "pass_branch": "BUILD_G5 = true",
+      "pass_criterion": "a completed text block is on disk <= 1 s after its own timestamp for >= 95% of >= 5 blocks"
+    },
+    {
+      "fallback_branch": "ingest FAIL or NOT-MEASURED: HOOK_INGEST, REGISTER_PRETOOLUSE, CAP_TOOL_START false (G5 is the mid-turn path); ingest on PostToolUse/SubagentStop/Stop",
+      "id": "M3",
+      "pass_branch": "HOOK_INGEST = true; with M1 PASS also REGISTER_PRETOOLUSE and CAP_TOOL_START",
+      "pass_criterion": "G1+G2 work model median <= 150 ms on pane 0's PreToolUse (ingest); the worker-pane replay cost is INFO (its no-op is a prefix of PostToolUse, so it cannot fail)"
+    },
+    {
+      "fallback_branch": "CHILD_EVENT_KEY = none: marked events exit as today",
+      "id": "M4",
+      "pass_branch": "CHILD_EVENT_KEY = <key>: child events become heartbeats",
+      "pass_criterion": "child tool events reach pane 0's hook and carry exactly one key the parent's lack"
+    },
+    {
+      "fallback_branch": "CAP_SUBAGENTS = false: accepted stated limit (Idle while a background agent runs, said on the line)",
+      "id": "M5",
+      "pass_branch": "CAP_SUBAGENTS = true",
+      "pass_criterion": "SubagentStart and SubagentStop share an id, and SubagentStop follows the main Stop, 3 of 3 runs"
+    },
+    {
+      "fallback_branch": "that type off: accepted stated limit",
+      "id": "M6",
+      "pass_branch": "CAP_BG_REQUESTED / CAP_BG_AUTO = true with BG_LAUNCH_ID_PATH",
+      "pass_criterion": "per launch type, a value at one PostToolUse key path reappears in the later task-notification, every run"
+    },
+    {
+      "fallback_branch": "FINAL_DEDUPE = equality-or-containment (after redaction)",
+      "id": "M7",
+      "pass_branch": "FINAL_DEDUPE = equality",
+      "pass_criterion": "last_assistant_message equals the turn's last text block, every Stop (>= 3)"
+    },
+    {
+      "fallback_branch": "CAP_PANE_CHURN = false, PANE_QUIET_S unset: phase 2 uses the plan's no-churn fallback windows (stated limit)",
+      "id": "M8",
+      "pass_branch": "none while unmeasured (a later probe with the operator's status line could set CAP_PANE_CHURN and PANE_QUIET_S)",
+      "pass_criterion": "INFO while the status-line part is NOT-MEASURED (no statusLine in the probe, ruling R2): records idle and post-Esc stability and the working gap without a status line"
+    },
+    {
+      "fallback_branch": "CAP_AGENT_EXIT = false",
+      "id": "M9",
+      "pass_branch": "CAP_AGENT_EXIT = true",
+      "pass_criterion": "pane_current_command is a shell name only after the agent exits"
+    },
+    {
+      "fallback_branch": "WORK_HARNESS_TAGS keeps task-notification, agent-message",
+      "id": "M10",
+      "pass_branch": "that tag joins WORK_HARNESS_TAGS",
+      "pass_criterion": "per harness tag, 3 of 3 tagged turns end in a Stop"
+    },
+    {
+      "fallback_branch": "stale open tools are cleared at Stop",
+      "id": "M11",
+      "pass_branch": "recorded",
+      "pass_criterion": "informational: which events a failed and a denied tool produce"
+    },
+    {
+      "fallback_branch": "CODEX_MID_TEXT = false",
+      "id": "M12",
+      "pass_branch": "CODEX_MID_TEXT = true",
+      "pass_criterion": "Codex PostToolUse carries transcript_path, and a Codex transcript has agent_message records before a later tool call"
+    },
+    {
+      "fallback_branch": "900 s, 6 h and 2 h stay, labelled unmeasured",
+      "id": "M13",
+      "pass_branch": "measured values replace defaults",
+      "pass_criterion": "informational: bridge wait, Bash max, stall-table maximum, longest background agent"
+    }
+  ],
+  "prompts": [
+    {
+      "accepted": true,
+      "completion": "stop",
+      "name": "first",
+      "stopped": true
+    },
+    {
+      "accepted": true,
+      "completion": "stop",
+      "name": "s1-1",
+      "stopped": true
+    },
+    {
+      "accepted": true,
+      "completion": "stop",
+      "name": "s1-2",
+      "stopped": true
+    },
+    {
+      "accepted": true,
+      "completion": "stop",
+      "name": "s2",
+      "stopped": true
+    },
+    {
+      "accepted": true,
+      "completion": "stop",
+      "name": "s3",
+      "stopped": true
+    },
+    {
+      "accepted": true,
+      "completion": "stop",
+      "name": "s4-1",
+      "stopped": true
+    },
+    {
+      "accepted": true,
+      "completion": "stop",
+      "name": "s4-2",
+      "stopped": true
+    },
+    {
+      "accepted": true,
+      "completion": "stop",
+      "name": "s4-3",
+      "stopped": true
+    },
+    {
+      "accepted": true,
+      "completion": "stop",
+      "name": "s5-1",
+      "stopped": true
+    },
+    {
+      "accepted": true,
+      "completion": "stop",
+      "name": "s5-2",
+      "stopped": true
+    },
+    {
+      "accepted": true,
+      "completion": "stop",
+      "name": "s5-3",
+      "stopped": true
+    },
+    {
+      "accepted": true,
+      "completion": "stop",
+      "name": "s6",
+      "stopped": true
+    },
+    {
+      "accepted": true,
+      "completion": "stop",
+      "name": "m8-think",
+      "stopped": true
+    },
+    {
+      "accepted": true,
+      "completion": "stop",
+      "name": "m8-command",
+      "stopped": true
+    },
+    {
+      "accepted": true,
+      "completion": "interrupted-by-escape",
+      "name": "m8-escape-prompt",
+      "stopped": true
+    }
+  ],
+  "ran_at": "2026-12-07T15:56:34.664Z",
+  "residue": [
+    "~/.claude/projects/<scratch-root slug>/<session-id>.jsonl: Claude Code's own transcript of the probe session",
+    "~/.claude.json: Claude Code's project entry for the scratch root, including the folder-trust answer",
+    "~/.claude/history.jsonl: Claude Code's prompt history lines for the probe prompts",
+    "other ~/.claude per-session bookkeeping a normal logged-in session writes (for example shell-snapshots, todos, session-env, telemetry caches)",
+    "~/.codex/sessions/.../rollout-*.jsonl and Codex's own log/state bookkeeping for the one codex exec turn"
+  ],
+  "scenario_log": [
+    {
+      "name": "startup",
+      "trust_default": "no",
+      "trust_dialog_answered": true,
+      "trust_keys": [
+        "Down",
+        "Enter"
+      ]
+    },
+    {
+      "accepted": true,
+      "name": "first",
+      "stopped": true
+    },
+    {
+      "accepted": true,
+      "name": "s1-1",
+      "stopped": true
+    },
+    {
+      "accepted": true,
+      "name": "s1-2",
+      "stopped": true
+    },
+    {
+      "name": "step-s1"
+    },
+    {
+      "accepted": true,
+      "name": "s2",
+      "stopped": true
+    },
+    {
+      "name": "step-s2"
+    },
+    {
+      "accepted": true,
+      "name": "s3",
+      "stopped": true
+    },
+    {
+      "name": "step-s3"
+    },
+    {
+      "accepted": true,
+      "name": "s4-1",
+      "stopped": true
+    },
+    {
+      "accepted": true,
+      "name": "s4-2",
+      "stopped": true
+    },
+    {
+      "accepted": true,
+      "name": "s4-3",
+      "stopped": true
+    },
+    {
+      "name": "step-s4"
+    },
+    {
+      "accepted": true,
+      "name": "s5-1",
+      "stopped": true
+    },
+    {
+      "accepted": true,
+      "name": "s5-2",
+      "stopped": true
+    },
+    {
+      "accepted": true,
+      "name": "s5-3",
+      "stopped": true
+    },
+    {
+      "name": "step-s5"
+    },
+    {
+      "accepted": true,
+      "name": "s6",
+      "stopped": true
+    },
+    {
+      "name": "step-s6"
+    },
+    {
+      "accepted": true,
+      "name": "m8-think",
+      "stopped": true
+    },
+    {
+      "accepted": true,
+      "name": "m8-command",
+      "stopped": true
+    },
+    {
+      "accepted": true,
+      "name": "m8-escape-prompt",
+      "stopped": true
+    },
+    {
+      "command_proved_running": true,
+      "escape_sent": true,
+      "name": "m8-escape"
+    },
+    {
+      "name": "step-m8"
+    },
+    {
+      "name": "exit"
+    },
+    {
+      "name": "step-exit"
+    }
+  ],
+  "schema": "forge-live-activity-g0/1",
+  "stated_limits": [
+    "Auto-backgrounded commands are not tracked: Idle while one runs, stated on the line (C6 ruling 3).",
+    "Pane-screen churn is not used as a working signal: its status-line part is not measured (no statusLine in the probe, ruling R2); phase 2 uses the plan's no-churn fallback windows."
+  ],
+  "statusline_sha256": null,
+  "stop_rule": {
+    "inconclusive": false,
+    "rule": "M2 and M3 ingest both measured and both FAIL: stop before G1 and run forge ask; M2 or M3 ingest NOT-MEASURED, or the script incomplete: inconclusive, rerun",
+    "triggered": false
+  },
+  "versions": {
+    "claude": "2.1.337 (Claude Code)",
+    "codex": "codex-cli 0.173.0",
+    "tmux": ""
+  },
+  "wall_clock_s": 776.5
+}
