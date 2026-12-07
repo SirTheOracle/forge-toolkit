@@ -28,8 +28,12 @@ codex = bool(argv) and argv[0] == '--codex'
 if codex:
     argv = argv[1:]
 event = (argv[0] if argv else '').lower()
+ACTIVITY_EVENTS = ('pretooluse', 'posttooluse', 'subagentstart', 'subagentstop')
+# The legacy admission line is kept byte-for-byte (the G0 probe's replay anchors on it);
+# the measured activity events are admitted by the nested test.
 if event not in ('userpromptsubmit', 'stop', 'permissionrequest', 'notification', 'posttooluse'):
-    done()
+    if event not in ACTIVITY_EVENTS:
+        done()
 
 # --- structural resolution (pane_index / session / root) -----------------
 # Test seam: FORGE_CC_PANE_META bypasses tmux. Three forms are accepted:
@@ -106,7 +110,8 @@ try:
 except Exception:
     done()
 
-for key in ('prompt', 'last_assistant_message', 'transcript_path', 'session_id', 'turn_id', 'tool_name'):
+for key in ('prompt', 'last_assistant_message', 'transcript_path', 'session_id', 'turn_id',
+            'tool_name', 'tool_use_id', 'agent_id'):
     if data.get(key) is not None and not isinstance(data[key], str):
         done()
 
@@ -114,11 +119,19 @@ for key in ('prompt', 'last_assistant_message', 'transcript_path', 'session_id',
 if (data.get('parent_tool_use_id') or
         str(data.get('hook_event_name') or event).lower() != event):
     done()
+# G0 M4 (g0-evidence.json): a subagent's own PreToolUse/PostToolUse events reach pane 0's hook
+# carrying agent_id and agent_type, which the orchestrator's own tool events never carry.
+# They are not the orchestrator's activity: PreToolUse writes nothing, and PostToolUse keeps
+# only its legacy permission cleanup (a child's answered permission must still clear).
+CHILD_TOOL_EVENT = (event in ('pretooluse', 'posttooluse')
+                    and bool(data.get('agent_id') or data.get('agent_type')))
+if CHILD_TOOL_EVENT and event == 'pretooluse':
+    done()
 host_fields = {}
-# posttooluse writes no record: it only archives a pending permission file matched by
-# command hash and tool name, so it needs no provider attribution. Observing the host
-# re-runs full admission (seconds), and this event fires after every tool call.
-if role == 'orchestrator' and event != 'posttooluse':
+# Activity events never run host observation: they fire for every tool/agent transition and
+# the exact open turn/live record below supplies their provider authorization. This is the
+# measured M3 path and keeps worker events a bounded no-op.
+if role == 'orchestrator' and event not in ACTIVITY_EVENTS:
     host_fields = {'provider': 'unknown', 'provider_observation': 'unknown'}
     try:
         args = [sys.executable, '-I', str(Path(__file__).resolve().with_name('forge-orchestrator-host')),
@@ -356,14 +369,16 @@ def read_current():
     return cur if same_incarnation(cur) and cur.get('schema') == CURRENT_SCHEMA else None
 
 class turn_lock:
-    # Serializes transcript bookkeeping for ONE incarnation. Bounded wait (~2 s) so a stuck
-    # holder cannot stall the hook; on timeout the caller skips bookkeeping (fail-open).
+    # Existing turn pairing keeps its ~2 s bound. G1/G2 passes attempts=10 for a 0.5 s bound.
     # The lock file is .txt so the ordinary attention TTL sweep reclaims it after the session.
+    def __init__(self, attempts=40):
+        self.attempts = attempts
+
     def __enter__(self):
         os.makedirs(TDIR, exist_ok=True)
         lp = os.path.join(TDIR, f'lock.{INC_KEY}.txt')
         self.fd = os.open(lp, os.O_WRONLY | os.O_CREAT, 0o600)
-        for _ in range(40):
+        for _ in range(self.attempts):
             try:
                 fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 os.utime(lp)
@@ -378,6 +393,349 @@ class turn_lock:
         finally:
             os.close(self.fd)
         return False
+
+LIVE_SCHEMA = 'cc-orchestrator-live/1'
+LIVE_PATH = os.path.join(TDIR, f'live.{INC_KEY}.json')
+LIVE_ENABLED = os.environ.get('FORGE_CC_LIVE', '1') != '0'
+TOOL_OPEN_MAX_S = 900                 # M13: unmeasured default
+INFLIGHT_MAX_S = 7200                 # M13: unmeasured default
+TRANSCRIPT_READ_MAX = 8 * 1024 * 1024
+TRANSCRIPT_BUDGET_S = 0.150
+INTERIM_MAX = 200
+INTERIM_BYTES_MAX = 1024 * 1024
+CAP_TOOL_START = True                 # M1+M3 PASS
+CAP_SUBAGENTS = True                  # M5 PASS; id path agent_id
+CAP_BG_REQUESTED = True               # M6 requested PASS
+CAP_BG_AUTO = False                   # M6 auto NOT-MEASURED
+CAP_CHILD_EVENTS = False              # M4 FAIL; existing child guard exits
+CAP_MID_TEXT = {'claude': True, 'codex': False}[agent]  # M12 FAIL for Codex
+WORK_HARNESS_TAGS = ('task-notification', 'agent-message')  # M10 fallback
+
+def _live_default():
+    return {
+        'schema': 'cc-orchestrator-live/1', 'kind': 'orchestrator-live',
+        'root': root, 'session': session, 'session_id': tmux_sid,
+        'session_created': tmux_created, 'tmux_pane': os.environ.get('TMUX_PANE', ''),
+        'agent': agent, 'native_session_id': data.get('session_id'), 'seq': 0,
+        'updated_at': now_precise(),
+        'caps': {'tool_start': CAP_TOOL_START and agent == 'claude',
+                 'subagents': CAP_SUBAGENTS and agent == 'claude',
+                 'bg_commands': {'requested': CAP_BG_REQUESTED and agent == 'claude',
+                                 'auto': CAP_BG_AUTO and agent == 'claude'},
+                 'child_events': CAP_CHILD_EVENTS, 'mid_text': CAP_MID_TEXT},
+        'turn': None, 'last_event': None, 'tools_open': [], 'last_tool': None,
+        'inflight': [], 'inflight_dropped': 0, 'untracked_bg': None, 'tx': None,
+        'inflight_expired': 0,
+    }
+
+def _read_live():
+    try:
+        with open(LIVE_PATH, encoding='utf-8') as stream:
+            live = json.load(stream)
+    except (OSError, ValueError):
+        return _live_default()
+    if (not isinstance(live, dict) or live.get('schema') != LIVE_SCHEMA
+            or live.get('kind') != 'orchestrator-live' or not same_incarnation(live)):
+        return _live_default()
+    return live
+
+def _write_live(live):
+    live['seq'] = int(live.get('seq') or 0) + 1
+    live['updated_at'] = now_precise()
+    live['tools_open'] = [x for x in live.get('tools_open') or [] if isinstance(x, dict)][-16:]
+    inflight = [x for x in live.get('inflight') or [] if isinstance(x, dict)]
+    if len(inflight) > 32:
+        live['inflight_dropped'] = int(live.get('inflight_dropped') or 0) + len(inflight) - 32
+    live['inflight'] = inflight[-32:]
+    atomic(LIVE_PATH, live)
+
+def _event_at():
+    return now_precise()
+
+def _tool_summary():
+    ti = data.get('tool_input') if isinstance(data.get('tool_input'), dict) else {}
+    tool = data.get('tool_name') or ''
+    if tool == 'Bash':
+        value = stringify_cmd(ti.get('command'))
+    elif tool in ('Read', 'Edit', 'Write'):
+        value = str(ti.get('file_path') or ti.get('path') or '')
+        try:
+            value = os.path.relpath(value, root) if os.path.isabs(value) else value
+        except ValueError:
+            value = ''
+    elif tool in ('Agent', 'Task'):
+        value = str(ti.get('description') or '')
+    else:
+        value = ''
+    return snip(value, 120)
+
+def _interim_key(record, offset, block_index):
+    key = record.get('uuid')
+    if not isinstance(key, str) or not re.fullmatch(r'[A-Za-z0-9-]{1,64}', key):
+        key = 'o%d' % offset
+    return '%s:b%d' % (key, block_index)
+
+def _text_blocks(line, native_session):
+    if b'"assistant"' not in line and b'agent_message' not in line:
+        return []
+    try:
+        record = json.loads(line)
+    except (ValueError, UnicodeDecodeError):
+        return []
+    if (not isinstance(record, dict) or record.get('isSidechain')
+            or record.get('parent_tool_use_id') or record.get('agent_id')):
+        return []
+    record_session = record.get('sessionId') or record.get('session_id')
+    if not native_session or record_session != native_session:
+        return []
+    blocks = []
+    if record.get('type') == 'assistant':
+        content = (record.get('message') or {}).get('content')
+        if isinstance(content, list):
+            blocks = [b.get('text') for b in content if isinstance(b, dict)
+                      and b.get('type') == 'text' and isinstance(b.get('text'), str)]
+    elif record.get('type') == 'agent_message' and agent == 'codex':
+        text = record.get('message') or record.get('text')
+        blocks = [text] if isinstance(text, str) else []
+    return [(record, index, text) for index, text in enumerate(blocks) if text.strip()]
+
+def _turn_for_ingest(live):
+    turn = live.get('turn') if isinstance(live.get('turn'), dict) else None
+    cid = turn.get('capture_id') if turn else None
+    rec = read_turn(cid) if isinstance(cid, str) else None
+    if rec is None:
+        cur = read_current()
+        rec = read_turn(cur.get('capture_id')) if isinstance(cur, dict) else None
+    return rec
+
+def _drop_final_duplicate(rec, final_body):
+    final_redacted = clip_redacted(final_body)[0]
+    kept = [item for item in rec.get('interim') or [] if isinstance(item, dict)]
+    # Only the final transcript segment can be the streaming form of Stop's final body.
+    # Earlier repeated text is real conversation history and must survive.
+    for item in kept[-1:]:
+        rel = payload_rel(rec['capture_id'], 'm%03d' % int(item.get('n') or 0))
+        try:
+            with open(os.path.join(root, rel), encoding='utf-8') as stream:
+                text = stream.read(TURN_TEXT_MAX + 1)
+        except OSError:
+            return
+        if text == final_redacted or text in final_redacted:
+            try:
+                os.remove(os.path.join(root, rel))
+            except OSError:
+                pass
+            kept.remove(item)
+    rec['interim'] = kept
+
+TRANSCRIPT_ROOT = os.path.realpath(os.path.expanduser('~/.claude/projects'))
+
+def _fd_path(fd):
+    # The path of the OPENED descriptor, not of the name we were given.
+    getpath = getattr(fcntl, 'F_GETPATH', None)
+    try:
+        if getpath is not None:
+            raw = fcntl.fcntl(fd, getpath, bytes(1024))
+            return os.fsdecode(raw.split(b'\0', 1)[0])
+        return os.readlink('/proc/self/fd/%d' % fd)
+    except OSError:
+        return None
+
+def _open_transcript(path):
+    # R2 trust model: a regular file owned by this user, under ~/.claude/projects, opened
+    # without following a final symlink, with containment and identity proved on the opened
+    # descriptor. Anything else is refused (fail closed: no interim text is ingested).
+    if not os.path.isabs(path):
+        return None
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        real = _fd_path(fd)
+        if (stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and real
+                and os.path.dirname(real) != real
+                and os.path.commonpath([real, TRANSCRIPT_ROOT]) == TRANSCRIPT_ROOT
+                and real != TRANSCRIPT_ROOT):
+            return fd, st
+    except (OSError, ValueError):
+        pass
+    os.close(fd)
+    return None
+
+def _ingest_transcript(live, final_body=None):
+    if not live.get('caps', {}).get('mid_text'):
+        return
+    path = data.get('transcript_path')
+    if not isinstance(path, str) or not path:
+        return
+    started = time.monotonic()
+    opened = _open_transcript(path)
+    if opened is None:
+        live['tx'] = {'state': 'unreadable', 'path': path, 'dev': None, 'ino': None,
+                      'offset': 0, 'at': _event_at(), 'dropped': 0}
+        return
+    fd, st = opened
+    tx = live.get('tx') if isinstance(live.get('tx'), dict) else {}
+    rotated = tx.get('path') != path or tx.get('dev') != st.st_dev or tx.get('ino') != st.st_ino
+    if rotated:
+        turn = live.get('turn') if isinstance(live.get('turn'), dict) else {}
+        born = _epoch(turn.get('started_at')) or time.time()
+        offset = 0 if st.st_mtime >= born else st.st_size
+        tx = {'state': 'ok', 'path': path, 'dev': st.st_dev, 'ino': st.st_ino,
+              'offset': offset, 'at': _event_at(), 'dropped': 0}
+    offset = min(max(0, int(tx.get('offset') or 0)), st.st_size)
+    try:
+        os.lseek(fd, offset, os.SEEK_SET)
+        chunk = os.read(fd, min(TRANSCRIPT_READ_MAX, max(0, st.st_size - offset)))
+    finally:
+        os.close(fd)
+    rec = _turn_for_ingest(live)
+    consumed = 0
+    while rec is not None and consumed < len(chunk) and time.monotonic() - started < TRANSCRIPT_BUDGET_S:
+        end = chunk.find(b'\n', consumed)
+        if end < 0:
+            break
+        line_offset = offset + consumed
+        for record, block_index, text in _text_blocks(chunk[consumed:end], data.get('session_id')):
+            interim = [x for x in rec.get('interim') or [] if isinstance(x, dict)]
+            key = _interim_key(record, line_offset, block_index)
+            if any(x.get('key') == key for x in interim):
+                continue
+            shown, state, nbytes, _ = clip_redacted(text)
+            used = sum(int(x.get('bytes') or 0) for x in interim)
+            if len(interim) >= INTERIM_MAX or used + nbytes > INTERIM_BYTES_MAX:
+                rec['interim_dropped'] = int(rec.get('interim_dropped') or 0) + 1
+                tx['dropped'] = int(tx.get('dropped') or 0) + 1
+                continue
+            n = max([int(x.get('n') or 0) for x in interim] + [0]) + 1
+            os.makedirs(PDIR, exist_ok=True)
+            rel = payload_rel(rec['capture_id'], 'm%03d' % n)
+            write_private(os.path.join(root, rel), shown)
+            at = record.get('timestamp') or record.get('created_at') or _event_at()
+            interim.append({'n': n, 'key': key, 'at': at, 'bytes': nbytes, 'state': state,
+                            'sha': hashlib.sha256(shown.encode('utf-8')).hexdigest()})
+            rec['interim'] = interim
+        consumed = end + 1
+    tx.update(path=path, dev=st.st_dev, ino=st.st_ino, offset=offset + consumed,
+              at=_event_at(), state='backlog' if offset + consumed < st.st_size else 'ok')
+    live['tx'] = tx
+    if rec is not None:
+        if final_body is not None:
+            _drop_final_duplicate(rec, final_body)
+        rec['updated_at'] = _event_at()
+        atomic(turn_path(rec['capture_id']), rec)
+
+def _notification_id(prompt):
+    for pattern in (r'<task-notification>.*?\btask[_-]?id[=:" ]+([A-Za-z0-9._-]+)',
+                    r'\bbackgroundTaskId[=:" ]+([A-Za-z0-9._-]+)'):
+        match = re.search(pattern, prompt or '', re.I | re.S)
+        if match:
+            return match.group(1)
+    return None
+
+def update_live(ev, capture_id=None, final_body=None):
+    if not (LIVE_ENABLED and EXACT) or CHILD_TOOL_EVENT:
+        return
+    with turn_lock(10):
+        live = _read_live()
+        native = data.get('session_id')
+        same_identity = (live.get('agent') == agent
+                         and bool(native) and live.get('native_session_id') == native)
+        turn = live.get('turn') if isinstance(live.get('turn'), dict) else {}
+        turn_rec = read_turn(turn.get('capture_id')) if turn.get('capture_id') else None
+        open_authorized = bool(turn_rec and turn_rec.get('state') == 'working'
+                               and turn_rec.get('provider') in (None, agent)
+                               and same_identity)
+        inflight_all = [x for x in live.get('inflight') or [] if isinstance(x, dict)]
+        completion_id = (data.get('agent_id') if ev == 'subagentstop' else
+                         data.get('tool_use_id') if ev == 'posttooluse' else
+                         _notification_id(data.get('prompt') or '') if ev == 'userpromptsubmit' else None)
+        tracked_completion = bool(same_identity and completion_id and any(
+            x.get('id') == completion_id for x in inflight_all))
+        tracked_tool_completion = bool(same_identity and completion_id and any(
+            x.get('id') == completion_id for x in live.get('tools_open') or []))
+        if ev in ('pretooluse', 'subagentstart') and not open_authorized:
+            return
+        if ev == 'posttooluse' and not (open_authorized or tracked_tool_completion):
+            return
+        if ev == 'subagentstop' and not tracked_completion:
+            return
+        if ev == 'userpromptsubmit' and completion_id and not tracked_completion:
+            return
+        if ev in ('userpromptsubmit', 'stop') and not same_identity:
+            live = _live_default()
+            live['native_session_id'] = native
+        now = _event_at()
+        before_expiry = [x for x in live.get('inflight') or [] if isinstance(x, dict)]
+        inflight = [x for x in before_expiry
+                    if time.time() - (_epoch(x.get('last_seen_at') or x.get('started_at')) or 0)
+                    <= INFLIGHT_MAX_S]
+        if len(before_expiry) > len(inflight):
+            live['inflight_expired'] = int(live.get('inflight_expired') or 0) + len(before_expiry) - len(inflight)
+        live['inflight'] = inflight
+        if ev == 'userpromptsubmit':
+            _ingest_transcript(live)
+            prompt = data.get('prompt') or ''
+            nid = _notification_id(prompt)
+            if nid:
+                live['inflight'] = [x for x in inflight if x.get('id') != nid]
+            rec = read_turn(capture_id) if capture_id else None
+            live['turn'] = ({'capture_id': capture_id, 'origin': rec.get('origin'),
+                             'harness_tag': next((tag for tag in WORK_HARNESS_TAGS
+                                                  if prompt.lstrip().startswith('<' + tag)), None),
+                             'started_at': rec.get('started_at'), 'state': rec.get('state')}
+                            if rec else None)
+            live['tools_open'] = []
+        elif ev == 'pretooluse':
+            _ingest_transcript(live)
+            live['tools_open'] = (live.get('tools_open') or [])[-15:] + [{
+                'id': data.get('tool_use_id'), 'tool': data.get('tool_name') or '',
+                'summary': _tool_summary(), 'started_at': now}]
+        elif ev == 'posttooluse':
+            _ingest_transcript(live)
+            tid, tool = data.get('tool_use_id'), data.get('tool_name') or ''
+            opened = list(live.get('tools_open') or [])
+            match = next((x for x in reversed(opened)
+                          if (tid and x.get('id') == tid) or (not tid and x.get('tool') == tool)), None)
+            if match:
+                opened.remove(match)
+            live['tools_open'] = opened
+            live['last_tool'] = {'tool': tool, 'summary': _tool_summary(), 'ended_at': now}
+            ti = data.get('tool_input') if isinstance(data.get('tool_input'), dict) else {}
+            response = data.get('tool_response') if isinstance(data.get('tool_response'), dict) else {}
+            requested = bool(ti.get('run_in_background'))
+            launch_id = response.get('backgroundTaskId')
+            requested_cap = bool((live.get('caps', {}).get('bg_commands') or {}).get('requested'))
+            if requested and isinstance(launch_id, str) and requested_cap:
+                live['inflight'].append({'id': launch_id, 'kind': 'background',
+                                         'label': snip(stringify_cmd(ti.get('command')), 80),
+                                         'started_at': now, 'last_seen_at': now})
+            elif requested or response.get('isBackgrounded'):
+                live['untracked_bg'] = {'kind': 'background command', 'at': now}
+        elif ev == 'subagentstart':
+            _ingest_transcript(live)
+            aid = data.get('agent_id')
+            if aid and live.get('caps', {}).get('subagents'):
+                live['inflight'].append({'id': aid, 'kind': 'agent',
+                                         'label': snip(str(data.get('agent_type') or 'agent'), 80),
+                                         'started_at': now, 'last_seen_at': now})
+        elif ev == 'subagentstop':
+            _ingest_transcript(live)
+            aid = data.get('agent_id')
+            if aid and live.get('agent') == agent and live.get('native_session_id') == native:
+                live['inflight'] = [x for x in live['inflight'] if x.get('id') != aid]
+        elif ev == 'stop':
+            _ingest_transcript(live, final_body=final_body or '')
+            live['tools_open'] = []
+            rec = read_turn(capture_id) if capture_id else None
+            live['turn'] = ({'capture_id': capture_id, 'origin': rec.get('origin'),
+                             'harness_tag': (live.get('turn') or {}).get('harness_tag'),
+                             'started_at': rec.get('started_at'), 'state': rec.get('state')}
+                            if rec else None)
+        live['last_event'] = {'name': ev, 'at': now}
+        _write_live(live)
 
 def backed_dispatch_ids(raw_ids):
     # Only markers backed by a cc-dispatch/1 record for THIS physical pane-0 session. Every
@@ -717,6 +1075,8 @@ def fire_watch_check(ev):
 # rows; a per-pane filename would reintroduce the LWW collapse. agent is 'claude' here; the
 # --codex adapter (Step 7) sets it to 'codex' and supplies turn_id for native correlation.
 if role != 'orchestrator':
+    if event in ('pretooluse', 'subagentstart', 'subagentstop'):
+        done()
     native_tid = data.get('turn_id') if (agent == 'codex' and data.get('turn_id')) else None
     if event == 'userpromptsubmit':
         prompt = data.get('prompt', '') or ''
@@ -862,6 +1222,10 @@ if event == 'userpromptsubmit':
             capture = turn_prompt(prompt, raw)
         except Exception:
             capture = None      # fail-open: the legacy prompt record below is unaffected
+        try:
+            update_live('userpromptsubmit', capture_id=capture)
+        except Exception:
+            pass
     atomic(os.path.join(adir, f'prompt.{session}.json'),
            envelope('dispatch-accept',
                     {'dispatch_id': (ids[0] if ids else (raw[0] if raw else None)),
@@ -888,6 +1252,10 @@ elif event == 'stop':
             stop_capture = turn_stop(body, is_q, q_text)
         except Exception:
             stop_capture = None
+        try:
+            update_live('stop', capture_id=stop_capture, final_body=body)
+        except Exception:
+            pass
     try:
         with open(os.path.join(adir, f'prompt.{session}.json')) as f:
             parent_prompt = json.load(f)
@@ -994,6 +1362,16 @@ elif event == 'posttooluse':
             os.replace(pf, os.path.join(arch, os.path.basename(pf) + '.resolved.' + ts))
     except (OSError, ValueError):
         pass
+    try:
+        update_live('posttooluse')
+    except Exception:
+        pass
+elif event in ('pretooluse', 'subagentstart', 'subagentstop'):
+    try:
+        update_live(event)
+    except Exception:
+        pass
+    done()
 elif event == 'notification':
     atomic(os.path.join(adir, f'notify.{session}.json'),
            envelope('notification',

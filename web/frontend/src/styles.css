@@ -158,6 +158,15 @@ code, pre { font-family: var(--font-mono); }
 .bubble-owner { background: var(--me); color: var(--meText); border-radius: var(--r-16) var(--r-16) 4px var(--r-16);
   padding: 12px 16px; line-height: 1.5; }
 .message.asking .bubble { font-size: var(--fs-16); }
+.message-interim { max-width: 100%; }
+.interim { min-width: 0; color: var(--muted); }
+.interim > summary { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  cursor: pointer; list-style: none; font-size: var(--fs-13); }
+.interim > summary::-webkit-details-marker { display: none; }
+.interim > summary::before { content: "› "; }
+.interim[open] > summary::before { content: "⌄ "; }
+.interim-body { margin-top: 8px; color: var(--text); font-size: var(--fs-14); line-height: 1.5; }
+.conversation-freshness { margin: -4px 0 0; color: var(--muted); font-size: var(--fs-12); }
 .open-meta { margin: 0; font-size: var(--fs-12); font-weight: 600; color: var(--warn); }
 .open-items { display: flex; flex-direction: column; gap: 16px; }
 .open-item { display: flex; flex-direction: column; gap: 6px; max-width: 86%; }

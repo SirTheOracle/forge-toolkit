@@ -22,7 +22,12 @@ export function makeCard(key: string, over: Partial<SessionCard> = {}): SessionC
 }
 
 export function orchestrator(summary: Partial<OrchestratorView["summary"]> = {}, extra: Partial<OrchestratorView> = {}): OrchestratorView {
-  return { summary: { state: "working", activity: "Working.", progress: null, latest_update: null, awaiting_owner: [],
+  const state = summary.state ?? "working";
+  const activity = summary.activity ?? "Working.";
+  const live = summary.live ?? { state, line: activity, since: null, kind: "none" as const, in_flight_count: 0,
+    observed_at: null, observed_by: "records" as const, unknown_reason: null, text_as_of: null,
+    conversation: "current" as const, conversation_note: "" };
+  return { summary: { state, activity, live, progress: null, latest_update: null, awaiting_owner: [],
       queued_count: 0, evidence_at: null, fresh: true, evidence: "exact", ...summary },
     transcript_messages: 0, transcript_coverage: "complete", transcript_coverage_note: "Beginning of this session.",
     transcript_revision: "r1", collection: "ok", ...extra };
@@ -66,7 +71,7 @@ export function makeReceipt(over: Partial<OperationReceipt> = {}): OperationRece
 }
 
 export function makeMessage(id: string, role: TranscriptMessage["role"], text: string, over: Partial<TranscriptMessage> = {}): TranscriptMessage {
-  return { message_id: id, role, sender_label: null, text, text_state: "full", occurred_at: "2026-12-04T11:30:00Z",
+  return { message_id: id, kind: "message", role, sender_label: null, text, text_state: "full", occurred_at: "2026-12-04T11:30:00Z",
     time_uncertain: false, order_uncertain: false, turn_id: null, dispatch_ids: [], origin: "terminal", delivery: null,
     association: "proved", turn_state: "complete", identity: "exact", sort_key: id, ...over };
 }

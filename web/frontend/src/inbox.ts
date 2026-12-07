@@ -40,6 +40,7 @@ export interface InboxRow {
 export const STATE_WORD: Record<Status, string> = {
   queued: "queued",
   working: "working",
+  waiting_work: "waiting on background work",
   waiting_owner: "waiting for you",
   waiting_terminal: "waiting in the terminal",
   idle: "idle",

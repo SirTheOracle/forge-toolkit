@@ -34,6 +34,7 @@ export default defineConfig({
     reuseExistingServer: false,
     timeout: 120_000,
     env: {
+      HOME: process.cwd() + "/.e2e-checkout/home",
       FORGE_WEB_E2E_PORT: PORT,
       FORGE_WEB_ALLOW_TEST_OVERRIDES: "1",
       FORGE_WATCH_TRIGGER: "0",

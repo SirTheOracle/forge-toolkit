@@ -551,6 +551,32 @@ printf 'small\n' > "$GFWC/launchd.err"          # under cap
 FORGE_WATCH_ROOTS_FILE="$GRF" FORGE_TMUX_LIST="$GTSV" FORGE_WATCH_CACHE_DIR="$GFWC" "$FORGE" gc >/dev/null
 [ "$(stat -f%z "$GFWC/launchd.out")" -eq 0 ] && ok "gc truncates launchd.out past 10MB cap" || bad "launchd.out not truncated"
 [ -s "$GFWC/launchd.err" ] && ok "gc leaves under-cap launchd.err alone" || bad "launchd.err wrongly truncated"
+# Live-activity interim payloads (final-plan unchanged-path row "gc_root"): (a) survivor,
+# (b) reclaim, (c) unindexed, (d) unrelated payload TTL unchanged, (e) live record ages out.
+G3="$WORK/gcroot3"; mkdir -p "$G3/.dev/attention/payloads" "$G3/.dev/attention/turns"
+CS=t20260101T000000000000Z-0000000a; CE=t20260101T000000000000Z-0000000b
+for c in $CS $CE; do
+  printf '{"schema":"cc-orchestrator-turn/1","capture_id":"%s","interim":[{"n":1},{"n":2},{"n":3}]}' "$c" \
+    > "$G3/.dev/attention/turns/turn.$c.json"
+  for n in 001 002 003; do echo i > "$G3/.dev/attention/payloads/turn.$c.m$n.txt"; touch -t $OLD "$G3/.dev/attention/payloads/turn.$c.m$n.txt"; done
+done
+touch -t $OLD "$G3/.dev/attention/turns/turn.$CE.json"                       # expired owner
+echo x > "$G3/.dev/attention/payloads/turn.$CS.m009.txt"; touch -t $OLD "$G3/.dev/attention/payloads/turn.$CS.m009.txt"
+echo p > "$G3/.dev/attention/payloads/misc-old.txt"; touch -t $OLD "$G3/.dev/attention/payloads/misc-old.txt"
+echo p > "$G3/.dev/attention/payloads/misc-new.txt"
+echo '{}' > "$G3/.dev/attention/turns/live.s-old.json"; touch -t $OLD "$G3/.dev/attention/turns/live.s-old.json"
+echo '{}' > "$G3/.dev/attention/turns/live.s-new.json"
+GRF3="$WORK/gc-roots3"; printf '%s\n' "$G3" > "$GRF3"; GTSV3="$WORK/gc3.tsv"; : > "$GTSV3"
+FORGE_WATCH_ROOTS_FILE="$GRF3" FORGE_TMUX_LIST="$GTSV3" FORGE_WATCH_CACHE_DIR="$GFWC" "$FORGE" gc >/dev/null
+ls "$G3/.dev/attention/payloads/turn.$CS.m00"[123].txt >/dev/null 2>&1 && [ "$(ls "$G3/.dev/attention/payloads/turn.$CS.m00"[123].txt | wc -l | tr -d ' ')" = 3 ] \
+  && ok "gc: a surviving turn keeps its indexed interim payloads" || bad "gc deleted a surviving turn's interim payload"
+[ ! -f "$G3/.dev/attention/turns/turn.$CE.json" ] && ! ls "$G3/.dev/attention/payloads/turn.$CE".m*.txt >/dev/null 2>&1 \
+  && ok "gc: an expired turn's interim payloads are reclaimed with it" || bad "gc kept an expired turn's interims"
+[ ! -f "$G3/.dev/attention/payloads/turn.$CS.m009.txt" ] && ok "gc: an unindexed interim payload of a surviving turn is deleted" || bad "gc kept an unindexed interim"
+[ ! -f "$G3/.dev/attention/payloads/misc-old.txt" ] && [ -f "$G3/.dev/attention/payloads/misc-new.txt" ] \
+  && ok "gc: unrelated payload TTL unchanged (old deleted, fresh kept)" || bad "gc changed unrelated payload retention"
+[ ! -f "$G3/.dev/attention/turns/live.s-old.json" ] && [ -f "$G3/.dev/attention/turns/live.s-new.json" ] \
+  && ok "gc: live record ages out at the ordinary TTL" || bad "gc live-record retention wrong"
 
 echo "── forge ask: session-scope event + secret redaction ──"
 new_root a1
@@ -1832,5 +1858,12 @@ import sys
 blob = sys.argv[1]
 assert "/turns/" not in blob and "cc-orchestrator-turn" not in blob and "orchestrator-current" not in blob
 PY
+
+echo "── live activity G1/G2 focused tests ──"
+if python3 "$ROOT/tests/forge-cc/test_live_activity.py" -v; then
+  ok "T-LA focused live-record, transcript, fail-open and worker-noop cases"
+else
+  bad "T-LA focused live-record, transcript, fail-open and worker-noop cases"
+fi
 
 echo "═══ PASS: $PASS  FAIL: $FAIL ═══"; [ "$FAIL" -eq 0 ]

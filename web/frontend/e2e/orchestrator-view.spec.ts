@@ -111,3 +111,63 @@ test("Pause and Stop are in the header, and Details holds the diagnostics", asyn
   await expandDiagnostics(page);
   await expect(page.getByRole("heading", { name: "Stage facts" })).toBeVisible();
 });
+
+test("activity is one live line and interims are one expandable line each", async ({ page }) => {
+  removeAsk("alpha");
+  await open(page);
+  fixtureCli("turn-start", "--name", "forge-e2e", "--text", "work request");
+  fixtureCli("tool-start", "--name", "forge-e2e", "--summary", "pytest -q");
+  await expect(page.locator(".stage-line")).toContainText("Running a command: pytest -q", { timeout: 5000 });
+  const before = await page.locator(".transcript-list > li").count();
+  fixtureCli("interim", "--name", "forge-e2e", "--key", "one", "--text", "First update\n\nFull first body");
+  fixtureCli("interim", "--name", "forge-e2e", "--key", "two", "--text", "Second update\n\nFull second body");
+  await expect(page.locator("details.interim")).toHaveCount(2, { timeout: 5000 });
+  expect(await page.locator(".transcript-list > li").count()).toBe(before + 2);
+  const first = page.locator("details.interim").first();
+  await expect(first).not.toHaveAttribute("open");
+  await first.locator("summary").click();
+  await expect(first).toHaveAttribute("open", "");
+  await expect(first.getByText("Full first body")).toBeVisible();
+});
+
+test("the open turn states its as-of time and final completion becomes newest", async ({ page }) => {
+  removeAsk("alpha");
+  await open(page);
+  fixtureCli("turn-start", "--name", "forge-e2e", "--text", "work request");
+  fixtureCli("interim", "--name", "forge-e2e", "--key", "preview", "--text", "Preview update");
+  await expect(page.getByText(/messages shown as of/)).toBeVisible({ timeout: 5000 });
+  fixtureCli("turn-complete", "--name", "forge-e2e", "--text", "Newest final response");
+  await expect(page.getByText(/messages shown as of/)).toHaveCount(0, { timeout: 5000 });
+  const rows = page.locator(".transcript-list > li");
+  await expect(rows.last()).toContainText("Newest final response");
+});
+
+test("a real transcript tail append previews then closes without a duplicate", async ({ page }) => {
+  removeAsk("alpha");
+  await open(page);
+  fixtureCli("turn-start", "--name", "forge-e2e", "--text", "tail request");
+  fixtureCli("tail-append", "--name", "forge-e2e", "--key", "tail-one", "--text", "Live tail update");
+  await expect(page.locator("details.interim summary", { hasText: "Live tail update" })).toBeVisible({ timeout: 5000 });
+  await expect(page.locator("details.interim")).toHaveCount(1);
+  fixtureCli("turn-complete", "--name", "forge-e2e", "--text", "Final after tail");
+  await expect(page.getByText("Live tail update")).toHaveCount(0, { timeout: 5000 });
+  await expect(page.locator(".transcript-list > li", { hasText: "Final after tail" })).toHaveCount(1);
+});
+
+test("session view, fleet card and inbox agree on background work", async ({ page }) => {
+  removeAsk("alpha");
+  await page.goto("/");
+  await page.getByRole("button", { name: /^forge-e2e/ }).click();
+  fixtureCli("agent-start", "--name", "forge-e2e", "--label", "digest agent");
+  await expect(page.locator(".stage-line")).toContainText("Waiting on background work", { timeout: 5000 });
+  await expect(page.getByRole("region", { name: "Running without you" }).getByRole("button", { name: /waiting on background work/i })).toBeVisible();
+  const fleet = await (await page.request.get("/api/fleet")).json();
+  expect(fleet.sessions[0].status).toBe("waiting_work");
+});
+
+test("auto-background fallback remains Idle and states the accepted limit", async ({ page }) => {
+  removeAsk("alpha");
+  await open(page);
+  fixtureCli("untracked-background", "--name", "forge-e2e");
+  await expect(page.locator(".stage-line")).toContainText(/Idle.*not tracked/i, { timeout: 5000 });
+});

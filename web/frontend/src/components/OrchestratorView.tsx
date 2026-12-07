@@ -13,25 +13,50 @@ import { useStickToBottom } from "../hooks/useStickToBottom";
 const STATE_LABEL: Record<OrchestratorView["summary"]["state"], string> = {
   queued: "Queued",
   working: "Working",
+  waiting_work: "Waiting on background work",
   waiting_owner: "Waiting for you",
   waiting_terminal: "Waiting for you in the terminal",
   idle: "Idle",
   unknown: "Status unconfirmed",
 };
 
-/** One 12px line where the mockup has its stage bar: state word, stage, progress text, freshness.
- * No segments and no "n of N" (plan §3.4 item 2). Every string is a text node. */
-export function StageLine({ view, stage }: { view: OrchestratorView | null | undefined; stage: StageFacts }) {
+function elapsed(since: string | null, now: string): string | null {
+  if (!since) return null;
+  const start = Date.parse(since);
+  const end = Date.parse(now);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return null;
+  const seconds = Math.floor((end - start) / 1000);
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  return minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
+
+/** One live status line. Tool, agent, command and worker activity never create transcript rows. */
+export function StageLine({ view, stage, generatedAt }: {
+  view: OrchestratorView | null | undefined; stage: StageFacts; generatedAt?: string;
+}) {
   if (!view) return <p className="stage-line unknown">Orchestrator status unavailable for this session.</p>;
   const s = view.summary;
+  const live = s.live;
+  const idleDetail = s.state === "idle" && /not tracked|returned, not yet picked up/i.test(live.line);
+  const liveState = s.state === "working" || s.state === "waiting_work"
+    || (s.state === "unknown" && live.unknown_reason !== null) || idleDetail;
+  const liveLine = idleDetail
+    ? live.line.replace(/^Idle(?: · last turn complete)?\.?\s*·?\s*/i, "")
+    : live.line;
   const source = s.progress ? /\s*\(([^()]+)\)\s*$/.exec(s.progress.text) : null;
   const progress = s.progress ? s.progress.text.replace(/\s*\([^()]+\)\s*$/, "") : null;
+  const duration = generatedAt ? elapsed(live.since, generatedAt) : null;
   return (
     <p className={`stage-line stage-${s.state}`}>
       <strong className="stage-state">{STATE_LABEL[s.state]}</strong>
       {stage.session_pending_stage && <span> · {stage.session_pending_stage}</span>}
-      {progress && <span title={source ? `Source: ${source[1]}` : undefined}> · {progress}</span>}
-      {s.progress && !s.progress.fresh && <span> · not recently confirmed</span>}
+      {liveState ? <span> · {liveLine}{duration ? ` · ${duration}` : ""}</span> : (
+        <>
+          {progress && <span title={source ? `Source: ${source[1]}` : undefined}> · {progress}</span>}
+          {s.progress && !s.progress.fresh && <span> · not recently confirmed</span>}
+        </>
+      )}
       {s.evidence !== "exact" && (
         <span> · {s.evidence === "legacy" ? "limited evidence (legacy records)" : "no orchestrator turn recorded yet"}</span>
       )}
@@ -138,8 +163,9 @@ const DELIVERY_LABEL: Record<string, string> = {
 
 function MessageItem({ m, now, asking }: { m: TranscriptMessage; now: string; asking: boolean }) {
   const age = relativeAge(m.occurred_at, now);
+  const firstLine = m.text.split(/\r?\n/, 1)[0] || "Intermediate update";
   return (
-    <li className={`message message-${m.role}${asking ? " asking" : ""}`}>
+    <li className={`message message-${m.role}${asking ? " asking" : ""}${m.kind === "interim" ? " message-interim" : ""}`}>
       <div className="message-head">
         <span className={asking ? "speaker open-meta" : "speaker"}>{asking ? "Orchestrator is asking" : speaker(m)}</span>
         {" "}
@@ -151,7 +177,12 @@ function MessageItem({ m, now, asking }: { m: TranscriptMessage; now: string; as
           {m.turn_state === "incomplete" && m.role === "owner" ? " · turn did not complete cleanly" : ""}
         </span>
       </div>
-      {m.text ? <div className={`bubble bubble-${m.role}`}><RichText text={m.text} /></div> : null}
+      {m.text && m.kind === "interim" ? (
+        <details className="interim">
+          <summary>{firstLine}</summary>
+          <div className="interim-body"><RichText text={m.text} /></div>
+        </details>
+      ) : m.text ? <div className={`bubble bubble-${m.role}`}><RichText text={m.text} /></div> : null}
       {m.text_state === "truncated" && <p className="provenance">Clipped to 64 KiB; the remainder was not retained.</p>}
       {m.text_state === "snippet" && <p className="provenance">Only a short snippet was recorded.</p>}
       {m.text_state === "unavailable" && <p className="stale">Message text unavailable.</p>}
@@ -182,6 +213,7 @@ export function TranscriptPanel({ detail, hidden = false }: { detail: SessionDet
   const newest = useQuery({
     queryKey: ["transcript", sessionKey, revision],
     queryFn: () => getTranscript(sessionKey),
+    placeholderData: (previous) => previous,
     staleTime: Infinity, refetchInterval: false, refetchOnWindowFocus: false, retry: false,
   });
   const [older, setOlder] = useState<TranscriptMessage[]>([]);
@@ -250,6 +282,14 @@ export function TranscriptPanel({ detail, hidden = false }: { detail: SessionDet
         <ol className="transcript-list">
           {messages.map((m) => <MessageItem key={m.message_id} m={m} now={detail.generated_at} asking={askingIds.has(m.message_id)} />)}
         </ol>
+        {view && view.summary.live.conversation !== "current" && (
+          <p className="conversation-freshness">
+            {view.summary.live.conversation_note || "Turn in progress"}
+            {view.summary.live.text_as_of
+              ? ` · messages shown as of ${new Date(view.summary.live.text_as_of).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`
+              : ""}
+          </p>
+        )}
         <OpenItems detail={detail} matched={matched} />
       </div>
     </div>

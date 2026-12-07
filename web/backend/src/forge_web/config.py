@@ -288,6 +288,7 @@ class Config:
     mutations_enabled_at_launch: bool
     allow_test_overrides: bool
     inherited_overrides: tuple[tuple[str, str], ...]
+    transcript_roots: tuple[Path, ...]
 
 
 def _require_under(child: Path, parent: Path, what: str) -> Path:
@@ -437,6 +438,10 @@ def load(env: dict[str, str] | None = None) -> Config:
         mutations_enabled_at_launch=env.get("FORGE_WEB_MUTATIONS_ENABLED", "1") == "1",
         allow_test_overrides=allow_overrides,
         inherited_overrides=tuple(inherited),
+        # R2: the preview reads only Claude Code's own transcripts (Codex has no preview, M12).
+        transcript_roots=(
+            Path(env.get("HOME", str(Path.home()))).expanduser().resolve() / ".claude" / "projects",
+        ),
     )
 
 

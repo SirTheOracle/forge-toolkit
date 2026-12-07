@@ -20,9 +20,10 @@ import os
 import re
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
-from . import readers
+from . import readers, transcript_tail
 from .discovery import LiveSession
 from .handles import HandleError, HandleTable
 from .models import (
@@ -33,6 +34,7 @@ from .models import (
     FeedEntry,
     FeedSource,
     LatestUpdate,
+    OrchestratorActivity,
     OrchestratorSummary,
     OrchestratorView,
     StageFacts,
@@ -52,7 +54,13 @@ OLDER_PAGE_BYTES = 512 * 1024
 MESSAGE_TEXT_MAX = 64 * 1024
 SUMMARY_EXCERPT_BYTES = 4 * 1024
 RECORD_MAX = 64 * 1024             # a turn/current/dispatch/prompt/stop/perm record is small
-LIVENESS_S = 600                   # plan Step 5.3: ten minutes
+LIVENESS_S = 600
+TOOL_OPEN_MAX_S = 900              # G0 M13: unmeasured default
+INFLIGHT_MAX_S = 7200              # G0 M13: unmeasured default
+STAGE_WAIT_MAX_S = 1800            # G0 M13: measured stall-table maximum
+CAP_PANE_CHURN = False              # G0 M8: status-line part not measured
+AGENT_EXIT_SHELLS = frozenset(("zsh",))  # G0 M9
+WORK_HARNESS_TAGS = frozenset(("agent-message", "task-notification"))  # G0 M10 fallback
 TURN_NAMES_PER_TICK = 64
 ATTENTION_NAMES_PER_TICK = 128
 INDEX_MAX = 2000                   # per physical session; the coverage note says when it bites
@@ -188,6 +196,9 @@ class Published:
     root: str
     items: tuple[_Item, ...]
     revision: str
+    live: dict[str, Any] | None
+    preview_dropped: bool
+    preview_as_of: str | None
     coverage: str                    # complete | retained | loading
     coverage_note: str
     epoch: int                       # index generation; a cursor from another epoch is refused
@@ -208,6 +219,7 @@ class Published:
 @dataclass
 class ConversationIndex:
     session: LiveSession
+    transcript_roots: tuple[Path, ...] = ()
     turns: dict[str, dict[str, Any]] = field(default_factory=dict)     # filename -> record
     dispatches: dict[str, dict[str, Any]] = field(default_factory=dict)
     perms: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -219,6 +231,7 @@ class ConversationIndex:
     cap_hit: bool = False
     epoch: int = field(default_factory=time.monotonic_ns)
     published: Published | None = None
+    preview_cursor: transcript_tail.Cursor | None = None
     #: Plan Step 7 "store only the latest corroborated milestones per run": the newest
     #: session-proved bridge DISPATCH / CALLBACK per (slug, stage, kind), so stage progress
     #: survives the bounded diagnostic feed rotating the event out.
@@ -280,7 +293,28 @@ class ConversationIndex:
         prompt = self._lww(adir, "prompt")
         stop = self._lww(adir, "stop")
         notify = self._lww(adir, "notify")
-        self.published = self._build(current, prompt, stop, notify)
+        live = None
+        live_path = os.path.join(tdir, "live.%s.json" % inc_key(
+            os.path.realpath(s.root), s.name, s.session_id, s.created))
+        live_state, live_record = _read_record(live_path)
+        if (live_state == "ok" and isinstance(live_record, dict)
+                and live_record.get("schema") == "cc-orchestrator-live/1"
+                and live_record.get("kind") == "orchestrator-live"
+                and identity_of(live_record, s, "updated_at") == "exact"):
+            live = live_record
+        open_capture = (current or {}).get("capture_id") if (current or {}).get("state") == "working" else None
+        live_capture = ((live or {}).get("turn") or {}).get("capture_id")
+        if live is not None and open_capture and live_capture == open_capture:
+            open_turn = self.turns.get("turn.%s.json" % open_capture) or {}
+            verified_native = open_turn.get("native_session_id")
+            self.preview_cursor = transcript_tail.read(
+                self.preview_cursor, live, self.transcript_roots, capture_id=open_capture,
+                native_session_id=verified_native if isinstance(verified_native, str) else None)
+        else:
+            self.preview_cursor = None
+        self.published = self._build(current, prompt, stop, notify, live)
+        if (current or {}).get("state") != "working":
+            self.preview_cursor = None
         return self.published
 
     def note_milestones(self, entries: list[FeedEntry]) -> list[FeedEntry]:
@@ -390,7 +424,7 @@ class ConversationIndex:
         path = os.path.join(self.session.root, rel)
         return rel if readers.contained(self.session.root, path) else None
 
-    def _build(self, current, prompt, stop, notify) -> Published:
+    def _build(self, current, prompt, stop, notify, live) -> Published:
         s = self.session
         turns = sorted(self.turns.values(), key=lambda r: (_epoch(r.get("started_at")) or 0.0,
                                                           r.get("capture_id")))
@@ -441,8 +475,6 @@ class ConversationIndex:
 
         for t in turns:
             origin = t.get("origin")
-            if origin == "harness" and not (t.get("state") == "complete" and t.get("assistant_payload")):
-                continue               # rule 6: a notification with no reply is not conversation
             # Operator decision O6 (2026-12-03): the REPLY of a notification-started turn is shown
             # as an unpaired orchestrator message. The notification text itself is never stored
             # as owner text (the hook writes no owner payload for it) and is never shown.
@@ -462,6 +494,33 @@ class ConversationIndex:
                     origin="terminal", delivery=None, association="proved",
                     turn_state=t.get("state"), identity="exact",
                     material="o|%s|%s|%s" % (cid, t.get("state"), t.get("owner_bytes"))))
+            for segment in t.get("interim") or []:
+                if not isinstance(segment, dict) or not isinstance(segment.get("n"), int):
+                    continue
+                n = segment["n"]
+                key = str(segment.get("key") or "")
+                expected = "turn.%s.m%03d.txt" % (cid, n)
+                rel = self._payload_ok(os.path.join(PAYLOAD_DIR, expected), expected)
+                if rel is None:
+                    missing_bodies += 1
+                    continue
+                when = _epoch(segment.get("at")) or started or 0.0
+                if started is not None:
+                    when = max(when, started)
+                done_at = _epoch(t.get("completed_at"))
+                if done_at is not None:
+                    when = min(when, done_at)
+                items.append(_Item(
+                    message_id="t:%s:m:%s" % (cid, key), role="orchestrator", sender_label=None,
+                    payload_rel=rel, inline_text=None, text_state=str(segment.get("state") or "full"),
+                    occurred_at=segment.get("at"), epoch=when, seq=1,
+                    time_uncertain=False, order_uncertain=False, turn_id=cid,
+                    dispatch_ids=tuple(t.get("dispatch_ids") or ()), origin="terminal",
+                    delivery=None, association="proved", turn_state=t.get("state"), identity="exact",
+                    material="m|%s|%s|%s" % (cid, key, segment.get("bytes")),
+                ))
+            if origin == "harness" and not (t.get("state") == "complete" and t.get("assistant_payload")):
+                continue               # no notification owner row/final, but retained interims are visible
             if t.get("state") == "complete" or origin == "unmatched_stop":
                 done = _epoch(t.get("completed_at")) or started
                 rel = self._payload_ok(t.get("assistant_payload"), "turn.%s.assistant.txt" % cid)
@@ -472,7 +531,7 @@ class ConversationIndex:
                     message_id="t:%s:assistant" % cid, role="orchestrator", sender_label=None,
                     payload_rel=rel, inline_text=None,
                     text_state=str(t.get("assistant_text_state") or "unavailable") if rel else "unavailable",
-                    occurred_at=t.get("completed_at"), epoch=done or 0.0, seq=1,
+                    occurred_at=t.get("completed_at"), epoch=done or 0.0, seq=2,
                     time_uncertain=False, order_uncertain=unresolved,
                     turn_id=None if unresolved else cid,
                     dispatch_ids=() if unresolved else tuple(t.get("dispatch_ids") or ()),
@@ -505,12 +564,35 @@ class ConversationIndex:
                 inline_text=None, text_state=("truncated" if matched and stop.get("truncated")
                                               else "full" if matched else "unknown"),
                 occurred_at=_iso(at) if at else None,
-                epoch=(at if at else ((_epoch(d.get("dispatched_at")) or 0.0) + 0.000001)), seq=1,
+                epoch=(at if at else ((_epoch(d.get("dispatched_at")) or 0.0) + 0.000001)), seq=2,
                 time_uncertain=at is None, order_uncertain=True, turn_id=None,
                 dispatch_ids=(did,), origin="legacy", delivery=None, association="legacy",
                 turn_state="incomplete", identity=d["_identity"],
                 material="r|%s|%s" % (did, matched)))
 
+        persisted_ids = {item.message_id for item in items}
+        cursor = self.preview_cursor
+        if cursor is not None and live is not None:
+            turn = live.get("turn") if isinstance(live.get("turn"), dict) else {}
+            cid = str(turn.get("capture_id") or "")
+            opened = _epoch(turn.get("started_at")) or 0.0
+            for preview in cursor.previews:
+                message_id = "t:%s:m:%s" % (cid, preview.key)
+                if not cid or message_id in persisted_ids:
+                    continue
+                when = _epoch(preview.at) or opened
+                when = max(opened, when)
+                items.append(_Item(
+                    message_id=message_id, role="orchestrator", sender_label=None,
+                    payload_rel=None, inline_text=preview.text, text_state="full",
+                    occurred_at=preview.at, epoch=when, seq=1,
+                    time_uncertain=preview.at is None, order_uncertain=False,
+                    turn_id=cid, dispatch_ids=(), origin="terminal", delivery=None,
+                    association="proved", turn_state="working", identity="exact",
+                    material="p|%s|%s|%s" % (cid, preview.key, preview.sha),
+                ))
+            cursor.previews = [p for p in cursor.previews
+                               if "t:%s:m:%s" % (cid, p.key) not in persisted_ids]
         items.sort(key=lambda i: (i.epoch, i.seq, i.message_id))
         revision = hashlib.sha256("\n".join(i.material for i in items).encode()).hexdigest()[:16]
         loading = not (self.turn_pass_done and self.attention_pass_done)
@@ -536,8 +618,10 @@ class ConversationIndex:
                               and t.get("state") == "working"), None)
         harness_open = bool(open_turn and open_turn.get("origin") == "harness")
         return Published(
-            root=s.root, items=tuple(items), revision=revision, coverage=coverage,
-            coverage_note=note, epoch=self.epoch, open_turn=open_turn,
+            root=s.root, items=tuple(items), revision=revision, live=live,
+            preview_dropped=bool(self.preview_cursor and self.preview_cursor.dropped),
+            preview_as_of=self.preview_cursor.read_at if self.preview_cursor else None,
+            coverage=coverage, coverage_note=note, epoch=self.epoch, open_turn=open_turn,
             turns=tuple(t for t in turns if t.get("origin") != "harness"),
             harness_replies=tuple(t for t in turns if t.get("origin") == "harness"
                                   and t.get("state") == "complete" and t.get("assistant_payload")),
@@ -562,7 +646,9 @@ def _message(pub: Published, item: _Item) -> TranscriptMessage:
     elif not text:
         state = "unavailable"
     return TranscriptMessage(
-        message_id=item.message_id, role=TranscriptRole(item.role), sender_label=item.sender_label,
+        message_id=item.message_id,
+        kind="interim" if ":m:" in item.message_id else "message",
+        role=TranscriptRole(item.role), sender_label=item.sender_label,
         text=text, text_state=TextState(state), occurred_at=item.occurred_at,
         time_uncertain=item.time_uncertain, order_uncertain=item.order_uncertain,
         turn_id=item.turn_id, dispatch_ids=list(item.dispatch_ids),
@@ -687,8 +773,140 @@ def _stage_progress(facts: StageFacts, feed: list[FeedEntry], now: float) -> Sta
                          text="%s is pending · running status unconfirmed." % pending.stage)
 
 
+def _describe_live(pub: Published, progress: StageProgress | None, *, now: float,
+                   owed: bool, fallback_state: str, fallback_line: str,
+                   pane_known: bool, pane_present: bool, pane_command: str | None) -> OrchestratorActivity:
+    live = pub.live
+    if not live:
+        return OrchestratorActivity(
+            state=fallback_state, line=fallback_line[:240],
+            unknown_reason="not_recorded" if fallback_state == "unknown" else None,
+            observed_by="none")
+    turn = live.get("turn") if isinstance(live.get("turn"), dict) else {}
+    last = live.get("last_event") if isinstance(live.get("last_event"), dict) else {}
+    tools = [x for x in live.get("tools_open") or [] if isinstance(x, dict)]
+    inflight = [x for x in live.get("inflight") or [] if isinstance(x, dict)]
+    event_at = _epoch(last.get("at")) or _epoch(turn.get("started_at")) or 0.0
+    age = max(0.0, now - event_at)
+    open_turn = bool(pub.open_turn and turn.get("capture_id") == pub.open_turn.get("capture_id"))
+    harness = str(turn.get("origin") or "") == "harness"
+    activity_event = (last.get("name") in ("pretooluse", "posttooluse", "subagentstart", "subagentstop")
+                      and event_at >= (_epoch(turn.get("started_at")) or now))
+    counts_as_work = not harness or turn.get("harness_tag") in WORK_HARNESS_TAGS or activity_event
+    pane_gone = pane_known and not pane_present
+    agent_exited = pane_known and pane_command in AGENT_EXIT_SHELLS
+    tx = live.get("tx") if isinstance(live.get("tx"), dict) else {}
+    conversation = "behind" if (tx.get("state") in ("backlog", "unreadable")
+                                  or int(tx.get("dropped") or 0) or pub.preview_dropped) else "as_of"
+    text_as_of = pub.preview_as_of or tx.get("at")
+
+    if fallback_state == "waiting_terminal":
+        return OrchestratorActivity(state="waiting_terminal", line=fallback_line[:240],
+                                    observed_by="records", observed_at=live.get("updated_at"))
+    newest = tools[-1] if tools else None
+    bridge_wait = bool(newest and str(newest.get("tool")) == "Bash"
+                       and "forge-bridge wait" in str(newest.get("summary") or "")
+                       and progress and progress.phase == "running"
+                       and now - (_epoch(progress.started_at) or now) <= STAGE_WAIT_MAX_S)
+    fresh = bridge_wait or age <= (TOOL_OPEN_MAX_S if tools else LIVENESS_S)
+    if open_turn and counts_as_work and fresh and not pane_gone and not agent_exited:
+        line, kind, since = "Thinking or writing", "model", turn.get("started_at")
+        if bridge_wait and progress:
+            line = "Waiting on %s for %s" % (progress.worker or "a worker", progress.stage or "the stage")
+            kind, since = "worker_stage", progress.started_at
+        elif newest:
+            tool, summary = str(newest.get("tool") or "tool"), str(newest.get("summary") or "")
+            line = (("Running a command: " + summary) if tool == "Bash" else
+                    ("Reading " + summary) if tool == "Read" else
+                    ("Editing " + summary) if tool in ("Edit", "Write") else
+                    ("Running an agent: " + summary) if tool in ("Agent", "Task") else
+                    ("Searching the code" if tool in ("Grep", "Glob") else "Using " + tool))
+            kind, since = ("agent" if tool in ("Agent", "Task") else "tool"), newest.get("started_at") or since
+        elif not bool((live.get("caps") or {}).get("tool_start")) and isinstance(live.get("last_tool"), dict):
+            ended = _epoch(live["last_tool"].get("ended_at")) or event_at
+            line = "Working · last ran a command %s" % _ago(max(0.0, now - ended))
+            kind, since = "tool", live["last_tool"].get("ended_at")
+            if not bool((live.get("caps") or {}).get("mid_text")):
+                line += " · live text is unsupported"
+        if owed:
+            line += " · also waiting for your reply"
+        if age > 90:
+            line += " · last activity seen " + _ago(age)
+        return OrchestratorActivity(
+            state="working", line=line[:240], since=since, kind=kind,
+            in_flight_count=len(tools) + len(inflight), observed_at=last.get("at"),
+            observed_by="hook", text_as_of=text_as_of, conversation=conversation,
+            conversation_note="Turn in progress")
+    # Needs-you precedence (final-plan "owed reply outranks pane gone and agent exited"): when the
+    # orchestrator is not running in its pane, an owed reply is what the owner must act on.
+    if fallback_state == "waiting_owner" or (owed and (pane_gone or agent_exited)):
+        base = fallback_line if fallback_state == "waiting_owner" else "Waiting for your reply."
+        tail = ""
+        if inflight:
+            tail = " · %d background task%s still running" % (len(inflight), "" if len(inflight) == 1 else "s")
+        return OrchestratorActivity(state="waiting_owner", line=(base.rstrip(".") + tail + ".")[:240],
+                                    observed_by="records", observed_at=live.get("updated_at"),
+                                    in_flight_count=len(inflight))
+    if open_turn and counts_as_work:
+        reason = "pane_gone" if pane_gone else "agent_exited" if agent_exited else "silent"
+        line = ("The orchestrator pane is gone" if pane_gone else
+                "The orchestrator is not running in its pane" if agent_exited else
+                "Current activity is no longer confirmed")
+        return OrchestratorActivity(state="unknown", line=line + ".", unknown_reason=reason,
+                                    observed_by="pane" if pane_gone or agent_exited else "hook",
+                                    observed_at=last.get("at"), text_as_of=text_as_of,
+                                    conversation=conversation, conversation_note="Turn in progress")
+    if pane_gone or agent_exited:
+        reason = "pane_gone" if pane_gone else "agent_exited"
+        tail = ""
+        if progress and progress.phase in ("pending", "running"):
+            tail = " " + progress.text
+        return OrchestratorActivity(state="unknown", line=("The orchestrator is not running in its pane." + tail)[:240],
+                                    unknown_reason=reason, observed_by="pane", observed_at=_iso(now))
+    if fallback_state == "queued":
+        return OrchestratorActivity(state="queued", line=fallback_line[:240],
+                                    observed_by="records", observed_at=live.get("updated_at"))
+    live_inflight = [entry for entry in inflight
+                     if now - (_epoch(entry.get("last_seen_at")) or _epoch(entry.get("started_at")) or 0) <= INFLIGHT_MAX_S]
+    if live_inflight:
+        count = len(live_inflight)
+        kinds = {str(entry.get("kind") or "background") for entry in live_inflight}
+        kind = "agent" if kinds == {"agent"} else "background"
+        return OrchestratorActivity(
+            state="waiting_work", line=("%d background %s%s running" %
+                (count, "agent" if kind == "agent" else "task", "" if count == 1 else "s")),
+            since=live_inflight[0].get("started_at"), kind=kind,
+            in_flight_count=count, observed_by="hook", observed_at=last.get("at"))
+    if inflight:
+        return OrchestratorActivity(state="unknown", line="Background work is no longer confirmed.",
+                                    unknown_reason="silent", observed_by="hook", observed_at=last.get("at"))
+    if int(live.get("inflight_expired") or 0):
+        return OrchestratorActivity(state="unknown", line="Background work is no longer confirmed.",
+                                    unknown_reason="silent", observed_by="hook", observed_at=last.get("at"))
+    if progress and progress.phase == "running" and now - (_epoch(progress.started_at) or now) <= STAGE_WAIT_MAX_S:
+        return OrchestratorActivity(
+            state="waiting_work", line=("Waiting on %s for %s" %
+                (progress.worker or "a worker", progress.stage or "the stage"))[:240],
+            since=progress.started_at, kind="worker_stage", in_flight_count=1,
+            observed_by="records", observed_at=progress.source_at)
+    if progress and progress.phase in ("pending", "running"):
+        return OrchestratorActivity(state="unknown", line=(progress.text + " · not confirmed running")[:240],
+                                    unknown_reason="unproved", observed_by="records", observed_at=progress.source_at)
+    tail = ""
+    untracked = live.get("untracked_bg")
+    if isinstance(untracked, dict) and now - (_epoch(untracked.get("at")) or 0) <= INFLIGHT_MAX_S:
+        tail = " · started by a background result: a background %s started %s is not tracked" % (
+            str(untracked.get("kind") or "task"), _hhmm(_epoch(untracked.get("at")) or now))
+    if progress and progress.phase == "returned":
+        tail += " · implementation returned, not yet picked up"
+    return OrchestratorActivity(state=fallback_state, line=(fallback_line.rstrip(".") + tail + ".")[:240],
+                                observed_by="records", observed_at=live.get("updated_at"))
+
+
 def project_view(pub: Published | None, *, asks: list[AskCard], rows: list[BoardItem],
                  facts: StageFacts, feed: list[FeedEntry], board_fresh: bool,
+                 pane_known: bool = False, pane_present: bool = True,
+                 pane_command: str | None = None,
                  now: float | None = None) -> OrchestratorView:
     now = time.time() if now is None else now
     if pub is None:
@@ -870,10 +1088,18 @@ def project_view(pub: Published | None, *, asks: list[AskCard], rows: list[Board
                                           legacy=True, association="legacy")
                     break
 
+    live_activity = _describe_live(
+        pub, progress, now=now, owed=owed, fallback_state=state, fallback_line=activity,
+        pane_known=pane_known, pane_present=pane_present, pane_command=pane_command,
+    )
+    if pub.open_turn is None and live_activity.conversation != "current":
+        live_activity = live_activity.model_copy(update={
+            "conversation": "current", "conversation_note": "", "text_as_of": None})
     summary = OrchestratorSummary(
-        state=state, activity=activity[:400], progress=progress, latest_update=latest,
+        state=live_activity.state, activity=live_activity.line, live=live_activity,
+        progress=progress, latest_update=latest,
         awaiting_owner=awaiting[:32], queued_count=queued_count, evidence_at=evidence_at,
-        fresh=bool(newest_signal) and now - newest_signal <= LIVENESS_S,
+        fresh=live_activity.state in ("working", "waiting_work"),
         evidence="exact" if exact_any else ("legacy" if rows or pub.stop else "none"))
     return OrchestratorView(
         summary=summary, transcript_messages=len(pub.items),
@@ -887,6 +1113,8 @@ def _accepted(pub: Published, did: str) -> bool:
 
 def unavailable_view() -> OrchestratorView:
     return OrchestratorView(
-        summary=OrchestratorSummary(state="unknown", activity="Orchestrator view unavailable for this session.",
-                                    evidence="none"),
+        summary=OrchestratorSummary(
+            state="unknown", activity="Orchestrator view unavailable for this session.",
+            live=OrchestratorActivity(state="unknown", line="Orchestrator view unavailable for this session.",
+                                      unknown_reason="unsupported"), evidence="none"),
         transcript_coverage="loading", transcript_coverage_note="Still loading retained history.")

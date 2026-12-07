@@ -408,6 +408,11 @@ for name in tnames:
     for key, side in (("owner_payload", "owner"), ("assistant_payload", "assistant")):
         if rec.get(key) == os.path.join(".dev", "attention", "payloads", f"turn.{cid}.{side}.txt"):
             keep_payload(f"turn.{cid}.{side}.txt")
+    for item in rec.get("interim") or []:
+        if not isinstance(item, dict) or not isinstance(item.get("n"), int): continue
+        n = item["n"]
+        if 1 <= n <= 200:
+            keep_payload(f"turn.{cid}.m{n:03d}.txt")
 # sweep depth<=2 (.json/.txt): everything aged out except the exempt set
 bases = [att] + [os.path.join(att, d) for d in os.listdir(att)
                  if os.path.isdir(os.path.join(att, d))]
@@ -2630,6 +2635,12 @@ REGISTRY = [
   {"schema": "cc-orchestrator-current/1", "event": None, "kind": "orchestrator-current",
    "scope": "never", "directory": "turns",
    "filename_re": r"^current\.(?P<inc>[0-9a-f]{16})\.json$",
+   "session_field": "session", "timestamp_field": "updated_at",
+   "identity_fields": ["root", "session", "session_id", "session_created"],
+   "payload_refs": []},
+  {"schema": "cc-orchestrator-live/1", "event": None, "kind": "orchestrator-live",
+   "scope": "never", "directory": "turns",
+   "filename_re": r"^live\.(?P<inc>[0-9a-f]{16})\.json$",
    "session_field": "session", "timestamp_field": "updated_at",
    "identity_fields": ["root", "session", "session_id", "session_created"],
    "payload_refs": []},

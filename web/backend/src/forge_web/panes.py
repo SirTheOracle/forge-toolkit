@@ -8,11 +8,21 @@ line cannot be read reports `used_pct=None`; it is never guessed.
 """
 from __future__ import annotations
 
+import datetime
+import hashlib
 import re
 import subprocess
+from dataclasses import dataclass
 
 from .config import Config, child_env
 from .models import PaneContext
+
+
+@dataclass(frozen=True)
+class Pane0Screen:
+    pane_id: str
+    digest: str
+    captured_at: str
 
 PANE_TIMEOUT_S = 2.0
 #: The forge layout's seats, by pane index in window 0 (bin/forge-bridge pane_name).
@@ -46,12 +56,13 @@ def _tmux(cfg: Config, *args: str) -> str | None:
     return proc.stdout if proc.returncode == 0 else None
 
 
-def read_pane_context(cfg: Config, session_id: str) -> list[PaneContext]:
-    """One entry per pane of the session's window 0, in pane order. Empty when tmux fails."""
+def read_panes(cfg: Config, session_id: str) -> tuple[list[PaneContext], Pane0Screen | None]:
+    """Return the unchanged context list plus an independent pane-0 screen observation."""
     listing = _tmux(cfg, "list-panes", "-t", "%s:0" % session_id, "-F", "#{pane_index}\t#{pane_id}")
     if listing is None:
-        return []
+        return [], None
     out: list[PaneContext] = []
+    pane0: Pane0Screen | None = None
     for row in listing.splitlines()[:MAX_PANES]:
         index, _, pane_id = row.partition("\t")
         if not index.isdigit() or not pane_id.startswith("%"):
@@ -60,4 +71,16 @@ def read_pane_context(cfg: Config, session_id: str) -> list[PaneContext]:
         used, tokens = parse_context(screen) if screen else (None, None)
         out.append(PaneContext(pane=int(index), label=PANE_LABELS.get(int(index), "pane %s" % index),
                                used_pct=used, tokens=tokens))
-    return out
+        if index == "0" and screen is not None:
+            plain = _ANSI.sub("", screen)
+            pane0 = Pane0Screen(
+                pane_id=pane_id,
+                digest=hashlib.sha256(plain.encode("utf-8", "replace")).hexdigest(),
+                captured_at=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            )
+    return out, pane0
+
+
+def read_pane_context(cfg: Config, session_id: str) -> list[PaneContext]:
+    """Backward-compatible context API; output is unchanged by pane-0 observation."""
+    return read_panes(cfg, session_id)[0]

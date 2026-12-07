@@ -147,7 +147,7 @@ export default function SessionDetail(props: Props) {
         </div>
       </header>
       <div className="session-summary">
-        <StageLine view={detail.orchestrator} stage={detail.stage} />
+        <StageLine view={detail.orchestrator} stage={detail.stage} generatedAt={detail.generated_at} />
         <ContextMeters panes={detail.pane_context ?? []} />
         <SummaryStrip detail={detail} />
       </div>

@@ -51,6 +51,8 @@ class RepoEntry:
 @dataclass
 class Inventory:
     sessions: list[LiveSession] = field(default_factory=list)
+    #: None means list-panes failed; an empty mapping is a successful observation of no panes.
+    pane_commands: dict[str, dict[int, tuple[str, str]]] | None = None
     #: "ok" | "unavailable". A tmux FAILURE is not an empty fleet: an empty list with
     #: state "ok" means "no sessions", state "unavailable" means "we do not know".
     state: str = "ok"
@@ -185,12 +187,35 @@ def list_sessions(cfg: Config, *, timeout_s: float = TMUX_TIMEOUT_S) -> tuple[li
     return sessions, "ok", ""
 
 
+def _pane_commands(cfg: Config) -> dict[str, dict[int, tuple[str, str]]] | None:
+    try:
+        proc = subprocess.run(
+            [str(cfg.exe.tmux), "list-panes", "-a", "-F",
+             "#{session_id}\t#{pane_index}\t#{pane_id}\t#{pane_current_command}"],
+            env=child_env(cfg), capture_output=True, text=True, timeout=TMUX_TIMEOUT_S,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    if proc.returncode != 0:
+        return None
+    out: dict[str, dict[int, tuple[str, str]]] = {}
+    for row in proc.stdout.splitlines():
+        sid, sep1, rest = row.partition("\t")
+        index, sep2, rest = rest.partition("\t")
+        pane_id, sep3, command = rest.partition("\t")
+        if not (sep1 and sep2 and sep3 and sid.startswith("$") and index.isdigit() and pane_id.startswith("%")):
+            continue
+        out.setdefault(sid, {})[int(index)] = (pane_id, command)
+    return out
+
+
 def collect(cfg: Config, *, env: dict[str, str] | None = None) -> Inventory:
     sessions, state, detail = list_sessions(cfg)
     registry, reg_state, reg_detail = read_registry(registry_path(env))
     roots = read_watch_roots(watch_roots_path(env))
     return Inventory(
         sessions=sessions,
+        pane_commands=_pane_commands(cfg),
         state=state,
         detail=detail,
         registry=registry,

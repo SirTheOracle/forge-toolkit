@@ -75,6 +75,46 @@ def current_turn(s):
     path = Path(s['root'])/'.dev'/'attention'/'turns'/f'current.{inc_key(s)}.json'
     return json.loads(path.read_text()) if path.exists() else None
 
+def live_write(s, *, tools=(), inflight=(), untracked=None, event='fixture'):
+    dev = Path(s['root'])/'.dev'; now = precise(); cur = current_turn(s)
+    rec = {'schema': 'cc-orchestrator-live/1', 'kind': 'orchestrator-live', **ident(s),
+           'tmux_pane': '%0', 'agent': 'claude', 'native_session_id': 'fixture-native',
+           'seq': int(time.time_ns()), 'updated_at': now,
+           'caps': {'tool_start': True, 'subagents': True,
+                    'bg_commands': {'requested': True, 'auto': False},
+                    'child_events': False, 'mid_text': True},
+           'turn': ({'capture_id': cur['capture_id'], 'origin': cur.get('origin'),
+                     'harness_tag': None, 'started_at': now, 'state': cur.get('state')}
+                    if cur else None),
+           'last_event': {'name': event, 'at': now}, 'tools_open': list(tools), 'last_tool': None,
+           'inflight': list(inflight), 'inflight_dropped': 0, 'untracked_bg': untracked,
+           'tx': {'state': 'ok', 'path': '', 'dev': 0, 'ino': 0, 'offset': 0, 'at': now, 'dropped': 0}}
+    write(dev/'attention'/'turns'/f'live.{inc_key(s)}.json', rec)
+    return rec
+
+def interim_write(s, text, key='fixture-interim'):
+    cur = current_turn(s); cid = cur['capture_id']
+    dev = Path(s['root'])/'.dev'; turn = dev/'attention'/'turns'/f'turn.{cid}.json'
+    rec = json.loads(turn.read_text()); n = len(rec.get('interim') or []) + 1
+    rel = f'.dev/attention/payloads/turn.{cid}.m{n:03d}.txt'; (Path(s['root'])/rel).write_text(text)
+    rec.setdefault('interim', []).append({'n': n, 'key': key, 'at': precise(),
+      'bytes': len(text.encode()), 'state': 'full', 'sha': __import__('hashlib').sha256(text.encode()).hexdigest()})
+    write(turn, rec)
+
+def tail_append(s, text, key='fixture-preview'):
+    path = BASE/'home'/'.claude'/'projects'/'fixture'/'fixture-native.jsonl'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.exists(): path.write_text('')
+    offset = path.stat().st_size
+    with path.open('a') as stream:
+        stream.write(json.dumps({'type':'assistant', 'sessionId':'fixture-native', 'uuid':key,
+          'timestamp':precise(), 'message':{'role':'assistant','content':[{'type':'text','text':text}]}}) + '\n')
+    info = path.stat(); live_path = Path(s['root'])/'.dev'/'attention'/'turns'/f'live.{inc_key(s)}.json'
+    rec = live_write(s, event='pretooluse')
+    rec['tx'] = {'state':'ok','path':str(path),'dev':info.st_dev,'ino':info.st_ino,
+                 'offset':offset,'at':precise(),'dropped':0}
+    write(live_path, rec)
+
 if args == ['web-contract-version']:
     print('forge-web-contract/1')
     raise SystemExit
@@ -83,6 +123,19 @@ if name == 'tmux':
     if state.get('tmux_fail'):
         print('fixture tmux timeout', file=sys.stderr)
         raise SystemExit(1)
+    if args[:1] == ['list-panes']:
+        if state.get('pane_gone'):
+            raise SystemExit
+        if '-a' in args:
+            command = 'zsh' if state.get('agent_exited') else 'python3'
+            for row in state['sessions']:
+                print('\t'.join([row['id'], '0', '%0', command]))
+        else:
+            print('0\t%0')
+        raise SystemExit
+    if args[:1] == ['capture-pane']:
+        print('fixture pane\nctx: 10k (10%)')
+        raise SystemExit
     for row in state['sessions']:
         print('\t'.join([row['name'], row['root'], row['id'], str(row['created'])]))
     raise SystemExit
@@ -181,7 +234,9 @@ if 'park' in args:
         callback.write_text(yaml.safe_dump(cb,sort_keys=False))
         print('PARKED entry lock_release_state=RELEASED')
     path.write_text(yaml.safe_dump(data));raise SystemExit
-if args[:1] in (['turn-start'], ['turn-complete'], ['perm'], ['event']):
+if args[:1] in (['turn-start'], ['turn-complete'], ['perm'], ['event'], ['tool-start'], ['tool-end'],
+                ['interim'], ['tail-append'], ['agent-start'], ['agent-stop'], ['harness-turn'], ['pane-gone'],
+                ['agent-exited'], ['untracked-background']):
     s=next(s for s in state['sessions'] if s['name']==value('--name'))
     dev=Path(s['root'])/'.dev'
     if args[0] == 'turn-start':        # direct terminal turn, working
@@ -193,6 +248,35 @@ if args[:1] in (['turn-start'], ['turn-complete'], ['perm'], ['event']):
         if rec.get('owner_payload'): owner=(Path(s['root'])/rec['owner_payload']).read_text()
         turn_write(s, cur['capture_id'], origin=rec['origin'], tstate='complete', dispatch_ids=rec['dispatch_ids'],
                    owner=owner, assistant=value('--text', 'done'), started=rec['started_at'])
+    elif args[0] == 'tool-start':
+        live_write(s, event='pretooluse', tools=[{'id': 'fixture-tool', 'tool': 'Bash',
+          'summary': value('--summary', 'pytest -q'), 'started_at': precise()}])
+    elif args[0] == 'tool-end':
+        live_write(s, event='posttooluse')
+    elif args[0] == 'interim':
+        interim_write(s, value('--text', 'Intermediate update'), value('--key', 'fixture-interim'))
+        live_write(s, event='pretooluse')
+    elif args[0] == 'tail-append':
+        tail_append(s, value('--text', 'Unpersisted preview'), value('--key', 'fixture-preview'))
+    elif args[0] == 'agent-start':
+        live_write(s, event='subagentstart', inflight=[{'id': 'fixture-agent', 'kind': 'agent',
+          'label': value('--label', 'digest agent'), 'started_at': precise(), 'last_seen_at': precise()}])
+    elif args[0] == 'agent-stop':
+        live_write(s, event='subagentstop')
+    elif args[0] == 'harness-turn':
+        cid = capture_id(); turn_write(s, cid, origin='harness', tstate='working')
+        live_write(s, event='userpromptsubmit')
+    elif args[0] in ('pane-gone', 'agent-exited'):
+        state[args[0].replace('-', '_')] = True; save(state)
+    elif args[0] == 'untracked-background':
+        progress = dev/'proposals'/s['slug']/'forge-log.yml'
+        progress_data = yaml.safe_load(progress.read_text())
+        progress_data['entries'][0]['response'] = 'complete'
+        progress.write_text(yaml.safe_dump(progress_data))
+        callback = dev/'forge-tmp'/'callbacks'/f"{s['slug']}-coding.{s['name']}.{s['created']}.callback"
+        if callback.exists(): callback.unlink()
+        turn_write(s, capture_id(), origin='terminal', tstate='complete', owner='background request', assistant='started')
+        live_write(s, event='posttooluse', untracked={'kind': 'background', 'at': precise()})
     elif args[0] == 'perm':            # pane-0 AskUserQuestion permission, exact identity
         q=value('--question','Pick one');opts=(value('--options','a,b')).split(',')
         write(dev/'attention'/('perm.%s.%s.json' % (s['name'], uuid.uuid4().hex[:8])),   # parenthesised: `/` and `%` share precedence, so Path % tuple raised TypeError

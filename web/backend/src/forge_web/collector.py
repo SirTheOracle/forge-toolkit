@@ -94,6 +94,7 @@ class Collector:
         self._ask_cache: dict[str, dict[str, Any]] = {}
         self._last_reads: dict[tuple[str, str], readers.ReadResult] = {}
         self._projected: dict[str, Any] = {}
+        self._projection_stamps: dict[str, tuple[int, int, int]] = {}
         self._project_index = 0
         #: Per PHYSICAL session (root + identity_version): a recreated session gets a new index.
         self._orch: dict[str, orchestrator.ConversationIndex] = {}
@@ -109,6 +110,7 @@ class Collector:
         )
         #: session id + incarnation -> pane context, refreshed by its own slow loop.
         self._pane_ctx: dict[str, list[Any]] = {}
+        self._pane0_obs: dict[str, dict[str, Any]] = {}
         self._pane_targets: list[tuple[str, str]] = []
         self._tasks: list[asyncio.Task] = []
         self._stopping = asyncio.Event()
@@ -202,10 +204,17 @@ class Collector:
                 loop = asyncio.get_running_loop()
                 targets = list(self._pane_targets)
                 fresh: dict[str, list[Any]] = {}
+                pane0: dict[str, dict[str, Any]] = {}
                 for cache_key, session_id in targets:
-                    fresh[cache_key] = await loop.run_in_executor(
-                        None, panes.read_pane_context, self.cfg, session_id)
+                    contexts, observed = await loop.run_in_executor(None, panes.read_panes, self.cfg, session_id)
+                    fresh[cache_key] = contexts
+                    if observed is not None:
+                        prior = self._pane0_obs.get(cache_key)
+                        changed = (prior or {}).get("changed_at") if prior and prior.get("digest") == observed.digest else observed.captured_at
+                        pane0[cache_key] = {"pane_id": observed.pane_id, "digest": observed.digest,
+                                            "changed_at": changed, "captured_at": observed.captured_at}
                 self._pane_ctx = fresh
+                self._pane0_obs = pane0
             except Exception:                              # noqa: BLE001 - never die
                 pass
             await asyncio.sleep(PANE_TICK_S)
@@ -377,7 +386,27 @@ class Collector:
 
         started = time.monotonic()
         sessions = inventory.sessions
-        ordered = sessions[self._project_index:] + sessions[:self._project_index]
+        changed: list[LiveSession] = []
+        steady: list[LiveSession] = []
+        for candidate in sessions:
+            cache_key = candidate.root + candidate.identity_version
+            adir = os.path.join(candidate.root, ".dev", "attention", "turns")
+            key = orchestrator.inc_key(os.path.realpath(candidate.root), candidate.name,
+                                       candidate.session_id, candidate.created)
+            paths = (
+                os.path.join(adir, "live.%s.json" % key),
+                os.path.join(adir, "current.%s.json" % key),
+                os.path.join(candidate.root, ".dev", "forge-tmp", "orchestrator-events.log"),
+            )
+            stamp = tuple(os.stat(path).st_mtime_ns if os.path.isfile(path) else 0 for path in paths)
+            if self._projection_stamps.get(cache_key) != stamp:
+                changed.append(candidate)
+            else:
+                steady.append(candidate)
+            self._projection_stamps[cache_key] = stamp
+        rotated = steady[self._project_index:] + steady[:self._project_index]
+        ordered = changed + rotated
+        changed_keys = {candidate.root + candidate.identity_version for candidate in changed}
         refreshed = 0
         for session in ordered:
             cache_key = session.root + session.identity_version
@@ -402,7 +431,7 @@ class Collector:
             identity, card, detail, scope, source_map = self._project_session(
                 session, inventory, [r for r in rows_by_root.get(session.root, [])
                     if r.session == session.name and (not r.incarnation or r.incarnation == session.created)],
-                refresh_feed=(session.root + session.identity_version) in due,
+                refresh_feed=(cache_key in due or cache_key in changed_keys),
                 fleet_roots=fleet_roots, board=board,
             )
             self._projected[cache_key] = (identity, card, detail, scope, source_map)
@@ -426,6 +455,8 @@ class Collector:
                 transcripts[ident.key] = index.published
         keep_projection = {s.root + s.identity_version for s in sessions}
         self._projected = {k: v for k, v in self._projected.items() if k in keep_projection}
+        self._projection_stamps = {k: v for k, v in self._projection_stamps.items()
+                                   if k in keep_projection}
         notices = [
             RootNotice(
                 root=root,
@@ -650,16 +681,25 @@ class Collector:
         try:
             index = self._orch.get(feed_key)
             if index is None:
-                index = self._orch[feed_key] = orchestrator.ConversationIndex(session=session)
+                index = self._orch[feed_key] = orchestrator.ConversationIndex(
+                    session=session, transcript_roots=self.cfg.transcript_roots)
             pub = index.refresh()
+            panes_for_session = inventory.pane_commands.get(session.session_id, {}) if inventory.pane_commands is not None else {}
+            pane0 = panes_for_session.get(0)
             orch_view = orchestrator.project_view(
                 pub, asks=asks, rows=rows, facts=facts,
-                feed=index.note_milestones(state.entries[-200:]), board_fresh=board_ok)
+                feed=index.note_milestones(state.entries[-200:]), board_fresh=board_ok,
+                pane_known=inventory.pane_commands is not None,
+                pane_present=pane0 is not None,
+                pane_command=pane0[1] if pane0 else None)
         except Exception:
             orch_view = orchestrator.unavailable_view()
         summary = orch_view.summary
-        card.status = summary.state
-        card.status_text = summary.activity
+        card.activity = summary.live
+        card.status = summary.live.state
+        card.status_text = summary.live.line
+        summary.state = summary.live.state
+        summary.activity = summary.live.line
         card.awaiting_count = len(summary.awaiting_owner)
         card.last_update_age = summary.latest_update.age if summary.latest_update else None
         detail = SessionDetailView(
