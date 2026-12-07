@@ -815,9 +815,15 @@ def _describe_live(pub: Published, progress: StageProgress | None, *, now: float
     # F-028: a foreground Agent/Task call may run far longer than an ordinary tool before its own
     # PostToolUse; a child's tool events refresh it where they carry agent_id (see the hook), but
     # even with none the open cap must not be the short, Bash-shaped default.
-    open_cap = (AGENT_TOOL_OPEN_MAX_S if newest and str(newest.get("tool")) in ("Agent", "Task")
-                else TOOL_OPEN_MAX_S) if tools else LIVENESS_S
-    fresh = bridge_wait or age <= open_cap
+    agent_tool = bool(newest and str(newest.get("tool")) in ("Agent", "Task"))
+    # The hook refreshes only inflight[].last_seen_at on a child's own PostToolUse (CHILD_TOOL_EVENT
+    # never touches last_event), so the freshness check must read that too, or a foreground
+    # Agent/Task call with active children goes stale the moment the host's own last_event does.
+    child_last_seen = max((_epoch(x.get("last_seen_at")) or 0.0 for x in inflight
+                           if isinstance(x, dict) and x.get("kind") == "agent"), default=0.0)
+    open_cap = (AGENT_TOOL_OPEN_MAX_S if agent_tool else TOOL_OPEN_MAX_S) if tools else LIVENESS_S
+    effective_at = max(event_at, child_last_seen) if agent_tool else event_at
+    fresh = bridge_wait or (now - effective_at) <= open_cap
     if open_turn and counts_as_work and fresh and not pane_gone and not agent_exited:
         line, kind, since = "Thinking or writing", "model", turn.get("started_at")
         if bridge_wait and progress:
@@ -860,10 +866,15 @@ def _describe_live(pub: Published, progress: StageProgress | None, *, now: float
                                     in_flight_count=len(inflight))
     if open_turn and counts_as_work:
         reason = "pane_gone" if pane_gone else "agent_exited" if agent_exited else "silent"
-        line = ("The orchestrator pane is gone" if pane_gone else
-                "The orchestrator is not running in its pane" if agent_exited else
-                "Current activity is no longer confirmed")
-        return OrchestratorActivity(state="unknown", line=line + ".", unknown_reason=reason,
+        if agent_tool and not pane_gone and not agent_exited:
+            # F-028: same treatment F-002 got for a worker-stage wait past its ceiling — keep
+            # naming the running agent, marked unconfirmed, instead of losing the name entirely.
+            line = "Running an agent: %s · not recently confirmed" % str(newest.get("summary") or "agent")
+        else:
+            line = ("The orchestrator pane is gone." if pane_gone else
+                    "The orchestrator is not running in its pane." if agent_exited else
+                    "Current activity is no longer confirmed.")
+        return OrchestratorActivity(state="unknown", line=line[:240], unknown_reason=reason,
                                     observed_by="pane" if pane_gone or agent_exited else "hook",
                                     observed_at=last.get("at"), text_as_of=text_as_of,
                                     conversation=conversation, conversation_note=conversation_note)

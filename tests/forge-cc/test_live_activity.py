@@ -232,7 +232,10 @@ class LiveActivityHookTests(unittest.TestCase):
 
     # --- F-016: a failed/denied tool (PreToolUse only, no PostToolUse) is not left "running" ---
 
-    def test_failed_tool_with_no_posttooluse_is_not_left_open(self):
+    def test_failed_tool_with_no_posttooluse_is_cleared_at_the_next_pretooluse(self):
+        # A sibling closing cannot prove THIS one resolved too — see the out-of-order test
+        # below — only a later completion recorded since it opened can. It clears at the next
+        # PreToolUse that happens after some other tool has actually closed.
         self.prompt()
         self.run_hook("pretooluse", {"session_id": "native", "tool_name": "Bash",
                                      "tool_use_id": "f1", "tool_input": {"command": "false"}})
@@ -240,6 +243,27 @@ class LiveActivityHookTests(unittest.TestCase):
               "tool_input": {"command": "ls src"}}
         self.run_hook("pretooluse", ok)
         self.run_hook("posttooluse", {**ok, "tool_response": {}})
+        self.assertEqual([x["id"] for x in self.live()["tools_open"]], ["f1"])
+        self.run_hook("pretooluse", {"session_id": "native", "tool_name": "Bash",
+                                     "tool_use_id": "f3", "tool_input": {"command": "pytest"}})
+        self.assertEqual([x["id"] for x in self.live()["tools_open"]], ["f3"])
+
+    def test_failed_tool_then_interim_text_clears_it_without_a_new_tool(self):
+        # A failed tool followed only by thinking (an interim transcript text block, no new
+        # tool event at all) must also clear — proof the batch resolved does not require
+        # waiting for another tool.
+        transcript = self.projects / "native.jsonl"
+        transcript.write_text("")
+        self.prompt(transcript)
+        self.run_hook("pretooluse", {"session_id": "native", "transcript_path": str(transcript),
+            "tool_name": "Bash", "tool_use_id": "f1", "tool_input": {"command": "false"}})
+        self.assertEqual([x["id"] for x in self.live()["tools_open"]], ["f1"])
+        with transcript.open("a") as stream:
+            stream.write(json.dumps({"type": "assistant", "sessionId": "native", "uuid": "m-one",
+                "timestamp": "2026-12-07T00:00:01Z",
+                "message": {"content": [{"type": "text", "text": "thinking about it"}]}}) + "\n")
+        self.run_hook("subagentstart", {"session_id": "native", "transcript_path": str(transcript),
+                                        "agent_id": "a-interim", "agent_type": "Explore"})
         self.assertEqual(self.live()["tools_open"], [])
 
     def test_parallel_tools_in_one_batch_both_stay_open_until_each_closes(self):
@@ -251,6 +275,21 @@ class LiveActivityHookTests(unittest.TestCase):
         self.run_hook("posttooluse", {"session_id": "native", "tool_name": "Read",
             "tool_use_id": "p1", "tool_input": {"file_path": "a.py"}, "tool_response": {}})
         self.assertEqual([x["id"] for x in self.live()["tools_open"]], ["p2"])
+
+    def test_out_of_order_parallel_completion_keeps_the_earlier_started_tool_open(self):
+        # F-016: when two parallel tools finish out of order (the later-started one closes
+        # first), the earlier-started one must remain open until its own PostToolUse.
+        self.prompt()
+        self.run_hook("pretooluse", {"session_id": "native", "tool_name": "Read",
+                                     "tool_use_id": "p1", "tool_input": {"file_path": "a.py"}})
+        self.run_hook("pretooluse", {"session_id": "native", "tool_name": "Read",
+                                     "tool_use_id": "p2", "tool_input": {"file_path": "b.py"}})
+        self.run_hook("posttooluse", {"session_id": "native", "tool_name": "Read",
+            "tool_use_id": "p2", "tool_input": {"file_path": "b.py"}, "tool_response": {}})
+        self.assertEqual([x["id"] for x in self.live()["tools_open"]], ["p1"])
+        self.run_hook("posttooluse", {"session_id": "native", "tool_name": "Read",
+            "tool_use_id": "p1", "tool_input": {"file_path": "a.py"}, "tool_response": {}})
+        self.assertEqual(self.live()["tools_open"], [])
 
     # --- F-013: an expired in-flight entry is not sticky past the next completed turn ----------
 

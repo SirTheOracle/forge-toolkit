@@ -55,6 +55,9 @@ def turn_write(s, cid, *, origin, tstate, dispatch_ids=(), owner=None, assistant
            'state': tstate, 'origin': origin, 'dispatch_ids': list(dispatch_ids),
            'owner_payload': None, 'assistant_payload': None, 'assistant_text_state': 'unavailable',
            'looks_like_question': False, 'question_snippet': None,
+           # F-030: the real hook writes this on every unregistered deployment; the fixture must
+           # match, not omit it.
+           'provider': 'unknown', 'provider_observation': 'unknown',
            'association': 'proved' if tstate == 'complete' else None, 'overlap': False}
     for side, text in (('owner', owner), ('assistant', assistant)):
         if text is not None:

@@ -737,7 +737,16 @@ def update_live(ev, capture_id=None, final_body=None):
             live['tools_open'] = []
         elif ev == 'pretooluse':
             _ingest_transcript(live)
-            live['tools_open'] = (live.get('tools_open') or [])[-15:] + [{
+            # F-016: a failed/denied tool never gets its own PostToolUse (G0 M11) and can be left
+            # dangling. Prune it here, at the NEXT PreToolUse, using proof that at least one later
+            # completion already happened (`last_tool.ended_at`, set only by a real PostToolUse) —
+            # never by comparing to a sibling's own start, which would also drop a still-running
+            # parallel tool that simply hasn't closed yet (its own PostToolUse is what closes it).
+            last_done = _epoch((live.get('last_tool') or {}).get('ended_at'))
+            opened = list(live.get('tools_open') or [])
+            if last_done is not None:
+                opened = [x for x in opened if (_epoch(x.get('started_at')) or 0) >= last_done]
+            live['tools_open'] = opened[-15:] + [{
                 'id': data.get('tool_use_id'), 'tool': data.get('tool_name') or '',
                 'summary': _tool_summary(), 'started_at': now}]
         elif ev == 'posttooluse':
@@ -747,13 +756,10 @@ def update_live(ev, capture_id=None, final_body=None):
             match = next((x for x in reversed(opened)
                           if (tid and x.get('id') == tid) or (not tid and x.get('tool') == tool)), None)
             if match:
+                # F-016: remove only the tool that actually closed. A still-open sibling must
+                # stay open until its OWN PostToolUse — even when it started earlier and a
+                # later-started parallel tool happens to close first (out-of-order completion).
                 opened.remove(match)
-                # F-016: a failed/denied tool never gets its own PostToolUse (G0 M11). The model
-                # starts a new batch only once the previous one resolved, so once THIS tool's
-                # completion is proved, any entry that started before it cannot still be running.
-                match_started = _epoch(match.get('started_at'))
-                if match_started is not None:
-                    opened = [x for x in opened if (_epoch(x.get('started_at')) or 0) >= match_started]
             live['tools_open'] = opened
             live['last_tool'] = {'tool': tool, 'summary': _tool_summary(), 'ended_at': now}
             ti = data.get('tool_input') if isinstance(data.get('tool_input'), dict) else {}

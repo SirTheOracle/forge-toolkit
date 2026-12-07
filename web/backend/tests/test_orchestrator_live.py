@@ -478,8 +478,9 @@ def test_idle_on_the_first_refresh_after_all_work_ends(root, tmp_path):
     tdir = root / ".dev/attention/turns"
     turn_path = next(tdir.glob("turn.*.json"))
     rec = json.loads(turn_path.read_text())
-    rec.pop("provider", None)                   # the seam has no verified host (see hook tests)
-    turn_path.write_text(json.dumps(rec))
+    # F-030: the real hook writes "unknown" on every unregistered deployment — keep it, never
+    # strip it, so this fixture stays the shape every real session produces.
+    assert rec["provider"] == "unknown"
     _hook(root, tmp_path, "subagentstart", {"session_id": "native", "agent_id": "a1",
                                              "agent_type": "Explore"})
     _hook(root, tmp_path, "stop", {"session_id": "native", "last_assistant_message": "started it"})
@@ -494,6 +495,37 @@ def test_idle_on_the_first_refresh_after_all_work_ends(root, tmp_path):
     idle = lview(pub, stopped_at + 1).summary
     assert idle.state == "idle"
     assert idle.live.in_flight_count == 0
+
+
+def test_idle_after_work_ends_with_an_absent_provider_field(root, tmp_path):
+    # F-030: the projection must not depend on `provider` being present at all — an absent
+    # field (no host registry, not even "unknown") still reaches the same idle outcome.
+    _hook(root, tmp_path, "userpromptsubmit", {"prompt": "do it", "session_id": "native"})
+    turn_path = next((root / ".dev/attention/turns").glob("turn.*.json"))
+    rec = json.loads(turn_path.read_text())
+    rec.pop("provider", None)
+    rec.pop("provider_observation", None)
+    turn_path.write_text(json.dumps(rec))
+    _hook(root, tmp_path, "stop", {"session_id": "native", "last_assistant_message": "done"})
+    index = orchestrator.ConversationIndex(session=sess(root))
+    for _ in range(3):
+        pub = index.refresh()
+    assert lview(pub, time.time() + 1).summary.state == "idle"
+
+
+def test_idle_after_work_ends_with_a_matching_verified_provider(root, tmp_path):
+    # F-030: a verified, matching provider (the host actually proved this pane) must reach
+    # the same idle outcome as the real "unknown" default.
+    _hook(root, tmp_path, "userpromptsubmit", {"prompt": "do it", "session_id": "native"})
+    turn_path = next((root / ".dev/attention/turns").glob("turn.*.json"))
+    rec = json.loads(turn_path.read_text())
+    rec["provider"], rec["provider_observation"] = "claude", "verified"
+    turn_path.write_text(json.dumps(rec))
+    _hook(root, tmp_path, "stop", {"session_id": "native", "last_assistant_message": "done"})
+    index = orchestrator.ConversationIndex(session=sess(root))
+    for _ in range(3):
+        pub = index.refresh()
+    assert lview(pub, time.time() + 1).summary.state == "idle"
 
 
 # -- acceptance: a 15-minute turn with continuous tool activity stays Working (injected clock) --
@@ -517,6 +549,35 @@ def test_fifteen_minutes_of_tool_events_stays_working(root):
     pub = index.refresh()
     late = lview(pub, at(15 * 60 + orchestrator.TOOL_OPEN_MAX_S + 1)).summary
     assert (late.state, late.live.unknown_reason) == ("unknown", "silent")
+
+
+def test_past_the_agent_tool_cap_keeps_naming_the_agent(root):
+    # F-028: past AGENT_TOOL_OPEN_MAX_S the line must keep naming the running agent, marked
+    # unconfirmed, instead of the generic "Current activity is no longer confirmed".
+    c = turn(root, 1, state="working", owner="go", started=0)
+    current(root, c)
+    live_record(root, c, started=0, last=0, tools=[tool("Agent", "digging into it", started=0)])
+    _, pub = build(root)
+    late = lview(pub, at(orchestrator.AGENT_TOOL_OPEN_MAX_S + 1)).summary
+    assert late.state == "unknown"
+    assert late.live.unknown_reason == "silent"
+    assert "Running an agent: digging into it" in late.live.line
+    assert "not recently confirmed" in late.live.line
+
+
+def test_child_event_refresh_keeps_a_foreground_agent_call_working(root):
+    # F-028: a child's own PostToolUse refreshes only inflight[].last_seen_at (CHILD_TOOL_EVENT
+    # never touches last_event — see the hook); the freshness check for the open Agent/Task tool
+    # must read that refresh too, or a live call with active children still goes stale.
+    c = turn(root, 1, state="working", owner="go", started=0)
+    current(root, c)
+    live_record(root, c, started=0, last=0, tools=[tool("Agent", "digging into it", started=0)],
+                inflight=[{"id": "a1", "kind": "agent", "started_at": iso(0),
+                          "last_seen_at": iso(orchestrator.AGENT_TOOL_OPEN_MAX_S - 10)}])
+    _, pub = build(root)
+    late = lview(pub, at(orchestrator.AGENT_TOOL_OPEN_MAX_S + 1)).summary
+    assert late.state == "working"
+    assert late.live.kind == "agent"
 
 
 def test_a_proved_bridge_wait_stays_working_past_900s(root):
