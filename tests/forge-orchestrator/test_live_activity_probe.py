@@ -518,6 +518,141 @@ class EvidenceTests(unittest.TestCase):
             PROBE.write_evidence(out, leaky)
 
 
+# The project-trust dialog exactly as the real probe captured it (coder-report.md, p1r7 Step 8 run).
+REAL_TRUST_SCREEN = """\
+ Quick safety check: Is this a project you created or one you trust? (Like your own code, a
+ well-known open source project, or work from your team). If not, take a moment to review
+ what's in this folder first.
+
+ Claude Code'll be able to read, edit, and execute files here.
+
+ \u26a0 This folder pre-approves 6 tool permissions in .claude/settings.json:
+   Bash(printf:*), Bash(./probe-sleep:*), Bash(false), Agent, and Read(./probe-input.txt)
+ These will apply without asking. Only proceed if you trust this configuration.
+ \u26a0 This folder configures hooks that can run commands without asking, declared in
+ .claude/settings.json
+
+ Trusting this folder loads .claude/settings.json (runs commands).
+
+ \u276f No, exit
+   Yes, I trust this folder
+
+ Enter to confirm \u00b7 Esc to cancel
+"""
+
+
+class TrustDialogTests(unittest.TestCase):
+    """p1r8: the trust dialog is read, never assumed; any other dialog is recognised and left alone."""
+
+    def test_the_real_dialog_is_recognised_with_no_selected(self):
+        self.assertTrue(PROBE.TRUST_RE.search(REAL_TRUST_SCREEN))
+        self.assertEqual(PROBE.trust_rows(REAL_TRUST_SCREEN), (["no", "yes"], 0),
+                         "the default row is No: a bare Enter would exit")
+        moved = REAL_TRUST_SCREEN.replace(" \u276f No, exit", "   No, exit").replace(
+            "   Yes, I trust this folder", " \u276f Yes, I trust this folder")
+        self.assertEqual(PROBE.trust_rows(moved), (["no", "yes"], 1))
+
+    def test_the_older_numbered_layout_is_recognised(self):
+        older = "Do you trust the files in this folder?\n\n \u276f 1. Yes, proceed\n   2. No, exit\n"
+        self.assertEqual(PROBE.trust_rows(older), (["yes", "no"], 0))
+
+    def test_an_unrecognised_layout_is_never_guessed(self):
+        unmarked = REAL_TRUST_SCREEN.replace("\u276f No, exit", "  No, exit")
+        two_marks = REAL_TRUST_SCREEN.replace("   Yes, I trust", " \u276f Yes, I trust")
+        no_yes = REAL_TRUST_SCREEN.replace("   Yes, I trust this folder", "   Yes, trust this folder")
+        stray = REAL_TRUST_SCREEN + " \u276f Something else\n"
+        for name, screen in (("unmarked", unmarked), ("two marks", two_marks), ("unknown Yes", no_yes),
+                             ("stray marker", stray)):
+            with self.subTest(name):
+                self.assertIsNone(PROBE.trust_rows(screen))
+
+    @staticmethod
+    def in_block(path):
+        """The real screen with one more line inside the dialog block, above its option rows."""
+        return REAL_TRUST_SCREEN.replace(" Trusting this folder", " " + path + "\n Trusting this folder")
+
+    @staticmethod
+    def launch_echo(sb, binary):
+        return "host%% cd %s && %s --setting-sources project --settings %s\n" % (
+            sb["root"], binary, sb["scratch"] / "probe-settings.json")
+
+    def test_the_dialog_must_be_for_the_scratch_folder(self):
+        sb = PROBE.build_sandbox("claude", None)
+        self.addCleanup(shutil.rmtree, sb["scratch"], True)
+        root = str(sb["root"])
+        self.assertTrue(PROBE.trust_paths_ok(REAL_TRUST_SCREEN, root, sb), "./probe-sleep is not an absolute path")
+        self.assertTrue(PROBE.trust_paths_ok(self.in_block(root), root, sb))
+        self.assertFalse(PROBE.trust_paths_ok(REAL_TRUST_SCREEN, str(Path.home()), sb), "pane cwd outside scratch")
+        self.assertFalse(PROBE.trust_paths_ok(REAL_TRUST_SCREEN, "", sb))
+        self.assertFalse(PROBE.trust_paths_ok(self.in_block("/usr/share/elsewhere"), root, sb))
+        self.assertFalse(PROBE.trust_paths_ok(self.in_block("~/projects/x"), root, sb))
+
+    def test_the_launch_echo_above_the_dialog_is_not_part_of_it(self):
+        # p1r9: Claude Code draws on the main screen, so the shell's echo of the launch line (the agent binary,
+        # outside scratch) stays above the dialog. Fails if the folder check reads the whole capture.
+        sb = PROBE.build_sandbox("claude", None)
+        self.addCleanup(shutil.rmtree, sb["scratch"], True)
+        root = str(sb["root"])
+        screen = self.launch_echo(sb, str(Path.home() / ".local/bin/claude")) + "\n" + REAL_TRUST_SCREEN
+        self.assertEqual(PROBE.trust_rows(screen), (["no", "yes"], 0))
+        self.assertTrue(PROBE.trust_paths_ok(screen, root, sb), "the binary path in the launch echo is scrollback")
+        block, head = PROBE.trust_block(screen)
+        self.assertTrue(block[0].lstrip().startswith("Quick safety check"))
+        self.assertTrue(block[-1].strip().endswith("Yes, I trust this folder"))
+
+    def test_an_outside_path_inside_the_block_is_refused_with_scratch_paths_above(self):
+        sb = PROBE.build_sandbox("claude", None)
+        self.addCleanup(shutil.rmtree, sb["scratch"], True)
+        root = str(sb["root"])
+        screen = self.launch_echo(sb, str(sb["bin"] / "claude")) + "\n" + self.in_block("/usr/share/elsewhere")
+        self.assertFalse(PROBE.trust_paths_ok(screen, root, sb))
+
+    def test_a_dialog_that_cannot_be_delimited_is_refused(self):
+        sb = PROBE.build_sandbox("claude", None)
+        self.addCleanup(shutil.rmtree, sb["scratch"], True)
+        headless = "\n".join(l for l in REAL_TRUST_SCREEN.splitlines() if "Quick safety check" not in l)
+        self.assertIsNone(PROBE.trust_block(headless))
+        self.assertIsNone(PROBE.trust_rows(headless))
+        self.assertFalse(PROBE.trust_paths_ok(headless, str(sb["root"]), sb), "fails closed")
+
+    def test_the_ready_screen_must_be_recognised_positively(self):
+        self.assertTrue(PROBE.ready_screen("fake agent ready\n>\n"))
+        self.assertTrue(PROBE.ready_screen("\u256d\u2500\u2500\u256e\n\u2502 > Try \"fix lint errors\"\n\u2570\u2500\u2500\u256f\n? for shortcuts\n"))
+        self.assertTrue(PROBE.ready_screen("Welcome\n\u276f \n"))
+        self.assertFalse(PROBE.ready_screen(REAL_TRUST_SCREEN), "a dialog is not the ready screen")
+        self.assertFalse(PROBE.ready_screen("fake agent ready\n"), "no input-prompt row")
+        self.assertFalse(PROBE.ready_screen("host% cd /tmp/x && claude --model m\n"))
+        self.assertFalse(PROBE.ready_screen(""))
+
+    def test_dialogs_are_detected_and_an_idle_agent_is_not(self):
+        login = "Select login method:\n\n \u276f 1. Claude account with subscription\n   2. Anthropic Console account\n"
+        self.assertTrue(PROBE.DIALOG_RE.search(REAL_TRUST_SCREEN))
+        self.assertTrue(PROBE.DIALOG_RE.search(login))
+        self.assertTrue(PROBE.DIALOG_RE.search("Settings error\n \u276f 1. Exit and fix manually\n   2. Continue\n"))
+        idle = "fake agent ready\nWorking on: G0-ABC123-S0. Reply with exactly: READY\nDone.\n"
+        self.assertIsNone(PROBE.DIALOG_RE.search(idle))
+        self.assertIsNone(PROBE.DIALOG_RE.search("> G0-ABC123-S1-1. Write one short sentence\n? for shortcuts\n"))
+
+    def test_the_shell_echo_of_the_launch_line_is_not_the_agents_screen(self):
+        launch = "cd /private/var/folders/x/T/forge-g0-abc/root && /usr/local/bin/claude --setting-sources project " \
+                 "--settings /private/var/folders/x/T/forge-g0-abc/probe-settings.json --session-id 1234"
+        echo = "host% " + launch + "\n\n"
+        wrapped = "host% " + launch[:120] + "\n" + launch[120:] + "\n"
+        self.assertFalse(PROBE.agent_drawn(echo, launch))
+        self.assertFalse(PROBE.agent_drawn(wrapped, launch), "a wrapped echo is still only the echo")
+        self.assertFalse(PROBE.agent_drawn("", launch))
+        self.assertTrue(PROBE.agent_drawn(wrapped + "fake agent ready\n", launch))
+        self.assertTrue(PROBE.agent_drawn(REAL_TRUST_SCREEN, launch))
+
+    def test_trust_and_dialog_reasons_are_machine_readable(self):
+        self.assertIn("dialog-open", PROBE.ABORT_CODES)
+        PROBE.ScriptAborted("dialog-open", "x")      # accepted by the code check
+        self.assertEqual(PROBE.READY_CODE, "ready-screen-unrecognised")
+        self.assertEqual(set(PROBE.TRUST_CODES) - {"agent-exited", "wall-cap"},
+                         {"trust-dialog-unrecognised", "trust-dialog-outside-scratch", "trust-selection-unverified",
+                          "trust-dialog-not-dismissed"})
+
+
 def snapshot(root):
     out = {}
     for path in root.rglob("*") if root.exists() else []:
@@ -822,6 +957,84 @@ class PrivateServerTests(unittest.TestCase):
             self.assertFalse(out.exists())
             self.assertTrue((made[0]["raw"] / "raw.json").is_file())
             shutil.rmtree(made[0]["scratch"])
+
+    def dialog_keys(self, sb):
+        path = sb["root"] / ".fake-dialog-keys"
+        return path.read_text().split() if path.exists() else []
+
+    def test_a_default_no_trust_dialog_is_answered_by_selecting_yes(self):
+        # Regression guard for the p1r7 real-probe failure: a bare Enter here picks "No, exit", the fake agent
+        # exits, and the run ends INCONCLUSIVE (agent-exited) instead of completing.
+        made, patch = self.sandboxes()
+        with tempfile.TemporaryDirectory() as tmp, patch:
+            rc, out, _ = self.run_fake(tmp, ["--fake-trust-default-no"], "s1,s2,exit", ["--keep"])
+            self.assertIn(rc, (0, 2), "the agent started: Yes was selected before Enter")
+            sb = made[0]
+            self.assertEqual(self.dialog_keys(sb), ["Down", "Enter"], "one verified move to Yes, then one Enter")
+            startup = next(e for e in json.loads((sb["raw"] / "raw.json").read_text())["scenarios"]
+                           if e["name"] == "startup")
+            self.assertEqual((startup["trust_dialog_answered"], startup["trust_default"], startup["trust_keys"]),
+                             (True, "no", ["Down", "Enter"]))
+            data = json.loads((out / "g0-evidence.json").read_text())
+            self.assertTrue(data["completed"])
+            self.assertIn({"name": "startup", "trust_dialog_answered": True, "trust_default": "no",
+                           "trust_keys": ["Down", "Enter"]}, data["scenario_log"])
+
+    def test_a_default_yes_trust_dialog_is_confirmed_without_moving(self):
+        made, patch = self.sandboxes()
+        with tempfile.TemporaryDirectory() as tmp, patch:
+            rc, out, _ = self.run_fake(tmp, ["--fake-trust-default-yes"], "s1,s2,exit", ["--keep"])
+            self.assertIn(rc, (0, 2))
+            self.assertEqual(self.dialog_keys(made[0]), ["Enter"])
+            self.assertTrue((out / "g0-evidence.json").is_file())
+
+    def assert_launch_refused(self, modes, code):
+        made, patch = self.sandboxes()
+        with tempfile.TemporaryDirectory() as tmp, patch:
+            rc, out, report = self.run_fake(tmp, modes, "s1,exit")
+            self.assertEqual((rc, report["status"], report["phase"], report["reason_code"], report["evidence_written"]),
+                             (PROBE.EXIT_INCONCLUSIVE, "INCONCLUSIVE", "launch", code, False))
+            self.assertFalse(out.exists(), "no evidence pair")
+            sb = made[0]
+            self.assertEqual(self.dialog_keys(sb), [], "no key, Enter included, reached the dialog")
+            self.assertTrue((sb["raw"] / "startup-screen.txt").is_file(), "the dialog's screen is kept")
+            self.assertEqual(list(sb["hooks"].glob("*.json")), [], "no prompt was typed: no UserPromptSubmit")
+            self.assertFalse(os.path.lexists(sb["socket"]))
+
+    def test_an_unrecognised_trust_dialog_is_inconclusive_and_gets_no_key(self):
+        self.assert_launch_refused(["--fake-trust-unrecognised"], "trust-dialog-unrecognised")
+
+    def test_a_trust_dialog_naming_another_folder_is_inconclusive_and_gets_no_key(self):
+        self.assert_launch_refused(["--fake-trust-outside"], "trust-dialog-outside-scratch")
+
+    def test_any_other_startup_dialog_is_never_typed_into(self):
+        self.assert_launch_refused(["--fake-startup-dialog"], "dialog-open")
+
+    def test_a_trust_dialog_drawn_below_the_launch_echo_is_answered(self):
+        # p1r9: the screen is not cleared, so the launch echo (the fake's wrapper path, outside scratch) stays
+        # above the dialog. Fails if the folder check reads it (trust-dialog-outside-scratch, exit 3).
+        made, patch = self.sandboxes()
+        seen = []
+        real_rows = PROBE.trust_rows
+
+        def spy(screen):
+            seen.append(screen)
+            return real_rows(screen)
+        with tempfile.TemporaryDirectory() as tmp, patch, mock.patch.object(PROBE, "trust_rows", spy):
+            rc, out, _ = self.run_fake(tmp, ["--fake-trust-no-clear"], "s1,s2,exit", ["--keep"])
+            wrapper = str(Path(tmp) / "fake-claude")
+            self.assertTrue(any(wrapper in "".join(x.split()) or wrapper in x for x in seen if real_rows(x)),
+                            "the launch echo was on screen above the recognised dialog")
+            self.assertFalse(PROBE.inside(wrapper, made[0]["scratch"]))
+            self.assertIn(rc, (0, 2))
+            self.assertEqual(self.dialog_keys(made[0]), ["Down", "Enter"])
+            self.assertTrue((out / "g0-evidence.json").is_file())
+
+    def test_an_outside_path_inside_the_dialog_below_the_launch_echo_aborts(self):
+        self.assert_launch_refused(["--fake-trust-outside-no-clear"], "trust-dialog-outside-scratch")
+
+    def test_an_unrecognised_ready_screen_is_never_typed_into(self):
+        self.assert_launch_refused(["--fake-no-ready"], "ready-screen-unrecognised")
 
     def signalled(self, signum, point, extra=()):
         with tempfile.TemporaryDirectory() as tmp:

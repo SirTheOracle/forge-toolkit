@@ -9,7 +9,8 @@
         The real probe: one Claude Code session, one `codex exec` run. Writes g0-evidence.json and
         g0-evidence.md (public-safe: timings, counts, key names; no text, no absolute paths).
         Exit 0 done (every scripted prompt accepted and stopped, script completed), 2 stop rule (M2 and
-        M3 ingest both measured and both FAIL), 3 inconclusive (preflight: no first-turn Stop within
+        M3 ingest both measured and both FAIL), 3 inconclusive (startup: a project-trust dialog whose Yes
+        row could not be verified selected, any other dialog, or no recognised ready screen; preflight: no first-turn Stop within
         120 s; a prompt not accepted, or accepted but not stopped within its own bound; the agent exited
         early; the wall-clock cap; M2 or M3 ingest NOT-MEASURED; or the analysis failed: nothing
         written to --out, scratch root kept with the raw records, rerun), 1 refused (isolation check),
@@ -164,7 +165,30 @@ class LaunchFailed(Exception):
 
 
 # Machine-readable abort reasons (report field `reason_code`, raw field `abort_code`).
-ABORT_CODES = ("prompt-not-accepted", "prompt-not-stopped", "agent-exited", "exit-not-taken", "wall-cap")
+ABORT_CODES = ("prompt-not-accepted", "prompt-not-stopped", "agent-exited", "exit-not-taken", "wall-cap",
+               "dialog-open")
+# Launch-phase reasons raised while answering the project-trust dialog (LaunchFailed codes, p1r8).
+TRUST_CODES = ("trust-dialog-unrecognised", "trust-dialog-outside-scratch", "trust-selection-unverified",
+               "trust-dialog-not-dismissed", "agent-exited", "wall-cap")
+READY_CODE = "ready-screen-unrecognised"      # LaunchFailed: no positively recognised ready screen (p1r9)
+TRUST_RE = re.compile(r"trust (the files in )?this folder", re.I)
+TRUST_YES = ("Yes, I trust this folder", "Yes, proceed")
+TRUST_NO = ("No, exit",)
+TRUST_ROW = re.compile(r"^\s*(?P<mark>[❯›])?\s*(?:\d+\.\s*)?(?P<label>%s)\s*$"
+                       % "|".join(re.escape(x) for x in TRUST_YES + TRUST_NO))
+MARKED_ROW = re.compile(r"^\s*[❯›]\s*\S")
+# The trust dialog's first line: the block it heads ends at its last option row (p1r9). Anything above it,
+# such as the shell's echo of the launch line, is scrollback and is never read as part of the dialog.
+TRUST_HEAD = re.compile(r"Quick safety check|Do you trust the files in this folder|"
+                        r"Is this a project you created or one you trust", re.I)
+SHOWN_PATH = re.compile(r"(?<![\w.~])(~?/[^\s'\"()]+)")
+TRUST_STEP_S = 30        # each trust-dialog step (recognise, move, dismiss) must verify within this, else abort
+# A selection dialog (login, settings error, approval, update...): never type a prompt or an Enter into one.
+DIALOG_RE = re.compile(r"Enter to (confirm|select|continue)|Press Enter to continue|Select login method|"
+                       r"Do you want to (proceed|continue)\?|^\s*[❯›]\s*1\.\s", re.I | re.M)
+# The agent's ready screen, recognised positively before the first prompt is typed (p1r9): an input-prompt
+# row (`>` or `❯` at the start of a line, optionally inside the input box's border) and no dialog marker.
+READY_RE = re.compile(r"^\s*[│|]?\s*[>❯](\s|$)", re.M)
 
 
 class ScriptAborted(Exception):
@@ -504,6 +528,7 @@ class Driver:
         self.log = []
         self.completed = False
         self.agent_exited = False
+        self.raw_dir = None      # where require_agent saves the screen of a dialog it refused to type into
 
     def count(self, event, pred=None):
         return sum(1 for r in self.records.all() if event_of(r) == event and (pred is None or pred(r)))
@@ -532,10 +557,16 @@ class Driver:
         return bool(cmd) and cmd not in SHELLS
 
     def require_agent(self, what):
-        """Never type into the probe pane's shell: a prompt typed there would run as a command."""
+        """Never type into the probe pane's shell, nor into a dialog: a prompt typed into the shell would run
+        as a command, and its Enter in a dialog would pick whatever row the dialog selected by default."""
         if not self.agent_alive():
             self.agent_exited = True
             raise ScriptAborted("agent-exited", "the agent exited before %s" % what)
+        screen = self.tmux("capture-pane", "-p", "-t", self.pane_id, check=False)
+        if DIALOG_RE.search(screen):
+            if self.raw_dir is not None:
+                (Path(self.raw_dir) / "dialog-screen.txt").write_text(screen)
+            raise ScriptAborted("dialog-open", "a dialog was open before %s; nothing was typed into it" % what)
 
     def type_line(self, text):
         self.tmux("send-keys", "-t", self.pane_id, "-l", text)
@@ -720,25 +751,161 @@ def scenarios(d, token, only=None):
     d.completed = True
 
 
+def trust_block(screen):
+    """The trust dialog's own lines, from its header (the nearest TRUST_HEAD line at or above its first option
+    row) to its last option row, and the index of that header in the screen. None if it cannot be delimited."""
+    lines = screen.splitlines()
+    options = [i for i, line in enumerate(lines) if TRUST_ROW.match(line)]
+    if not options:
+        return None
+    head = next((i for i in range(options[0], -1, -1) if TRUST_HEAD.search(lines[i])), None)
+    if head is None:
+        return None
+    return lines[head:options[-1] + 1], head
+
+
+def trust_rows(screen):
+    """A recognised project-trust dialog as (rows, selected): rows are "yes"/"no" in screen order and
+    selected is the index of the one row carrying the selection marker. None unless the dialog block can be
+    delimited, it has exactly one Yes row and one No row, and from its header down exactly one line carries
+    the selection marker, one of the two rows. Scrollback above the header is never read."""
+    found = trust_block(screen)
+    if found is None:
+        return None
+    block, head = found
+    rows, marked = [], []
+    for line in block:
+        m = TRUST_ROW.match(line)
+        if m:
+            rows.append("yes" if m.group("label") in TRUST_YES else "no")
+            if m.group("mark"):
+                marked.append(len(rows) - 1)
+    every_marked = sum(1 for line in screen.splitlines()[head:] if MARKED_ROW.match(line))
+    if sorted(rows) != ["no", "yes"] or len(marked) != 1 or every_marked != 1:
+        return None
+    return rows, marked[0]
+
+
+def trust_paths_ok(screen, cwd, sb):
+    """The dialog is about the probe's own folder: the pane's cwd is the scratch project root and every
+    absolute path inside the dialog block is inside the scratch root. Scrollback above the block (the shell's
+    echo of the launch line names the agent binary, outside scratch) is not the dialog and is not read.
+    Fails closed: a block that cannot be delimited is never accepted."""
+    if not cwd or not inside(cwd, sb["root"]):
+        return False
+    found = trust_block(screen)
+    if found is None:
+        return False
+    shown = SHOWN_PATH.findall("\n".join(found[0]))
+    return all(inside(os.path.expanduser(p), sb["scratch"]) for p in shown)
+
+
+def ready_screen(screen):
+    """Positively the agent's ready screen: an input-prompt row and no dialog marker (p1r9)."""
+    return bool(READY_RE.search(screen)) and not DIALOG_RE.search(screen)
+
+
+def answer_trust(d, tmux, sb):
+    """Answer the project-trust dialog by selecting its Yes row explicitly: read which row carries the
+    marker, move it one key at a time (each move verified on a fresh capture), verify Yes is selected,
+    then confirm, then verify the dialog is gone. Never an Enter on an unverified selection. Only for the
+    probe's own scratch folder. Any step not verified within TRUST_STEP_S raises LaunchFailed."""
+    state = {"screen": "", "parsed": None}
+    keys = []
+
+    def fresh():
+        state["screen"] = tmux("capture-pane", "-p", "-t", d.pane_id, check=False)
+        state["parsed"] = trust_rows(state["screen"])
+        return state["parsed"]
+
+    def fail(code, why):
+        (sb["raw"] / "startup-screen.txt").write_text(state["screen"])
+        raise LaunchFailed("startup: %s" % why, code)
+
+    if not d.wait(lambda: fresh() is not None, TRUST_STEP_S, bound=True):
+        if not d.agent_alive():
+            fail("agent-exited", "the agent exited while its trust dialog was open")
+        fail("trust-dialog-unrecognised", "the trust dialog does not show exactly one Yes row, one No row and "
+             "one selection marker; no key was sent")
+    cwd = tmux("display-message", "-p", "-t", d.pane_id, "#{pane_current_path}", check=False).strip()
+    if not trust_paths_ok(state["screen"], cwd, sb):
+        fail("trust-dialog-outside-scratch", "the trust dialog is not for the probe's scratch folder; no key was sent")
+    rows, selected = state["parsed"]
+    default, target = rows[selected], rows.index("yes")
+    while selected != target:
+        key, want = ("Down", selected + 1) if target > selected else ("Up", selected - 1)
+        tmux("send-keys", "-t", d.pane_id, key)
+        keys.append(key)
+        if not d.wait(lambda: (fresh() or (None, None))[1] == want, TRUST_STEP_S, bound=True):
+            fail("trust-selection-unverified", "the selection did not move to row %d after %s" % (want, key))
+        selected = want
+    parsed = fresh()          # verified on a fresh capture immediately before confirming
+    if parsed is None or parsed[0][parsed[1]] != "yes":
+        fail("trust-selection-unverified", "the Yes row is not the selected row; Enter was not sent")
+    tmux("send-keys", "-t", d.pane_id, "Enter")
+    keys.append("Enter")
+
+    def dismissed():
+        fresh()
+        return not TRUST_RE.search(state["screen"]) or not d.agent_alive()
+    if not d.wait(dismissed, TRUST_STEP_S, bound=True):
+        fail("trust-dialog-not-dismissed", "the trust dialog was still open after Yes was confirmed")
+    if not d.agent_alive():
+        fail("agent-exited", "the agent exited after Yes was confirmed in its trust dialog")
+    return {"trust_dialog_answered": True, "trust_default": default, "trust_keys": keys}
+
+
+def agent_drawn(screen, launch):
+    """True once the screen shows a line that is not the shell's echo of the launch line (whole, or one of
+    its wrapped pieces): only then has the agent drawn its own screen."""
+    for line in screen.splitlines():
+        text = line.rstrip()
+        if not text.strip() or launch in text or text.strip() in launch:
+            continue
+        k = text.find(launch[:24])
+        if k >= 0 and launch.startswith(text[k:]):
+            continue
+        return True
+    return False
+
+
 def start_agent(d, tmux, sb):
-    """Type the launch line into the probe pane's own shell; answer a trust dialog in that pane."""
-    tmux("send-keys", "-t", d.pane_id, "-l", "cd %s && %s" % (shlex.quote(str(sb["root"])),
-                                                              shlex.join(launch_argv(sb))))
+    """Type the launch line into the probe pane's own shell; answer a project-trust dialog in that pane by
+    selecting its Yes row explicitly (answer_trust). Any other dialog gets no key: the first require_agent()
+    sees it and aborts the run as inconclusive, with the screen saved. The screen counts as settled only once
+    the agent has drawn something (agent_drawn): the shell's echo of the launch line is never taken for the
+    agent's ready screen, so no prompt is typed before a dialog is drawn."""
+    launch = "cd %s && %s" % (shlex.quote(str(sb["root"])), shlex.join(launch_argv(sb)))
+    tmux("send-keys", "-t", d.pane_id, "-l", launch)
     tmux("send-keys", "-t", d.pane_id, "Enter")
     last, stable_since = None, time.monotonic()
     end = time.monotonic() + d.bound(90)     # ends early once the agent's screen settles
-    answered = False
+    entry = {"name": "startup", "trust_dialog_answered": False, "trust_default": None, "trust_keys": []}
     while time.monotonic() < end:
         screen = tmux("capture-pane", "-p", "-t", d.pane_id, check=False)
-        if not answered and re.search(r"trust (the files in )?this folder", screen, re.I):
-            tmux("send-keys", "-t", d.pane_id, "Enter")
-            answered = True
+        if not entry["trust_dialog_answered"] and TRUST_RE.search(screen):
+            try:
+                entry.update(answer_trust(d, tmux, sb))
+            except Deadline:
+                (sb["raw"] / "startup-screen.txt").write_text(screen)
+                raise LaunchFailed("startup: wall-clock cap reached while answering the trust dialog", "wall-cap")
+            last = None       # re-read the screen the agent shows after the dialog
+            continue
         if screen != last:
             last, stable_since = screen, time.monotonic()
-        elif time.monotonic() - stable_since >= 3 * d.scale and screen.strip() and d.agent_alive():
-            break             # the agent has replaced the shell and its screen has settled
+        elif (time.monotonic() - stable_since >= 3 * d.scale and agent_drawn(screen, launch)
+              and d.agent_alive()):
+            break             # the agent has replaced the shell, drawn its screen, and the screen has settled
         time.sleep(max(0.02, 0.5 * d.scale))
-    d.log.append({"name": "startup", "trust_dialog_answered": answered})
+    d.log.append(entry)
+    # Positive check before the first prompt is typed (p1r9). A dead agent is left to the preflight
+    # (agent-exited) and a known dialog to require_agent (dialog-open); anything else not recognised as the
+    # ready screen aborts here with its screen saved, so no prompt is typed into an unknown screen.
+    screen = tmux("capture-pane", "-p", "-t", d.pane_id, check=False)
+    if d.agent_alive() and not DIALOG_RE.search(screen) and not ready_screen(screen):
+        (sb["raw"] / "startup-screen.txt").write_text(screen)
+        raise LaunchFailed("startup: the agent's ready screen was not recognised; nothing was typed",
+                           READY_CODE)
 
 
 # --------------------------------------------------------------------------- side measurements
@@ -1404,8 +1571,8 @@ def public_summary(raw, measured, decided, meta):
                     for e in raw.get("scenarios", []) if e.get("prompt")],
         "inconclusive_reasons": inconclusive_reasons(raw, measured),
         "scenario_log": [{k: v for k, v in e.items()
-                          if k in ("name", "accepted", "stopped", "trust_dialog_answered", "command_proved_running",
-                                   "escape_sent")}
+                          if k in ("name", "accepted", "stopped", "trust_dialog_answered", "trust_default",
+                                   "trust_keys", "command_proved_running", "escape_sent")}
                          for e in raw.get("scenarios", [])],
         "measurements": measured, "decisions": decided,
         "stated_limits": [text for key, text in STATED_LIMITS if not decided[key]],
@@ -1587,6 +1754,7 @@ def run_session(args, sb, tmux, pane):
     records = Records(sb["hooks"])
     sampler = Sampler(tmux, pane["pane_id"], scale)
     driver = Driver(tmux, pane["pane_id"], records, sampler, scale, time.monotonic() + args.wall_cap)
+    driver.raw_dir = sb["raw"]
     abort = None
     sampler.start()
     try:
