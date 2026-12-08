@@ -29,6 +29,8 @@ export interface SessionIdentity {
   repo_alias: string | null;
   repo_id: string | null;
   has_dev: boolean;
+  /** Rooted in a system temp location (a test fixture); hidden from the fleet by default. */
+  ephemeral?: boolean;
 }
 
 export interface PendingEntry {

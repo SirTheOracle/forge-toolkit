@@ -37,7 +37,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Iterable
 
-from . import repo_identity
+from . import ephemeral, repo_identity
 
 SCHEMA = "cc-projects/1"
 FILE_MAX = 1 << 20
@@ -288,6 +288,8 @@ class ProjectStore:
             groups: dict[str, list[repo_identity.RepoIdentity]] = {}
             skipped = 0
             for session in sessions:
+                if ephemeral.is_ephemeral_root(session.root):
+                    continue                              # a test fixture never becomes a project
                 ident = repo_identity.resolve(session.root, fresh=True)
                 if ident.repo_id is None:
                     skipped += 1
@@ -382,6 +384,8 @@ def view(state: str, detail: str, records: list[ProjectRecord],
         if owner is not None and owner in by_id:
             by_id[owner]["members"].append({"session_key": key, "location": location(root) or "other"})
             continue
+        if ephemeral.is_ephemeral_root(root):
+            continue                                      # never offered as "save as project"
         name, directory = suggestion(root)
         unassigned.append({"session_key": key, "in_git": directory is not None,
                            "suggested_name": name, "suggested_directory": directory})

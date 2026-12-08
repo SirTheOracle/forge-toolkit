@@ -401,3 +401,34 @@ it("does not advance when the result is refused, unknown, unconfirmed, or an unc
    ui.unmount();
  }
 });
+// cc-hide-test-sessions: test-fixture sessions are hidden by default behind a show/hide toggle.
+function withTests():FleetSnapshot {
+ const f=fleet();
+ const t=(key:string)=>({...detail(key),identity:{...detail(key).identity,root:"/private/tmp/fbid/"+key,ephemeral:true},attention_count:3,open_ask_count:1,partial_startup:false,pane_count:5});
+ f.sessions=[...f.sessions,t("fbid1-9"),t("fbguard-9")];
+ return f;
+}
+it("hides test sessions by default and offers a count to show them",async()=>{
+ vi.mocked(api.getFleet).mockResolvedValue(withTests());mount();
+ await screen.findByRole("button",{name:/^a · /});
+ expect(screen.queryByRole("button",{name:/^fbid1-9 · /})).toBeNull();
+ expect(screen.queryByText(/need you/)).toBeNull();
+ expect(screen.getByRole("button",{name:"Show 2 test sessions"})).toBeInTheDocument();
+});
+it("shows test sessions tagged, then hides them again, and remembers the choice",async()=>{
+ vi.mocked(api.getFleet).mockResolvedValue(withTests());const first=mount();
+ fireEvent.click(await screen.findByRole("button",{name:"Show 2 test sessions"}));
+ const row=await screen.findByRole("button",{name:/^fbid1-9 · /});
+ expect(row).toHaveTextContent("test");
+ expect(screen.getByText("2 need you")).toBeInTheDocument();
+ expect(window.localStorage.getItem("forge-web.show-test-sessions")).toBe("1");
+ first.unmount();mount();
+ await screen.findByRole("button",{name:/^fbguard-9 · /});
+ fireEvent.click(screen.getByRole("button",{name:"Hide test sessions"}));
+ await waitFor(()=>expect(screen.queryByRole("button",{name:/^fbid1-9 · /})).toBeNull());
+ expect(window.localStorage.getItem("forge-web.show-test-sessions")).toBe("0");
+});
+it("renders no test-session control when none are hidden",async()=>{
+ mount();await screen.findByRole("button",{name:/^a · /});
+ expect(screen.queryByRole("button",{name:/test session/})).toBeNull();
+});

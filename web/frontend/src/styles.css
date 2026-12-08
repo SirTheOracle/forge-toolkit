@@ -284,6 +284,7 @@ pre { font-size: var(--fs-12); white-space: pre-wrap; word-break: break-word; ba
 .project-add label { display: block; color: var(--muted); font-size: var(--fs-12); margin: 8px 0; }
 .project-add input, .picker-goto input { display: block; width: 100%; min-height: var(--tap); margin-top: 4px; background: var(--bg);
   color: var(--text); border: 1px solid var(--line); border-radius: var(--r-8); padding: 0 10px; }
+.test-toggle { margin: 0; padding: 0 12px 4px; font-size: var(--fs-12); }
 .row-project { flex: none; padding: 0 6px; border: 1px solid var(--line); border-radius: var(--r-8); font-size: var(--fs-12); color: var(--muted); }
 .picker { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
 .picker-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
