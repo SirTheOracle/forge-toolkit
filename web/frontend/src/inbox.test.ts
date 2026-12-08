@@ -3,7 +3,7 @@ import {
   buildInbox, classify, defaultSelection, itemCovered, needCount, nextNeedsYou, pairDetail, rowCovered,
 } from "./inbox";
 import type { CoverIntent, InboxRow } from "./inbox";
-import type { SessionDetailView } from "./types";
+import type { OrchestratorActivity, SessionDetailView } from "./types";
 import { awaiting, makeAsk, makeCard, makeDetail, makeFleet, makeReceipt, NOW, orchestrator, stageFacts } from "./test-fixtures";
 
 const detailWith = (key: string, items: ReturnType<typeof awaiting>[], revision = 1, summary = {}) =>
@@ -120,11 +120,45 @@ describe("buildInbox rows and order", () => {
         age: null, text_state: "full", predates_open_turn: false, association: "proved", legacy: false } }) }),
     });
     expect(rows.map((row) => [row.key, row.main, row.context, row.warning])).toEqual([
-      ["a", "A worker (pane 2) is waiting for terminal permission.", "coding", true],
+      ["a", "A worker (pane 2) is waiting for terminal permission.", "coding · working", true],
       ["b", "No evidence for 12m.", "unconfirmed", false],
       ["c", "Export handler done", "idle", false],
       ["d", "No activity recorded yet", "idle", false],
     ]);
+  });
+});
+
+describe("live activity (F-001: a working/waiting row shows its OWN current activity)", () => {
+  const live: OrchestratorActivity = { state: "working", line: "Running a command: pytest", since: NOW, kind: "tool",
+    in_flight_count: 2, observed_at: NOW, observed_by: "hook", unknown_reason: null, text_as_of: NOW,
+    conversation: "as_of", conversation_note: "Turn in progress" };
+  const latest = { text: "Export handler done\nmore", occurred_at: null, age: null, text_state: "full" as const,
+    predates_open_turn: true, association: "proved" as const, legacy: false };
+
+  it("shows the current activity, not an earlier finished reply, for a working session", () => {
+    const plain = buildInbox(makeFleet([makeCard("a", { status: "working", status_text: "Working on your request." })]),
+      { a: makeDetail("a", { orchestrator: orchestrator({ latest_update: latest }) }) });
+    const withLive = buildInbox(makeFleet([makeCard("a", { status: "working", status_text: live.line, activity: live })]),
+      { a: makeDetail("a", { orchestrator: orchestrator({ state: "working", activity: live.line, live, latest_update: latest },
+        { transcript_messages: 9 }) }) });
+    expect(plain[0]!.main).toBe("Working on your request.");
+    expect(withLive[0]!.main).toBe(live.line);
+    expect(`${withLive[0]!.context} ${withLive[0]!.main}`).toMatch(/working|Running a command: pytest/i);
+    expect(withLive[0]!.group).toBe("running");
+  });
+
+  it("waiting_work is Running; an ask or an owed reply alongside background work is Needs you", () => {
+    const waiting: OrchestratorActivity = { ...live, state: "waiting_work", line: "1 background agent running", kind: "agent" };
+    expect(classify(makeCard("a", { status: "waiting_work", activity: waiting }), undefined))
+      .toEqual({ group: "running", reason: null });
+    expect(classify(makeCard("a", { status: "waiting_work", activity: waiting, open_ask_count: 1 }), undefined))
+      .toEqual({ group: "needs", reason: "Question" });
+    expect(classify(makeCard("a", { status: "waiting_owner", activity: { ...waiting, state: "waiting_owner" } }), undefined))
+      .toEqual({ group: "needs", reason: "Question" });
+    const owed = makeCard("a", { status: "working", activity: live, awaiting_count: 1 });
+    expect(classify(owed, detailWith("a", [awaiting("message")]))).toEqual({ group: "needs", reason: "Question" });
+    expect(classify(makeCard("a", { status: "waiting_terminal", activity: { ...live, state: "waiting_terminal" } }), undefined))
+      .toEqual({ group: "needs", reason: "Terminal" });
   });
 });
 

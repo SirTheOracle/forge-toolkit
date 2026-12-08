@@ -278,7 +278,16 @@ class Package(unittest.TestCase):
             attention = Path(receipt["attention_hooks"])
             hooks = json.loads(attention.read_text())["hooks"]
             self.assertTrue({"UserPromptSubmit", "Stop", "PermissionRequest", "PostToolUse"} <= set(hooks))
-            self.assertNotIn("SubagentStop", hooks)
+            if provider == "codex":
+                # The live-activity feature leaves the Codex config unchanged (G0 M12): no
+                # activity events are ever registered for Codex.
+                for activity in ("PreToolUse", "SubagentStart", "SubagentStop"):
+                    self.assertNotIn(activity, hooks)
+            else:
+                # Claude registers exactly the eight measured events (G0 M1/M3/M5).
+                self.assertEqual(set(hooks), {"UserPromptSubmit", "Stop", "PermissionRequest",
+                                              "Notification", "PreToolUse", "PostToolUse",
+                                              "SubagentStart", "SubagentStop"})
             for event, entries in hooks.items():
                 for entry in entries:
                     for hook in entry["hooks"]:

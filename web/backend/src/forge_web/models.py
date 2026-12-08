@@ -263,6 +263,24 @@ class PaneContext(Strict):
     tokens: str | None = Field(default=None, max_length=16)
 
 
+class OrchestratorActivity(Strict):
+    state: Literal["queued", "working", "waiting_work", "waiting_owner", "waiting_terminal", "idle", "unknown"]
+    line: str = Field(max_length=240)
+    since: str | None = None
+    kind: Literal["tool", "agent", "background", "worker_stage", "model", "none"] = "none"
+    in_flight_count: int = 0
+    observed_at: str | None = None
+    observed_by: Literal["hook", "pane", "records", "none"] = "none"
+    unknown_reason: Literal["pane_gone", "agent_exited", "silent", "unproved", "not_recorded", "unsupported"] | None = None
+    text_as_of: str | None = None
+    conversation: Literal["current", "as_of", "behind"] = "current"
+    conversation_note: str = Field(default="", max_length=240)
+
+
+def unknown_activity(line: str = "No exact orchestrator activity recorded yet.") -> OrchestratorActivity:
+    return OrchestratorActivity(state="unknown", line=line, unknown_reason="not_recorded")
+
+
 class SessionCard(Strict):
     identity: SessionIdentity
     objective_excerpt: str | None = None
@@ -276,8 +294,9 @@ class SessionCard(Strict):
     pane_count: int | None = None
     #: The orchestrator Summary's own state, copied here so the fleet list and the session page
     #: can never disagree. `attention_count` counts watcher board rows, which is NOT a status.
-    status: Literal["queued", "working", "waiting_owner", "waiting_terminal", "idle", "unknown"] = "unknown"
+    status: Literal["queued", "working", "waiting_work", "waiting_owner", "waiting_terminal", "idle", "unknown"] = "unknown"
     status_text: str = Field(default="", max_length=400)
+    activity: OrchestratorActivity = Field(default_factory=unknown_activity)
     #: How many things the Summary says the owner must answer (asks, questions, dialogs).
     awaiting_count: int = 0
     last_update_age: str | None = Field(default=None, max_length=64)
@@ -351,6 +370,7 @@ class DeliveryState(str, enum.Enum):
 
 class TranscriptMessage(Strict):
     message_id: str = Field(max_length=128)
+    kind: Literal["message", "interim"] = "message"
     role: TranscriptRole
     sender_label: str | None = Field(default=None, max_length=64)
     text: str = ""
@@ -415,8 +435,9 @@ class LatestUpdate(Strict):
 
 
 class OrchestratorSummary(Strict):
-    state: Literal["queued", "working", "waiting_owner", "waiting_terminal", "idle", "unknown"]
+    state: Literal["queued", "working", "waiting_work", "waiting_owner", "waiting_terminal", "idle", "unknown"]
     activity: str = Field(max_length=400)
+    live: OrchestratorActivity = Field(default_factory=unknown_activity)
     progress: StageProgress | None = None
     latest_update: LatestUpdate | None = None
     awaiting_owner: list[AwaitingOwner] = Field(default_factory=list)

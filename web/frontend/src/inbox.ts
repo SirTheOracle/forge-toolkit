@@ -40,6 +40,7 @@ export interface InboxRow {
 export const STATE_WORD: Record<Status, string> = {
   queued: "queued",
   working: "working",
+  waiting_work: "waiting on background work",
   waiting_owner: "waiting for you",
   waiting_terminal: "waiting in the terminal",
   idle: "idle",
@@ -110,7 +111,11 @@ function runningLine(card: SessionCard, detail: SessionDetailView | undefined): 
   if (notice) {
     return { main: `A worker (${notice.pane_label ?? "another pane"}) is waiting for terminal permission.`, warning: true };
   }
-  if (statusOf(card) === "unknown" && card.status_text) return { main: card.status_text, warning: false };
+  // F-001: a working/waiting session's current activity, not its last FINISHED message, is the
+  // row's headline — otherwise the row looks stuck on an old answer while it is still live.
+  const status = statusOf(card);
+  const live = status === "unknown" || status === "working" || status === "waiting_work";
+  if (live && card.status_text) return { main: card.status_text, warning: false };
   const latest = oneLine(detail?.orchestrator?.summary.latest_update?.text);
   return { main: latest || card.status_text || "No activity recorded yet", warning: false };
 }
@@ -124,7 +129,8 @@ function buildRow(card: SessionCard, fleet: FleetSnapshot, raw: SessionDetailVie
   const base = { key: card.identity.key, card, detail, group, reason, items, alerts, more: Math.max(0, items.length - 1) };
   if (group === "running") {
     const status = statusOf(card);
-    const context = [card.stage.session_pending_stage, status !== "working" ? STATE_WORD[status] : null]
+    // F-001: every other state prints its word in the meta slot; Working must too.
+    const context = [card.stage.session_pending_stage, STATE_WORD[status]]
       .filter(Boolean).join(" · ");
     return { ...base, since: null, wait: null, waitBasis: null, context, covered: false, ...runningLine(card, detail) };
   }

@@ -179,8 +179,9 @@ export interface SessionCard {
   pane_count: number | null;
   /** The orchestrator Summary's own state, so the list and the session page cannot disagree.
    * Optional so older fixtures still type-check; the backend always sends it. */
-  status?: "queued" | "working" | "waiting_owner" | "waiting_terminal" | "idle" | "unknown";
+  status?: "queued" | "working" | "waiting_work" | "waiting_owner" | "waiting_terminal" | "idle" | "unknown";
   status_text?: string;
+  activity?: OrchestratorActivity;
   /** How many things the Summary says the owner must answer. */
   awaiting_count?: number;
   last_update_age?: string | null;
@@ -245,6 +246,7 @@ export type DeliveryState = "accepted" | "queued" | "unconfirmed" | "failed";
 
 export interface TranscriptMessage {
   message_id: string;
+  kind: "message" | "interim";
   role: "owner" | "orchestrator" | "sender";
   sender_label: string | null;
   text: string;
@@ -297,9 +299,24 @@ export interface LatestUpdate {
   legacy: boolean;
 }
 
+export interface OrchestratorActivity {
+  state: "queued" | "working" | "waiting_work" | "waiting_owner" | "waiting_terminal" | "idle" | "unknown";
+  line: string;
+  since: string | null;
+  kind: "tool" | "agent" | "background" | "worker_stage" | "model" | "none";
+  in_flight_count: number;
+  observed_at: string | null;
+  observed_by: "hook" | "pane" | "records" | "none";
+  unknown_reason: "pane_gone" | "agent_exited" | "silent" | "unproved" | "not_recorded" | "unsupported" | null;
+  text_as_of: string | null;
+  conversation: "current" | "as_of" | "behind";
+  conversation_note: string;
+}
+
 export interface OrchestratorSummary {
-  state: "queued" | "working" | "waiting_owner" | "waiting_terminal" | "idle" | "unknown";
+  state: "queued" | "working" | "waiting_work" | "waiting_owner" | "waiting_terminal" | "idle" | "unknown";
   activity: string;
+  live: OrchestratorActivity;
   progress: StageProgress | null;
   latest_update: LatestUpdate | null;
   awaiting_owner: AwaitingOwner[];

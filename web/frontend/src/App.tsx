@@ -47,7 +47,7 @@ export default function App() {
   const [name, setName] = useState("");
   const [spawnOpen, setSpawnOpen] = useState(false);
   const theme = useTheme();
-  const fleet = useQuery({ queryKey: ["fleet"], queryFn: getFleet, refetchInterval: 2000 });
+  const fleet = useQuery({ queryKey: ["fleet"], queryFn: getFleet, refetchInterval: 1000 });
   const snapshot = fleet.data;
   const details = useSessionDetails(snapshot, selected);
   const settled = details.settled;

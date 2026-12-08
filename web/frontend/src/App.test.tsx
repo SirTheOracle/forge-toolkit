@@ -4,6 +4,7 @@ import { beforeEach, it, expect, vi } from "vitest";
 import App from "./App";
 import * as api from "./api";
 import type { FleetSnapshot, SessionDetailView, OperationReceipt } from "./types";
+import { orchestrator } from "./test-fixtures";
 vi.mock("./api", async () => {
   const actual=await vi.importActual<typeof api>("./api");
   return {...actual,getFleet:vi.fn(),getSession:vi.fn(),getOperation:vi.fn(),postAction:vi.fn(),postSpawn:vi.fn(),getTranscript:vi.fn()};
@@ -146,12 +147,21 @@ it("reads details for unselected sessions too",async()=>{
  mount();await screen.findByRole("button",{name:/^b · /});
  await waitFor(()=>expect(vi.mocked(api.getSession).mock.calls.map(c=>c[0]).sort()).toEqual(["a","b"]));
 });
+it("one-second fleet polling re-reads session details only when the fleet revision changes",async()=>{
+ mount();await screen.findByRole("button",{name:/^b · /});
+ await waitFor(()=>expect(vi.mocked(api.getSession).mock.calls.length).toBe(2));
+ const fleetReads=vi.mocked(api.getFleet).mock.calls.length;
+ await waitFor(()=>expect(vi.mocked(api.getFleet).mock.calls.length).toBeGreaterThanOrEqual(fleetReads+2),{timeout:8000});
+ expect(vi.mocked(api.getSession).mock.calls.length).toBe(2);   // same revision: no per-session polling
+ vi.mocked(api.getFleet).mockResolvedValue({...fleet(),revision:2});
+ await waitFor(()=>expect(vi.mocked(api.getSession).mock.calls.length).toBe(4),{timeout:8000});
+},20000);
 it("waits for settled details, then selects the most recently active Running session",async()=>{
  const f=fleet();f.sessions=["a","b","c"].map(key=>({...detail(key),attention_count:0,open_ask_count:0,partial_startup:false,pane_count:5,status:"working" as const}));
  vi.mocked(api.getFleet).mockResolvedValue(f);
  let release:()=>void=()=>{};const gate=new Promise<void>(r=>{release=r;});
  const at:Record<string,string>={a:"2026-12-04T10:00:00Z",b:"2026-12-04T11:00:00Z",c:"2026-12-04T11:30:00Z"};
- vi.mocked(api.getSession).mockImplementation(async key=>{await gate;return {...detail(key),orchestrator:{summary:{state:"working",activity:"Working.",progress:null,latest_update:null,awaiting_owner:[],queued_count:0,evidence_at:at[key]!,fresh:true,evidence:"exact"},transcript_messages:0,transcript_coverage:"complete",transcript_coverage_note:"",transcript_revision:"r",collection:"ok"}};});
+ vi.mocked(api.getSession).mockImplementation(async key=>{await gate;return {...detail(key),orchestrator:orchestrator({state:"working",activity:"Working.",evidence_at:at[key]!,live:{...orchestrator().summary.live,state:"working",line:"Working."}},{transcript_revision:"r"})};});
  mount();await screen.findAllByText("Loading sessions…");
  expect(window.localStorage.getItem("forge-web.selection")).toBeNull();
  release();
@@ -276,7 +286,8 @@ it("labels Send, not Send and next, when the only other Needs-you row is already
  withAsks(["a","b"]);
  const item=(key:string)=>({kind:"ask" as const,text:"Waiting for you.",pane_label:null,question:"Choose a path",options:[],question_count:null,tool_name:null,command:null,ask_key:`k-${key}`,evidence:"record" as const,detail:""});
  vi.mocked(api.getSession).mockImplementation(async key=>({...detail(key),asks:[{...theAsk,object_key:`k-${key}`,ask_id:`ask-${key}`}],
-   orchestrator:{summary:{state:"waiting_owner",activity:"Waiting for you.",progress:null,latest_update:null,awaiting_owner:[item(key)],queued_count:0,evidence_at:"2026-12-04T11:00:00Z",fresh:true,evidence:"exact"},transcript_messages:0,transcript_coverage:"complete",transcript_coverage_note:"",transcript_revision:"r",collection:"ok"}}));
+   orchestrator:orchestrator({state:"waiting_owner",activity:"Waiting for you.",awaiting_owner:[item(key)],evidence_at:"2026-12-04T11:00:00Z",
+     live:{...orchestrator().summary.live,state:"waiting_owner",line:"Waiting for you."}},{transcript_revision:"r"})}));
  vi.mocked(api.postAction).mockImplementation(()=>new Promise(()=>{}));          // b's answer stays pending
  mount();fireEvent.click(await screen.findByRole("button",{name:/^b · /}));
  fireEvent.change(await screen.findByLabelText("message"),{target:{value:"for b"}});

@@ -43,6 +43,19 @@
       ]
     }
   ],
+  "PreToolUse": [
+    {
+      "matcher": "*",
+      "hooks": [
+        {
+          "type": "command",
+          "command": "$HOME/bin/forge-cc-hook pretooluse",
+          "timeout": 10,
+          "async": true
+        }
+      ]
+    }
+  ],
   "PostToolUse": [
     {
       "matcher": "*",
@@ -51,6 +64,30 @@
           "type": "command",
           "command": "$HOME/bin/forge-cc-hook posttooluse",
           "timeout": 10
+        }
+      ]
+    }
+  ],
+  "SubagentStart": [
+    {
+      "hooks": [
+        {
+          "type": "command",
+          "command": "$HOME/bin/forge-cc-hook subagentstart",
+          "timeout": 10,
+          "async": true
+        }
+      ]
+    }
+  ],
+  "SubagentStop": [
+    {
+      "hooks": [
+        {
+          "type": "command",
+          "command": "$HOME/bin/forge-cc-hook subagentstop",
+          "timeout": 10,
+          "async": true
         }
       ]
     }

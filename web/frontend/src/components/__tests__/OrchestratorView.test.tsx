@@ -20,8 +20,14 @@ const stage = { session_pending_stage: null, session_pending_source: "", current
   context_updated_at: null, board_stages: [], ambiguous: false, ambiguity_detail: "", status_excerpt: null };
 
 function orch(summary: Partial<OrchestratorView["summary"]> = {}, extra: Partial<OrchestratorView> = {}): OrchestratorView {
-  return { summary: { state: "idle", activity: "Idle · last turn complete.", progress: null, latest_update: null,
-    awaiting_owner: [], queued_count: 0, evidence_at: null, fresh: true, evidence: "exact", ...summary },
+  const state = summary.state ?? "idle";
+  const activity = summary.activity ?? "Idle · last turn complete.";
+  const live = summary.live ?? { state, line: activity, since: null, kind: "none" as const, in_flight_count: 0,
+      observed_at: null, observed_by: "records", unknown_reason: null, text_as_of: null,
+      conversation: "current" as const, conversation_note: "" };
+  return { summary: { state, activity,
+    progress: null, latest_update: null, awaiting_owner: [], queued_count: 0,
+    evidence_at: null, fresh: true, evidence: "exact", ...summary, live },
     transcript_messages: 2, transcript_coverage: "complete", transcript_coverage_note: "Beginning of this session.",
     transcript_revision: "r1", collection: "ok", ...extra };
 }
@@ -36,7 +42,7 @@ function detail(over: Partial<SessionDetailView> = {}): SessionDetailView {
 }
 
 function msg(id: string, role: TranscriptMessage["role"], text: string, extra: Partial<TranscriptMessage> = {}): TranscriptMessage {
-  return { message_id: id, role, sender_label: null, text, text_state: "full", occurred_at: "2026-09-14T10:00:00Z",
+  return { message_id: id, kind: "message", role, sender_label: null, text, text_state: "full", occurred_at: "2026-09-14T10:00:00Z",
     time_uncertain: false, order_uncertain: false, turn_id: null, dispatch_ids: [], origin: "terminal",
     delivery: null, association: "proved", turn_state: "complete", identity: "exact", sort_key: id, ...extra };
 }
@@ -73,18 +79,46 @@ const openItems = (d: SessionDetailView) => render(<OpenItems detail={d} matched
 beforeEach(() => { vi.resetAllMocks(); window.sessionStorage.clear(); });
 
 describe("StageLine and SummaryStrip", () => {
-  it("renders state, stage, progress and the latest update as TEXT, never HTML", () => {
-    const d = detail({ stage: { ...stage, session_pending_stage: "coding" }, orchestrator: orch({ state: "working", activity: "Working on your request.",
+  it("renders state, stage, live activity and the latest update as TEXT, never HTML", () => {
+    const d = detail({ generated_at: "2026-09-14T10:00:40Z", stage: { ...stage, session_pending_stage: "coding" },
+      orchestrator: orch({ state: "working", activity: "Running a command: pytest -q",
+      live: { ...orch().summary.live, state: "working", line: "Running a command: pytest -q",
+              since: "2026-09-14T10:00:00Z", kind: "tool" },
       progress: { phase: "running", text: "coding is running for alpha on codex-a · started 3m ago (context file)", slug: "alpha",
                   stage: "coding", worker: "codex-a", started_at: null, source_at: null, fresh: false },
       latest_update: { text: "<b>bold</b> result", occurred_at: null, age: "1m ago", text_state: "full",
                        predates_open_turn: false, association: "proved", legacy: false } }) });
-    const { container } = render(<><StageLine view={d.orchestrator} stage={d.stage} /><SummaryStrip detail={d} /></>);
+    const { container } = render(<><StageLine view={d.orchestrator} stage={d.stage} generatedAt={d.generated_at} /><SummaryStrip detail={d} /></>);
     expect(screen.getByText("Working")).toBeInTheDocument();
-    expect(screen.getByText(/coding is running for alpha on codex-a · started 3m ago$/)).toHaveAttribute("title", "Source: context file");
-    expect(screen.getByText(/not recently confirmed/)).toBeInTheDocument();
+    expect(screen.getByText(/Running a command: pytest -q · 40s$/)).toBeInTheDocument();
+    expect(screen.queryByText(/coding is running/)).toBeNull();
     expect(screen.getByText("<b>bold</b> result")).toBeInTheDocument();
     expect(container.querySelector("b")).toBeNull();
+  });
+
+  it("F-029 (regression): without real hook evidence, keeps the stage's own progress text instead of the generic fallback line", () => {
+    const d = detail({ stage: { ...stage, session_pending_stage: "coding" }, orchestrator: orch({
+      state: "working", activity: "Working on your request.",
+      live: { ...orch().summary.live, state: "working", line: "Working on your request.",
+              kind: "none", observed_by: "none" },
+      progress: { phase: "pending", text: "coding is pending · running status unconfirmed.", slug: "alpha",
+                  stage: "coding", worker: null, started_at: null, source_at: null, fresh: false } }) });
+    const { container } = render(<StageLine view={d.orchestrator} stage={d.stage} />);
+    expect(screen.getByText("Working")).toBeInTheDocument();
+    expect(container.textContent).toContain("coding is pending");
+    expect(container.textContent).not.toContain("Working on your request.");
+  });
+
+  it("a genuinely hook-tracked turn with no open tool keeps saying so even when a stage is also pending", () => {
+    const d = detail({ stage: { ...stage, session_pending_stage: "coding" }, orchestrator: orch({
+      state: "working", activity: "Thinking or writing",
+      live: { ...orch().summary.live, state: "working", line: "Thinking or writing",
+              kind: "model", observed_by: "hook" },
+      progress: { phase: "pending", text: "coding is pending · running status unconfirmed.", slug: "alpha",
+                  stage: "coding", worker: null, started_at: null, source_at: null, fresh: false } }) });
+    const { container } = render(<StageLine view={d.orchestrator} stage={d.stage} />);
+    expect(container.textContent).toContain("Thinking or writing");
+    expect(container.textContent).not.toContain("coding is pending");
   });
 
   it("notes a reply that predates the open turn, an excerpt, and limited evidence", () => {
@@ -93,6 +127,43 @@ describe("StageLine and SummaryStrip", () => {
     render(<><StageLine view={d.orchestrator} stage={d.stage} /><SummaryStrip detail={d} /></>);
     expect(screen.getByText("Sent before the work now in progress.")).toBeInTheDocument();
     expect(screen.getByText(/limited evidence/)).toBeInTheDocument();
+  });
+
+  it("F-009: a waiting-for-you line keeps the background-task note the fleet card already carries", () => {
+    const d = detail({ orchestrator: orch({ state: "waiting_owner", activity: "Which path? · 2 background tasks still running.",
+      live: { ...orch().summary.live, state: "waiting_owner", line: "Which path? · 2 background tasks still running." } }) });
+    render(<StageLine view={d.orchestrator} stage={d.stage} />);
+    expect(screen.getByText("Waiting for you")).toBeInTheDocument();
+    expect(screen.getByText(/2 background tasks still running/)).toBeInTheDocument();
+  });
+
+  it("F-036: the waiting-for-you background note has a space before its leading dot", () => {
+    const d = detail({ stage: { ...stage, session_pending_stage: null }, orchestrator: orch({
+      state: "waiting_owner", activity: "Waiting for your reply · 1 background task still running.",
+      live: { ...orch().summary.live, state: "waiting_owner",
+              line: "Waiting for your reply · 1 background task still running." } }) });
+    const { container } = render(<StageLine view={d.orchestrator} stage={d.stage} />);
+    expect(container.textContent).toContain("Waiting for you · 1 background task still running");
+  });
+
+  it("F-034 (retry pass): the untracked-background limit stays visible even when a stage progress text exists (C6)", () => {
+    // Ported from .dev/qa/orchestrator-live-activity/retry/evidence/synth-C/qa-c-limit.test.tsx.txt
+    const limit = "Idle · last turn complete · a background command is not tracked · implementation returned, not yet picked up.";
+    const d = detail({ stage: { ...stage, session_pending_stage: "coding" }, orchestrator: orch({
+      state: "idle", activity: limit,
+      live: { ...orch().summary.live, state: "idle", line: limit, kind: "none", observed_by: "records" },
+      progress: { phase: "returned", text: "coding returned · stage result pending", slug: "alpha",
+                  stage: "coding", worker: "codex-a", started_at: null, source_at: null, fresh: true } }) });
+    const { container } = render(<StageLine view={d.orchestrator} stage={d.stage} />);
+    expect(container.textContent).toContain("a background command is not tracked");
+  });
+
+  it("control (F-034): the limit is shown as before when there is no stage progress text", () => {
+    const limit = "Idle · last turn complete · a background command is not tracked · implementation returned, not yet picked up.";
+    const d = detail({ orchestrator: orch({ state: "idle", activity: limit,
+      live: { ...orch().summary.live, state: "idle", line: limit, kind: "none", observed_by: "records" } }) });
+    const { container } = render(<StageLine view={d.orchestrator} stage={d.stage} />);
+    expect(container.textContent).toContain("a background command is not tracked");
   });
 
   it("shows the unconfirmed wording and falls back to the activity sentence", () => {
@@ -236,6 +307,76 @@ describe("TranscriptPanel", () => {
     expect(item).toHaveClass("message-orchestrator");
     expect(screen.getAllByRole("listitem")).toHaveLength(1);
     expect(screen.queryByText(/notification/i)).toBeNull();
+  });
+});
+
+describe("Live activity and interim messages", () => {
+  it("renders the one live line for working, waiting_work and reasoned unknown", () => {
+    const cases = [
+      ["working", "Running a command: pytest -q", null],
+      ["waiting_work", "Waiting on codex-a for coding", null],
+      ["unknown", "The orchestrator pane is gone", "pane_gone"],
+    ] as const;
+    for (const [state, line, unknown_reason] of cases) {
+      const view = orch({ state, live: { ...orch().summary.live, state, line,
+        since: "2026-09-14T10:00:00Z", kind: state === "waiting_work" ? "worker_stage" : "tool",
+        unknown_reason } });
+      const ui = render(<StageLine view={view} stage={stage} generatedAt="2026-09-14T10:00:40Z" />);
+      expect(screen.getByText(new RegExp(`${line} · 40s`))).toBeInTheDocument();
+      ui.unmount();
+    }
+  });
+
+  it("uses one transcript row per collapsed interim and expands to the full text", async () => {
+    vi.mocked(api.getTranscript).mockResolvedValue(pageOf([
+      msg("i", "orchestrator", "First line\n\nFull second paragraph", { kind: "interim", turn_state: "working" }),
+      msg("f", "orchestrator", "Final result"),
+    ]));
+    wrap(<TranscriptPanel detail={detail()} />);
+    const summary = await screen.findByText("First line", { selector: "summary" });
+    const details = summary.closest("details")!;
+    expect(details).not.toHaveAttribute("open");
+    expect(screen.getAllByRole("listitem")).toHaveLength(2);
+    expect(details.querySelector(".bubble")).toBeNull();
+    expect(screen.getByText("Final result").closest(".bubble")).not.toBeNull();
+    fireEvent.click(summary);
+    expect(details).toHaveAttribute("open");
+    expect(screen.getByText("Full second paragraph")).toBeVisible();
+  });
+
+  it("keeps an opened preview row open when the persisted item replaces it", async () => {
+    const preview = msg("t:c:m:k", "orchestrator", "Preview body", { kind: "interim", turn_state: "working" });
+    vi.mocked(api.getTranscript).mockResolvedValueOnce(pageOf([preview]));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const ui = render(<QueryClientProvider client={client}><TranscriptPanel detail={detail()} /></QueryClientProvider>);
+    fireEvent.click(await screen.findByText("Preview body", { selector: "summary" }));
+    expect(screen.getByText("Preview body", { selector: "summary" }).closest("details")).toHaveAttribute("open");
+    vi.mocked(api.getTranscript).mockResolvedValueOnce(pageOf([{ ...preview, text: "Persisted body" }], { transcript_revision: "r2" }));
+    ui.rerender(<QueryClientProvider client={client}><TranscriptPanel detail={detail({ orchestrator: orch({}, { transcript_revision: "r2" }) })} /></QueryClientProvider>);
+    expect(await screen.findByText("Persisted body", { selector: "summary" })).toBeVisible();
+    expect(screen.getByText("Persisted body", { selector: "summary" }).closest("details")).toHaveAttribute("open");
+    expect(screen.getAllByRole("listitem")).toHaveLength(1);
+  });
+
+  it("shows exactly one as-of line during an open turn and none after completion", async () => {
+    vi.mocked(api.getTranscript).mockResolvedValue(pageOf([]));
+    const live = { ...orch().summary.live, conversation: "as_of" as const,
+      conversation_note: "Turn in progress", text_as_of: "2026-09-14T10:02:31Z" };
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const ui = render(<QueryClientProvider client={client}><TranscriptPanel detail={detail({ orchestrator: orch({ live }) })} /></QueryClientProvider>);
+    expect(await screen.findAllByText(/Turn in progress · messages shown as of/)).toHaveLength(1);
+    ui.rerender(<QueryClientProvider client={client}><TranscriptPanel detail={detail({ orchestrator: orch() })} /></QueryClientProvider>);
+    expect(screen.queryByText(/messages shown as of/)).toBeNull();
+  });
+
+  it("does not add conversation rows when only activity changes", async () => {
+    vi.mocked(api.getTranscript).mockResolvedValue(pageOf([msg("f", "orchestrator", "Final")]));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const ui = render(<QueryClientProvider client={client}><TranscriptPanel detail={detail()} /></QueryClientProvider>);
+    expect(await screen.findAllByRole("listitem")).toHaveLength(1);
+    ui.rerender(<QueryClientProvider client={client}><TranscriptPanel detail={detail({ orchestrator: orch({ state: "working",
+      live: { ...orch().summary.live, state: "working", line: "Running an agent", kind: "agent" } }) })} /></QueryClientProvider>);
+    expect(screen.getAllByRole("listitem")).toHaveLength(1);
   });
 });
 
