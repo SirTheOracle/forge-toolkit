@@ -980,7 +980,8 @@ def turn_prompt(prompt, raw_ids):
         return cid
 
 def close_orchestrator_asks(capture, prompt, raw_ids):
-    if not EXACT or not capture or prompt.lstrip().startswith('/') or backed_dispatch_ids(raw_ids):
+    if (not EXACT or not capture or not prompt.strip() or prompt.lstrip().startswith('/')
+            or backed_dispatch_ids(raw_ids)):
         return
     rec = read_turn(capture)
     if not rec or rec.get('origin') != 'terminal' or rec.get('injected_by'):

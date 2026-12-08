@@ -186,8 +186,8 @@ code, pre { font-family: var(--font-mono); }
   border-radius: var(--r-8); margin: 8px 0; }
 
 /* docked composer */
-.composer-dock { padding: 12px 40px 24px; background: var(--panel); }
-.question-tray { max-height: min(30vh, 18rem); overflow-y: auto; }
+.composer-dock { min-width: 0; padding: 12px 40px 24px; background: var(--panel); }
+.question-tray { min-width: 0; max-height: min(30vh, 18rem); overflow-y: auto; }
 .dock-outcome { max-height: 11rem; overflow-y: auto; margin-bottom: 10px; }
 .dock-outcome .card { margin-bottom: 0; }
 .composer { display: flex; flex-direction: column; gap: 10px; }
@@ -262,7 +262,8 @@ pre { font-size: var(--fs-12); white-space: pre-wrap; word-break: break-word; ba
   .conversation, .details-panel { overflow: visible; }
   .session-head, .session-summary, .conversation, .details-panel { padding-left: 16px; padding-right: 16px; }
   .composer-dock { position: sticky; bottom: 0; padding: 12px 16px 16px; border-top: 1px solid var(--line); }
-  .question-tray { max-height: min(30vh, 18rem); overflow-y: auto; }
+  /* keep the tray short here so a sticky dock never eats the room the newest message needs (I-A02) */
+  .question-tray { max-height: min(16vh, 7rem); overflow-y: auto; }
   .fact { grid-template-columns: 1fr; }
   .detail > p, .detail > .card { margin-inline: 16px; padding-inline: 0; }
   .spawn-main { padding: 20px 16px; margin: 16px 0; }

@@ -1151,6 +1151,8 @@ else:
       evidence_note='caller-asserted owner action; joins the app operation receipt by request_id; not proof of identity')
 if result.status=='REFUSED':
     print('REFUSED: %s — %s' % (ask_id,result.detail))
+elif result.status=='UNKNOWN':
+    print('UNKNOWN: %s — %s' % (ask_id,result.detail))
 else:
     print('%s: %s%s' % (result.status,ask_id,(' closed by '+result.detail if result.detail else '')))
 if sub=='dismiss' and ask.get('mode')=='stage':

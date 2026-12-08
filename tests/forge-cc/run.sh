@@ -2054,6 +2054,11 @@ new_root termnegative; mkdir -p "$R/.dev/attention"
 printf '{"schema":"cc-attention/1","event":"ask","variant":"ask","ask_id":"ask-20200101T000000Z-neg","session":"forge-x","root":"%s","session_id":"$7","session_created":"1700000000","pane_index":"0","role":"orchestrator","emitted_at":"2020-01-01T00:00:00Z","emitted_at_precise":"2020-01-01T00:00:00.000000Z","mode":"session-scope"}\n' "$R" > "$R/.dev/attention/ask-20200101T000000Z-neg.json"
 up termnegative '{"prompt":"/clear"}' >/dev/null 2>&1
 test -f "$R/.dev/attention/ask-20200101T000000Z-neg.json" && ok "T-TERM-SLASH" || bad "T-TERM-SLASH"
+# F-B01: an empty or whitespace-only userpromptsubmit is not a genuine reply and must not close.
+up termnegative '{"prompt":""}' >/dev/null 2>&1
+test -f "$R/.dev/attention/ask-20200101T000000Z-neg.json" && ok "T-TERM-BLANK empty prompt does not close" || bad "T-TERM-BLANK empty prompt"
+up termnegative '{"prompt":"   "}' >/dev/null 2>&1
+test -f "$R/.dev/attention/ask-20200101T000000Z-neg.json" && ok "T-TERM-BLANK-WS whitespace-only prompt does not close" || bad "T-TERM-BLANK-WS whitespace prompt"
 up termnegative '{"prompt":"FORGE_DONE: qa — done"}' >/dev/null 2>&1
 test -f "$R/.dev/attention/ask-20200101T000000Z-neg.json" && ok "T-TERM-INJECTED" || bad "T-TERM-INJECTED"
 for marker in 'FORGE_BLOCKED: qa — wait' 'FORGE_PARKED: qa — later'; do
@@ -2274,8 +2279,13 @@ env PATH="$WORK/fake-tmux-bin:$PATH" FAKE_ROOT="$R" TMUX_PANE=%1 \
   "$FORGE" asks close ask-20200101T000000Z-own --root "$R" --note 'owner chose B' >/dev/null 2>&1; close_rc=$?
 env PATH="$WORK/fake-tmux-bin:$PATH" FAKE_ROOT="$R" TMUX_PANE=%1 \
   "$FORGE" asks close ask-20200101T000000Z-own --root "$R" --note repeat >/dev/null 2>&1; repeat_rc=$?
-env PATH="$WORK/fake-tmux-bin:$PATH" FAKE_ROOT="$R" TMUX_PANE=%1 \
-  "$FORGE" asks close ask-missing --root "$R" --note none >/dev/null 2>&1; unknown_rc=$?
+unknown_out=$(env PATH="$WORK/fake-tmux-bin:$PATH" FAKE_ROOT="$R" TMUX_PANE=%1 \
+  "$FORGE" asks close ask-missing --root "$R" --note none 2>&1); unknown_rc=$?
+case "$unknown_out" in
+  *"closed by"*) bad "T-ASKS-CLOSE-UNKNOWN-WORDING says 'closed by' for an id that was never closed: $unknown_out" ;;
+  "UNKNOWN: ask-missing"*) ok "T-ASKS-CLOSE-UNKNOWN-WORDING" ;;
+  *) bad "T-ASKS-CLOSE-UNKNOWN-WORDING unexpected: $unknown_out" ;;
+esac
 env PATH="$WORK/fake-tmux-bin:$PATH" FAKE_ROOT="$R" TMUX_PANE=%1 \
   "$FORGE" asks close ../bad --root "$R" --note bad >/dev/null 2>&1; bad_rc=$?
 env PATH="$WORK/fake-tmux-bin:$PATH" FAKE_ROOT="$R" FAKE_PANE=1 TMUX_PANE=%1 "$FORGE" asks close ask-20200101T000000Z-auth --root "$R" --note no >/dev/null 2>&1; auth_rc=$?
