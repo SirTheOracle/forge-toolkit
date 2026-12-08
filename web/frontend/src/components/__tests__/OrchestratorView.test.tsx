@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactElement } from "react";
 import * as api from "../../api";
-import { OpenItems, StageLine, SummaryStrip, TranscriptPanel } from "../OrchestratorView";
+import { OpenItems, QuestionTray, StageLine, SummaryStrip, TranscriptPanel } from "../OrchestratorView";
 import SessionDetail from "../SessionDetail";
 import type {
   AwaitingOwner, BoardItem, OperationReceipt, OrchestratorView, SessionDetailView, TranscriptMessage, TranscriptPage,
@@ -215,12 +215,18 @@ describe("OpenItems", () => {
     expect(screen.getByText("Which table?")).toBeInTheDocument();
   });
 
-  it("shows a Forge ask with its full text and no input", () => {
-    openItems(detail({ asks: [ask] }));
+  it("moves a Forge ask out of OpenItems into the collapsed QuestionTray", () => {
+    const d = detail({ asks: [ask] });
+    const open = openItems(d);
+    expect(screen.queryByText("Question")).toBeNull();
+    open.unmount();
+    const { container } = render(<QuestionTray detail={d} onAnswer={vi.fn()} onDismiss={vi.fn()}
+      busy={false} mutationsEnabled />);
     expect(screen.getByText("Question")).toBeInTheDocument();
-    expect(screen.getByText("Which option?")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Answer" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Dismiss" })).toBeInTheDocument();
+    expect(container.querySelector("details")!.hasAttribute("open")).toBe(false);
     expect(screen.queryByRole("textbox")).toBeNull();
-    expect(screen.queryByRole("button")).toBeNull();
   });
 });
 

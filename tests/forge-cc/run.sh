@@ -635,7 +635,23 @@ out=$(FORGE_TMUX_LIST="$TSV" FORGE_DISPATCH_DRY_RUN=1 FORGE_BRIDGE_BIN="$STUB" B
 { test ! -f "$R/.dev/attention/$AID.json" && test -f "$R/.dev/attention/archive/$AID.json"; } && ok "ask archived (not deleted)" || bad "ask not archived: $out"
 grep -q "callback-consume .*--slug p-x .*--stage coding .*--status BLOCKED" "$BRIDGE_LOG" && ok "consumed the BLOCKED callback once" || bad "no callback-consume: $(cat "$BRIDGE_LOG")"
 ev=$(ls "$R"/.dev/attention/dispatch-*.json | head -1)
-python3 -c 'import json,sys;assert json.load(open(sys.argv[1]))["answers_ask_id"]==sys.argv[2]' "$ev" "$AID" && ok "dispatch event answers_ask_id set" || bad "answers_ask_id not set"
+python3 - "$ev" "$AID" "$R/.dev/attention/archive/$AID.json" <<'PY' \
+  && ok "T-ANS-CLOSED-FIELDS dispatch link + recorded close" || bad "T-ANS-CLOSED-FIELDS"
+import glob,json,pathlib,sys
+event=json.load(open(sys.argv[1])); record=json.load(open(sys.argv[3])); closed=record['closed']
+assert event['answers_ask_id']==sys.argv[2]
+assert record['answer']=='use users' and record['answered_at'] and record['answer_sha256']
+assert closed['via']=='cli_answer' and closed['actor']['who']=='owner'
+assert closed['schema']=='cc-ask-close/1' and closed['kind']=='answered' and closed['at'] and closed['reason']
+assert closed['owner_message']=={'kind':'dispatch_answer','sender':'seat','dispatch_id':None,
+ 'payload':None,'payload_sha256':None,
+ 'pointer_note':'answer-by-id: the dispatch id is minted after the claim; the top-level answer/answer_sha256 is the evidence'}
+archive=pathlib.Path(sys.argv[3]).parent
+assert [p.name for p in archive.glob(sys.argv[2]+'.json')]==[sys.argv[2]+'.json']
+assert set(event)=={'schema','event','dispatch_id','session','root','target_pane','mode','instruction_snippet',
+ 'instruction_sha256','dispatched_at','sender','state','answers_ask_id','dispatched_at_precise','delivery',
+ 'dry_run','identity','role','provider'}
+PY
 
 echo "── dispatch --answers: double-answer fails loud, no re-consume, no inject ──"
 : > "$BRIDGE_LOG"
@@ -643,6 +659,72 @@ out2=$(FORGE_TMUX_LIST="$TSV" FORGE_DISPATCH_DRY_RUN=1 FORGE_BRIDGE_BIN="$STUB" 
   "$FORGE" dispatch @forge-x "again" --answers "$AID" --allow-api-billing 2>&1); rc2=$?
 { [ "$rc2" -ne 0 ] && echo "$out2" | grep -qi 'already answered'; } && ok "second --answers fails loud" || bad "double-answer not rejected (rc=$rc2)"
 [ ! -s "$BRIDGE_LOG" ] && ok "no re-consume on the rejected double-answer" || bad "consume ran on double-answer"
+
+echo "── T-ANS-RACE: asker close wins before --answers ──"
+new_root ansrace; mkdir -p "$WORK/ansrace-bin"
+cat > "$WORK/ansrace-bin/tmux" <<'SH'
+#!/bin/bash
+printf '0\tforge-x\t%s\t5\t$7\t1700000000\n' "${FAKE_ROOT:?}"
+SH
+chmod +x "$WORK/ansrace-bin/tmux"
+RACE_ID=ask-20200101T000000Z-answer-race
+python3 - "$R" "$RACE_ID" <<'PY'
+import json,pathlib,sys
+root=pathlib.Path(sys.argv[1]); aid=sys.argv[2]; a=root/'.dev/attention'; a.mkdir(parents=True,exist_ok=True)
+(a/(aid+'.json')).write_text(json.dumps({'schema':'cc-attention/1','event':'ask','variant':'ask','ask_id':aid,
+ 'session':'forge-x','root':str(root.resolve()),'session_id':'$7','session_created':'1700000000',
+ 'pane_index':'0','role':'orchestrator','emitted_at':'2020-01-01T00:00:00Z','mode':'session-scope'}))
+PY
+PATH="$WORK/ansrace-bin:$PATH" FAKE_ROOT="$R" TMUX_PANE=%1 "$FORGE" asks close "$RACE_ID" --root "$R" --note 'owner already settled' >/dev/null 2>&1
+before_race=$(find "$R/.dev/attention" -maxdepth 1 -name 'dispatch-*.json' | wc -l | tr -d ' ')
+RACE_LOG="$WORK/ansrace.bridge"; : > "$RACE_LOG"
+race_out=$(FORGE_TMUX_LIST="$TSV" FORGE_BRIDGE_BIN="$STUB" BRIDGE_LOG="$RACE_LOG" \
+  "$FORGE" dispatch @forge-x 'late answer' --answers "$RACE_ID" --allow-api-billing 2>&1); race_rc=$?
+after_race=$(find "$R/.dev/attention" -maxdepth 1 -name 'dispatch-*.json' | wc -l | tr -d ' ')
+{ [ "$race_rc" -ne 0 ] && printf '%s' "$race_out" | grep -q 'already answered (archived)' \
+  && printf '%s' "$race_out" | grep -q 'asker_close' && [ "$before_race" = "$after_race" ] && [ ! -s "$RACE_LOG" ]; } \
+  && ok "T-ANS-RACE" || bad "T-ANS-RACE rc=$race_rc before=$before_race after=$after_race"
+
+echo "── T-ANS-LIB-MISSING: answer still records and delivers ──"
+NOLIB="$WORK/answer-no-lib"; mkdir -p "$NOLIB/bin" "$NOLIB/lib"
+cp "$FORGE" "$NOLIB/bin/forge"
+cp "$ROOT/bin/forge-orchestrator-host" "$ROOT/bin/forge-broker" "$NOLIB/bin/"
+cp "$ROOT/lib/forge_orchestrator.py" "$NOLIB/lib/"
+chmod +x "$NOLIB/bin/forge" "$NOLIB/bin/forge-orchestrator-host" "$NOLIB/bin/forge-broker"
+new_root ansnolib
+NOLIB_ID=$(TMUX_SESSION=forge-x FORGE_BRIDGE_BIN=/bin/true "$NOLIB/bin/forge" ask --session-scope 'fallback?' --root "$R" 2>/dev/null | awk '/^ASKED/{print $2}')
+NOLIB_LOG="$WORK/ansnolib.bridge"; : > "$NOLIB_LOG"
+nolib_out=$(FORGE_TMUX_LIST="$TSV" FORGE_BRIDGE_BIN="$STUB" BRIDGE_LOG="$NOLIB_LOG" \
+  "$NOLIB/bin/forge" dispatch @forge-x 'fallback answer' --answers "$NOLIB_ID" --allow-api-billing 2>&1); nolib_rc=$?
+python3 - "$R" "$NOLIB_ID" "$nolib_rc" "$nolib_out" "$NOLIB_LOG" <<'PY' \
+  && ok "T-ANS-LIB-MISSING" || bad "T-ANS-LIB-MISSING"
+import glob,json,pathlib,sys
+root=pathlib.Path(sys.argv[1]); aid=sys.argv[2]
+assert int(sys.argv[3])==0 and 'recorded without close metadata' in sys.argv[4]
+record=json.loads((root/'.dev/attention/archive'/(aid+'.json')).read_text())
+assert record['answer']=='fallback answer' and 'closed' not in record
+events=[json.load(open(p)) for p in glob.glob(str(root/'.dev/attention/dispatch-*.json'))]
+assert any(e.get('answers_ask_id')==aid for e in events)
+assert pathlib.Path(sys.argv[5]).read_text()
+PY
+
+echo "── T-ANS-CLOSED-FIELDS: browser expectation stamps app_answer ──"
+new_root ansapp
+APP_ANS_ID=$(TMUX_SESSION=forge-x FORGE_BRIDGE_BIN=/bin/true "$FORGE" ask --session-scope 'app answer?' --root "$R" 2>/dev/null | awk '/^ASKED/{print $2}')
+APP_TSV="$WORK/ansapp.tsv"; printf 'forge-x\t%s\t$7\t1700000000\n' "$R" > "$APP_TSV"
+APP_ANS_LOG="$WORK/ansapp.bridge"; : > "$APP_ANS_LOG"
+FORGE_TMUX_LIST="$APP_TSV" FORGE_DISPATCH_DRY_RUN=1 FORGE_BRIDGE_BIN="$STUB" BRIDGE_LOG="$APP_ANS_LOG" \
+  "$FORGE" dispatch @forge-x --sender seat --pointer --expected-root "$R" --expected-session-id '$7' \
+  --expected-incarnation 1700000000 --answers "$APP_ANS_ID" --allow-api-billing -- 'from app' >/dev/null 2>&1
+python3 - "$R" "$APP_ANS_ID" <<'PY' && ok "T-ANS-CLOSED-FIELDS app_answer" || bad "T-ANS-CLOSED-FIELDS app_answer"
+import json,pathlib,sys
+archive=pathlib.Path(sys.argv[1])/'.dev/attention/archive'; rows=list(archive.glob(sys.argv[2]+'.json'))
+assert len(rows)==1
+record=json.loads(rows[0].read_text()); closed=record['closed']
+assert closed['schema']=='cc-ask-close/1' and closed['via']=='app_answer'
+assert closed['actor']['session']=='forge-x' and closed['owner_message']['sender']=='seat'
+assert record['answer']=='from app' and record['answered_at'] and record['answer_sha256']
+PY
 
 echo "── dispatch --answers: session-mismatch refused, ask untouched ──"
 new_root ans2
@@ -1808,7 +1890,72 @@ for f in dispatch-cc-u.json dispatch-cc-t.json payloads/display.cc-u.txt payload
          "payloads/turn.t20260101T000000000000Z-eeeeeeee.owner.txt" payloads/display.cc-orphan.txt \
          turns/current.0123456789abcdef.json turns/lock.0123456789abcdef.txt; do touch -t $OLD "$A/$f"; done
 printf '%s\n' "$GO" > "$WORK/gcov-roots"; : > "$WORK/gcov.tsv"; mkdir -p "$WORK/gcov-c"
+mkdir -p "$A/archive" "$GO/.dev/proposals/gc-stage"
+CID=t20260101T000000000000Z-ffffffff
+printf 'owner words\n' > "$A/payloads/turn.$CID.owner.txt"
+printf '{"schema":"cc-orchestrator-turn/1","capture_id":"%s"}\n' "$CID" > "$A/turns/turn.$CID.json"
+printf '{"schema":"cc-attention/1","event":"ask","ask_id":"ask-20200101T000000Z-old","closed":{"schema":"cc-ask-close/1","via":"terminal_reply","reason":"owner replied","owner_message":{"kind":"terminal_turn","capture_id":"%s"}}}\n' "$CID" > "$A/archive/ask-20200101T000000Z-old.json"
+printf '{"state":"resolved"}\n' > "$A/archive/old-resolved.json"
+printf '{"schema":"cc-attention/1","event":"ask","ask_id":"ask-20200101T000000Z-expired","mode":"session-scope","emitted_at":"2020-01-01T00:00:00Z"}\n' > "$A/ask-20200101T000000Z-expired.json"
+printf '{"schema":"cc-attention/1","event":"ask","ask_id":"ask-20260101T000000Z-fresh","mode":"session-scope","emitted_at":"2026-01-01T00:00:00Z"}\n' > "$A/ask-20260101T000000Z-fresh.json"
+printf 'entries:\n  - timestamp: "2020-01-01T00:00:00Z"\n    stage: coding\n    response: "done"\n' > "$GO/.dev/proposals/gc-stage/forge-log.yml"
+printf '{"schema":"cc-attention/1","event":"ask","ask_id":"ask-20200101T000000Z-stranded","mode":"stage","slug":"gc-stage","stage":"coding","emitted_at":"2020-01-01T00:01:00Z","stage_binding":{"binding":"unique","pending_timestamp":"2020-01-01T00:00:00Z"}}\n' > "$A/ask-20200101T000000Z-stranded.json"
+touch -t $OLD "$A/archive/ask-20200101T000000Z-old.json" "$A/archive/old-resolved.json" "$A/turns/turn.$CID.json" "$A/payloads/turn.$CID.owner.txt"
+touch -t $OLD "$A/ask-20200101T000000Z-expired.json" "$A/ask-20200101T000000Z-stranded.json"
 FORGE_WATCH_ROOTS_FILE="$WORK/gcov-roots" FORGE_TMUX_LIST="$WORK/gcov.tsv" FORGE_WATCH_CACHE_DIR="$WORK/gcov-c" "$FORGE" gc >/dev/null 2>&1
+{ test -f "$A/archive/ask-20200101T000000Z-old.json" && test ! -f "$A/archive/old-resolved.json" \
+  && test -f "$A/turns/turn.$CID.json" && test -f "$A/payloads/turn.$CID.owner.txt"; } \
+  && ok "T-GC-KEEPS-ASK-ARCHIVE and T-GC-KEEPS-POINTER" || bad "ask archive/pointer swept"
+python3 - "$A" <<'PY' && ok "T-GC-ASK-ARCHIVES, T-GC-FRESH-UNTOUCHED, and T-GC-SWEEP-BACKSTOP" || bad "ask gc lifecycle"
+import json,pathlib,sys
+a=pathlib.Path(sys.argv[1])
+expired=json.loads((a/'archive/ask-20200101T000000Z-expired.json').read_text())
+stranded=json.loads((a/'archive/ask-20200101T000000Z-stranded.json').read_text())
+assert expired['closed']['via']=='gc_expired' and 'answer' not in expired
+assert stranded['closed']['stage_evidence']['trigger']=='gc_sweep'
+assert (a/'ask-20260101T000000Z-fresh.json').exists()
+PY
+
+echo "── T-GC-SWEEP-BACKSTOP: dispatch invokes reconciliation; no ask means no log read ──"
+new_root gcdispatch; mkdir -p "$R/.dev/attention" "$R/.dev/proposals/gc-dispatch"
+printf 'entries:\n  - timestamp: "2020-01-01T00:00:00Z"\n    stage: coding\n    response: "done"\n' > "$R/.dev/proposals/gc-dispatch/forge-log.yml"
+printf '{"schema":"cc-attention/1","event":"ask","ask_id":"ask-20200101T000000Z-gcdispatch","mode":"stage","slug":"gc-dispatch","stage":"coding","emitted_at":"2020-01-01T00:01:00Z","stage_binding":{"binding":"unique","pending_timestamp":"2020-01-01T00:00:00Z"}}\n' > "$R/.dev/attention/ask-20200101T000000Z-gcdispatch.json"
+FORGE_TMUX_LIST="$TSV" FORGE_DISPATCH_DRY_RUN=1 FORGE_BRIDGE_BIN="$STUB" BRIDGE_LOG="$WORK/gcdispatch.bridge" \
+  "$FORGE" dispatch @forge-x 'gc backstop' --allow-api-billing >/dev/null 2>&1
+python3 - "$R/.dev/attention/archive/ask-20200101T000000Z-gcdispatch.json" <<'PY' \
+  && ok "T-GC-SWEEP-BACKSTOP via dispatch" || bad "T-GC-SWEEP-BACKSTOP via dispatch"
+import json,sys
+assert json.load(open(sys.argv[1]))['closed']['stage_evidence']['trigger']=='gc_sweep'
+PY
+NOASK="$WORK/gc-noask"; mkdir -p "$NOASK/.dev/attention" "$NOASK/.dev/proposals/unreadable/forge-log.yml"
+noask_err=$("$FORGE" gc --root "$NOASK" 2>&1); noask_rc=$?
+{ [ "$noask_rc" -eq 0 ] && [ -z "$noask_err" ]; } \
+  && ok "T-GC-SWEEP-BACKSTOP no top-level ask never opens unreadable log" || bad "gc touched unreadable log rc=$noask_rc: $noask_err"
+
+echo "── T-GC-KEEPS-POINTER: exact records and owned bytes survive; crafted path protects nothing ──"
+new_root gcpointer; AP="$R/.dev/attention"; mkdir -p "$AP/archive" "$AP/turns" "$AP/payloads"
+PCID=t20260101T000000000000Z-abababab
+printf 'raw owner\n' > "$AP/payloads/turn.$PCID.owner.txt"
+printf '{"schema":"cc-orchestrator-turn/1","capture_id":"%s","owner_payload":".dev/attention/payloads/turn.%s.owner.txt"}\n' "$PCID" "$PCID" > "$AP/turns/turn.$PCID.json"
+printf 'dispatch raw\n' > "$AP/payloads/cc-keep.txt"; printf 'dispatch display\n' > "$AP/payloads/display.cc-keep.txt"
+printf '{"schema":"cc-dispatch/1","dispatch_id":"cc-keep","payload_path":".dev/attention/payloads/cc-keep.txt","display_path":".dev/attention/payloads/display.cc-keep.txt"}\n' > "$AP/dispatch-cc-keep.json"
+printf 'crafted\n' > "$AP/payloads/crafted.txt"
+printf '{"schema":"cc-attention/1","event":"ask","ask_id":"ask-20200101T000000Z-pointer","closed":{"schema":"cc-ask-close/1","via":"terminal_reply","owner_message":{"kind":"terminal_turn","capture_id":"%s","payload":".dev/attention/payloads/crafted.txt"}}}\n' "$PCID" > "$AP/archive/ask-20200101T000000Z-pointer.json"
+touch -t $OLD "$AP/archive/ask-20200101T000000Z-pointer.json" "$AP/turns/turn.$PCID.json" "$AP/payloads/turn.$PCID.owner.txt" \
+  "$AP/dispatch-cc-keep.json" "$AP/payloads/cc-keep.txt" "$AP/payloads/display.cc-keep.txt" "$AP/payloads/crafted.txt"
+"$FORGE" gc --root "$R" >/dev/null 2>&1
+{ test -f "$AP/archive/ask-20200101T000000Z-pointer.json" && test -f "$AP/turns/turn.$PCID.json" \
+  && test -f "$AP/payloads/turn.$PCID.owner.txt" && test -f "$AP/dispatch-cc-keep.json" \
+  && test -f "$AP/payloads/cc-keep.txt" && test -f "$AP/payloads/display.cc-keep.txt" \
+  && test ! -f "$AP/payloads/crafted.txt"; } \
+  && ok "T-GC-KEEPS-POINTER exact ownership" || bad "T-GC-KEEPS-POINTER"
+NOLIB="$WORK/no-ask-lib"; mkdir -p "$NOLIB/bin"; cp "$FORGE" "$NOLIB/bin/forge"; chmod +x "$NOLIB/bin/forge"
+NLROOT="$WORK/gc-no-lib"; mkdir -p "$NLROOT/.dev/attention"
+printf '{"schema":"cc-attention/1","event":"ask","ask_id":"ask-20200101T000000Z-nolib","mode":"session-scope","emitted_at":"2020-01-01T00:00:00Z"}\n' > "$NLROOT/.dev/attention/ask-20200101T000000Z-nolib.json"
+touch -t $OLD "$NLROOT/.dev/attention/ask-20200101T000000Z-nolib.json"
+"$NOLIB/bin/forge" gc --root "$NLROOT" >/dev/null 2>&1
+test -f "$NLROOT/.dev/attention/ask-20200101T000000Z-nolib.json" \
+  && ok "T-GC-LIB-MISSING" || bad "gc deleted ask without close library"
 P=payloads
 test -f "$A/$P/display.cc-u.txt" && ok "T-GC-OV-1 unterminated dispatch keeps its exact display copy" || bad "T-GC-OV-1"
 test ! -f "$A/$P/display.cc-t.txt" && ok "T-GC-OV-2 terminated aged dispatch's display copy swept" || bad "T-GC-OV-2"
@@ -1866,4 +2013,197 @@ else
   bad "T-LA focused live-record, transcript, fail-open and worker-noop cases"
 fi
 
+new_root termclose; mkdir -p "$R/.dev/attention"
+python3 - "$R" <<'PY'
+import json,pathlib,sys
+a=pathlib.Path(sys.argv[1])/'.dev/attention'
+base={'schema':'cc-attention/1','event':'ask','variant':'ask','session':'forge-x','root':str(pathlib.Path(sys.argv[1]).resolve()),
+      'session_id':'$7','session_created':'1700000000','emitted_at':'2020-01-01T00:00:00Z',
+      'emitted_at_precise':'2020-01-01T00:00:00.000000Z','mode':'session-scope','question_snippet':'q'}
+(a/'ask-20200101T000000Z-000missingid.json').write_text(json.dumps({**base,
+ 'role':'orchestrator','pane_index':'0'}))
+for aid,role,pane,mode,session in [
+ ('ask-20200101T000000Z-orch','orchestrator','0','session-scope','forge-x'),
+ ('ask-20200101T000000Z-worker-stage','worker','2','stage','forge-x'),
+ ('ask-20200101T000000Z-worker-session','worker','3','session-scope','forge-x'),
+ ('ask-20200101T000000Z-session-null','worker','4','session-scope',None)]:
+    record={**base,'ask_id':aid,'role':role,'pane_index':pane,'mode':mode,'session':session}
+    if mode=='stage': record.update(slug='s',stage='coding',worker='codex-a')
+    (a/(aid+'.json')).write_text(json.dumps(record))
+PY
+term_started=$(python3 -c 'import time; print(time.monotonic_ns())')
+hout=$(up termclose '{"prompt":"use the users table"}')
+term_finished=$(python3 -c 'import time; print(time.monotonic_ns())')
+python3 - "$R" "$hout" "$term_started" "$term_finished" <<'PY' && ok "T-TERM-CLOSE and T-TERM-SPARES-WORKER" || bad "T-TERM-CLOSE/SPARES-WORKER"
+import glob,hashlib,json,pathlib,sys
+a=pathlib.Path(sys.argv[1])/'.dev/attention'; arch=a/'archive/ask-20200101T000000Z-orch.json'
+assert arch.exists() and not (a/'ask-20200101T000000Z-orch.json').exists()
+assert (a/'archive/ask-20200101T000000Z-000missingid.json').exists()
+for name in ('worker-stage','worker-session','session-null'):
+    assert (a/('ask-20200101T000000Z-'+name+'.json')).exists(),name
+r=json.loads(arch.read_text()); closed=r['closed']
+assert closed['via']=='terminal_reply' and closed['kind']=='answered_in_terminal'
+cid=closed['owner_message']['capture_id']; turn=json.loads((a/'turns'/('turn.'+cid+'.json')).read_text())
+assert turn['capture_id']==cid
+payload=pathlib.Path(sys.argv[1])/closed['owner_message']['payload']
+assert payload.exists() and hashlib.sha256(payload.read_bytes()).hexdigest()==closed['owner_message']['payload_sha256']
+assert sys.argv[2]=='' and (int(sys.argv[4])-int(sys.argv[3]))/1_000_000_000 < 1.0
+assert 'answer' not in r
+PY
+new_root termnegative; mkdir -p "$R/.dev/attention"
+printf '{"schema":"cc-attention/1","event":"ask","variant":"ask","ask_id":"ask-20200101T000000Z-neg","session":"forge-x","root":"%s","session_id":"$7","session_created":"1700000000","pane_index":"0","role":"orchestrator","emitted_at":"2020-01-01T00:00:00Z","emitted_at_precise":"2020-01-01T00:00:00.000000Z","mode":"session-scope"}\n' "$R" > "$R/.dev/attention/ask-20200101T000000Z-neg.json"
+up termnegative '{"prompt":"/clear"}' >/dev/null 2>&1
+test -f "$R/.dev/attention/ask-20200101T000000Z-neg.json" && ok "T-TERM-SLASH" || bad "T-TERM-SLASH"
+up termnegative '{"prompt":"FORGE_DONE: qa — done"}' >/dev/null 2>&1
+test -f "$R/.dev/attention/ask-20200101T000000Z-neg.json" && ok "T-TERM-INJECTED" || bad "T-TERM-INJECTED"
+for marker in 'FORGE_BLOCKED: qa — wait' 'FORGE_PARKED: qa — later'; do
+  up termnegative "{\"prompt\":\"$marker\"}" >/dev/null 2>&1
+done
+python3 - "$R" <<'PY' && ok "T-TERM-INJECTED records additive classification" || bad "T-TERM-INJECTED classification"
+import glob,json,pathlib,sys
+root=pathlib.Path(sys.argv[1]); turns=[json.load(open(p)) for p in glob.glob(str(root/'.dev/attention/turns/turn.*.json'))]
+injected=[r for r in turns if r.get('injected_by')=='forge-bridge']
+assert len(injected)==3 and all(r.get('origin')=='terminal' for r in injected)
+PY
+
+echo "── T-TERM-PROJECTION-IDENTITY: real hook adds only injected_by ──"
+new_root hookdelta
+for variant in on off; do
+  HD="$WORK/hook-$variant"; mkdir -p "$HD/bin" "$HD/lib"
+  cp "$HOOK" "$HD/bin/forge-cc-hook"; cp "$ROOT/lib/forge_ask.py" "$HD/lib/forge_ask.py"
+  python3 - "$HD/bin/forge-cc-hook" "$variant" <<'PY'
+import pathlib,re,sys
+p=pathlib.Path(sys.argv[1]); text=p.read_text()
+text=re.sub(r'def now_precise\(\):\n    return [^\n]+',
+            "def now_precise():\n    return '2026-01-01T00:00:00.000000Z'",text,count=1)
+text=text.replace("""def mint_capture_id():
+    # Sub-second UTC stamp + 32 random bits: collision-resistant, filesystem-safe, sortable.
+    return ('t' + datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
+            + '-' + secrets.token_hex(4))
+""","""def mint_capture_id():
+    return 't20260101T000000000000Z-12345678'
+""",1)
+if sys.argv[2]=='off':
+    text=text.replace("        if re.match(r'^FORGE_[A-Z_]+: ', prompt.lstrip()):\n            rec['injected_by'] = 'forge-bridge'\n","")
+p.write_text(text)
+PY
+  chmod +x "$HD/bin/forge-cc-hook"
+done
+delta_on=$(printf '{"prompt":"FORGE_DONE: qa — identical"}' | FORGE_CC_PANE_META="$(meta6 0 "$R")" "$WORK/hook-on/bin/forge-cc-hook" userpromptsubmit)
+cp "$R/.dev/attention/turns/turn.t20260101T000000000000Z-12345678.json" "$WORK/hook-on.json"
+cp "$R/.dev/attention/payloads/turn.t20260101T000000000000Z-12345678.owner.txt" "$WORK/hook-on.txt"
+rm -rf "$R/.dev/attention/turns" "$R/.dev/attention/payloads"; mkdir -p "$R/.dev/attention/turns" "$R/.dev/attention/payloads"
+rm -f "$R/.dev/attention/prompt.forge-x.json" "$R/.dev/attention/live."*.json
+delta_off=$(printf '{"prompt":"FORGE_DONE: qa — identical"}' | FORGE_CC_PANE_META="$(meta6 0 "$R")" "$WORK/hook-off/bin/forge-cc-hook" userpromptsubmit)
+python3 - "$WORK/hook-on.json" "$R/.dev/attention/turns/turn.t20260101T000000000000Z-12345678.json" \
+  "$WORK/hook-on.txt" "$R/.dev/attention/payloads/turn.t20260101T000000000000Z-12345678.owner.txt" "$delta_on" "$delta_off" <<'PY' \
+  && ok "T-TERM-PROJECTION-IDENTITY real hook only adds injected_by" || bad "real hook additive-key identity"
+import json,pathlib,sys
+tagged=json.load(open(sys.argv[1])); control=json.load(open(sys.argv[2]))
+assert tagged.pop('injected_by')=='forge-bridge' and tagged==control
+assert pathlib.Path(sys.argv[3]).read_bytes()==pathlib.Path(sys.argv[4]).read_bytes()
+assert sys.argv[5]==sys.argv[6]==''
+PY
+
+seed_terminal_case(){
+  local aid="$1" sid="${2:-\$7}" created="${3:-1700000000}" emitted="${4:-2020-01-01T00:00:00Z}" precise="${5:-2020-01-01T00:00:00.000000Z}"
+  python3 - "$R" "$aid" "$sid" "$created" "$emitted" "$precise" <<'PY'
+import json,pathlib,sys
+root,aid,sid,created,emitted,precise=sys.argv[1:]
+a=pathlib.Path(root)/'.dev/attention'; a.mkdir(parents=True,exist_ok=True)
+record={'schema':'cc-attention/1','event':'ask','variant':'ask','ask_id':aid,'session':'forge-x','root':str(pathlib.Path(root).resolve()),
+ 'session_id':sid,'session_created':created,'pane_index':'0','role':'orchestrator','emitted_at':emitted,
+ 'emitted_at_precise':precise,'mode':'session-scope'}
+(a/(aid+'.json')).write_text(json.dumps(record))
+PY
+}
+new_root termdispatch; seed_terminal_case ask-20200101T000000Z-dispatch
+printf '{"schema":"cc-dispatch/1","dispatch_id":"cc-backed","session":"forge-x","root":"%s","target_pane":0,"sender":"seat","session_id":"$7","session_created":"1700000000","dispatched_at":"2026-01-01T00:00:00Z"}\n' "$R" > "$R/.dev/attention/dispatch-cc-backed.json"
+up termdispatch '{"prompt":"delivered [dispatch_id:cc-backed]"}' >/dev/null 2>&1
+test -f "$R/.dev/attention/ask-20200101T000000Z-dispatch.json" && ok "T-TERM-DISPATCH" || bad "T-TERM-DISPATCH"
+
+new_root termharness; seed_terminal_case ask-20200101T000000Z-harness
+up termharness '{"prompt":"<task-notification><task-id>abc123def456</task-id>done</task-notification>"}' >/dev/null 2>&1
+test -f "$R/.dev/attention/ask-20200101T000000Z-harness.json" && ok "T-TERM-HARNESS" || bad "T-TERM-HARNESS"
+
+new_root termlater; seed_terminal_case ask-20200101T000000Z-later '$7' 1700000000 '2999-01-01T00:00:00Z' '2999-01-01T00:00:00.999999Z'
+seed_terminal_case ask-20200101T000000Z-legacy-same '$7' 1700000000 '2999-01-01T00:00:00Z'
+python3 - "$R/.dev/attention/ask-20200101T000000Z-legacy-same.json" <<'PY'
+import json,pathlib,sys
+p=pathlib.Path(sys.argv[1]); record=json.loads(p.read_text()); record.pop('emitted_at_precise',None); p.write_text(json.dumps(record))
+PY
+up termlater '{"prompt":"reply before ask"}' >/dev/null 2>&1
+{ test -f "$R/.dev/attention/ask-20200101T000000Z-later.json" && test -f "$R/.dev/attention/ask-20200101T000000Z-legacy-same.json"; } \
+  && ok "T-TERM-LATER-ASK precise and legacy same-second" || bad "T-TERM-LATER-ASK"
+
+new_root terminc; seed_terminal_case ask-20200101T000000Z-inc '$6' 1600000000
+up terminc '{"prompt":"reply in reborn session"}' >/dev/null 2>&1
+test -f "$R/.dev/attention/ask-20200101T000000Z-inc.json" && ok "T-TERM-OTHER-INCARNATION" || bad "T-TERM-OTHER-INCARNATION"
+
+new_root termnonexact; seed_terminal_case ask-20200101T000000Z-nonexact
+printf '{"prompt":"legacy seam"}' | FORGE_CC_PANE_META="$(printf '0\tforge-x\t%s' "$R")" "$HOOK" userpromptsubmit >/dev/null 2>&1
+test -f "$R/.dev/attention/ask-20200101T000000Z-nonexact.json" && ok "T-TERM-NONEXACT" || bad "T-TERM-NONEXACT"
+
+echo "── T-TERM-LEGACY-PROMPT: closer success/error/missing-lib stays fail-open ──"
+for variant in success raises missing; do
+  new_root "legacy-$variant"
+  control_out=$(up "legacy-$variant" '{"prompt":"same legacy prompt"}')
+  cp "$R/.dev/attention/prompt.forge-x.json" "$WORK/legacy-$variant-control.json"
+  seed_terminal_case "ask-20200101T000000Z-$variant"
+  if [ "$variant" = raises ]; then
+    RH="$WORK/raising-hook"; mkdir -p "$RH/bin" "$RH/lib"; cp "$HOOK" "$RH/bin/forge-cc-hook"; chmod +x "$RH/bin/forge-cc-hook"
+    printf 'def close(*args, **kwargs):\n    raise RuntimeError("forced closer failure")\n' > "$RH/lib/forge_ask.py"
+    legacy_out=$(printf '{"prompt":"same legacy prompt"}' | FORGE_CC_PANE_META="$(meta6 0 "$R")" "$RH/bin/forge-cc-hook" userpromptsubmit 2>&1)
+  elif [ "$variant" = missing ]; then
+    MH="$WORK/missing-hook/bin"; mkdir -p "$MH"; cp "$HOOK" "$MH/forge-cc-hook"; chmod +x "$MH/forge-cc-hook"
+    legacy_out=$(printf '{"prompt":"same legacy prompt"}' | FORGE_CC_PANE_META="$(meta6 0 "$R")" "$MH/forge-cc-hook" userpromptsubmit 2>&1)
+  else
+    legacy_out=$(up "legacy-$variant" '{"prompt":"same legacy prompt"}' 2>&1)
+  fi
+  python3 - "$R/.dev/attention/prompt.forge-x.json" "$WORK/legacy-$variant-control.json" "$control_out" "$legacy_out" <<'PY' \
+    || bad "T-TERM-LEGACY-PROMPT $variant"
+import json,sys
+record=json.load(open(sys.argv[1])); control=json.load(open(sys.argv[2])); assert sys.argv[3]==sys.argv[4]==''
+assert record['schema']=='cc-attention/1' and record['event']=='userpromptsubmit' and record['variant']=='dispatch-accept'
+assert record['prompt_snippet']=='same legacy prompt' and record['prompt_sha256'] and record['capture_id']
+assert record['dispatch_id'] is None and record['dispatch_ids']==[]
+assert record['session']=='forge-x' and record['session_id']=='$7' and record['session_created']=='1700000000'
+keys=('schema','event','variant','dispatch_id','dispatch_ids','prompt_snippet','prompt_sha256',
+      'session','root','pane_index','session_id','session_created','capture_id')
+assert {k:record.get(k) for k in keys}=={k:control.get(k) for k in keys}
+PY
+done
+ok "T-TERM-LEGACY-PROMPT success/forced-error/missing-lib"
+python3 - "$ROOT" <<'PY' && ok "T-INJECT-LOCKSTEP and T-SEND-PANE0-MARKED" || bad "pane-0 injection lockstep"
+import pathlib,re,sys
+root=pathlib.Path(sys.argv[1]); bridge=(root/'bin/forge-bridge').read_text()
+literal_payloads=re.findall(r'tmux send-keys[^\n]*\$ORCH_IDX[^\n]*-l\s+"([^"$][^"]*)"',bridge)
+assert literal_payloads and all(value.startswith('FORGE_') for value in literal_payloads),literal_payloads
+assert 'local legacy="FORGE_${status}: ${stage}"' in bridge
+hook=(root/'bin/forge-cc-hook').read_text()
+terminal=hook[hook.index('def close_orchestrator_asks'):hook.index('def turn_stop')]
+for token in ("prompt.lstrip().startswith('/')",'backed_dispatch_ids(raw_ids)',"rec.get('injected_by')",
+              "ask.get('role') != 'orchestrator'",'emitted_at_precise','session_created','if emitted >= started'):
+    assert token in terminal,token
+assert '<task-notification>' in hook and "rec['injected_by'] = 'forge-bridge'" in hook
+forge=(root/'bin/forge').read_text(); dispatch=forge[forge.index('cmd_dispatch()'):forge.index('cmd_reply()')]
+assert 'f"[dispatch_id:{did}] [sha256:{sha[:12]}]"' in dispatch
+assert 'oneliner = f"{instr} [dispatch_id:{did}]"' in dispatch
+assert '"$FORGE_BRIDGE_BIN" send --target-session "$session" --cross-session' in dispatch
+assert '-- claude "$oneliner"' in dispatch
+call_re=re.compile(r'(?:~/bin/forge-bridge|"\$FORGE_BRIDGE_BIN")\s+send\b[^\n]*?(?:--\s+)?claude\b[^\n]*')
+calls=[]
+for base in ('bin','lib','skills'):
+    for path in sorted((root/base).rglob('*')):
+        if not path.is_file(): continue
+        try: logical=path.read_text().replace('\\\n',' ')
+        except UnicodeDecodeError: continue
+        calls.extend((path.relative_to(root),call) for call in call_re.findall(logical))
+assert calls
+for path,call in calls:
+    if '$oneliner' in call:
+        assert path==pathlib.Path('bin/forge'),(path,call)
+    else:
+        assert re.search(r'\bclaude\s+"FORGE_[A-Z_]+: ',call),(path,call)
+PY
 echo "═══ PASS: $PASS  FAIL: $FAIL ═══"; [ "$FAIL" -eq 0 ]

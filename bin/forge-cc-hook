@@ -971,11 +971,46 @@ def turn_prompt(prompt, raw_ids):
         origin = 'harness' if harness else ('dispatch' if ids else 'terminal')
         cid = mint_capture_id()
         rec = new_turn_record(cid, origin, ids, sha, now, ntid, nsid, open_rec is not None)
+        if re.match(r'^FORGE_[A-Z_]+: ', prompt.lstrip()):
+            rec['injected_by'] = 'forge-bridge'
         if origin == 'terminal':
             append_owner_text(rec, prompt)
         atomic(turn_path(cid), rec)
         write_current(cur, cid, 'working', origin, ntid, open_rec is not None, now)
         return cid
+
+def close_orchestrator_asks(capture, prompt, raw_ids):
+    if not EXACT or not capture or prompt.lstrip().startswith('/') or backed_dispatch_ids(raw_ids):
+        return
+    rec = read_turn(capture)
+    if not rec or rec.get('origin') != 'terminal' or rec.get('injected_by'):
+        return
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'lib'))
+    import forge_ask
+    started = str(rec.get('started_at') or '')
+    for path in glob.glob(os.path.join(adir, 'ask-*.json')):
+        try:
+            ask = json.load(open(path))
+            if ask.get('role') != 'orchestrator' or str(ask.get('pane_index')) != '0': continue
+            if (ask.get('session') != session or not ask.get('root')
+                    or os.path.realpath(ask['root']) != root): continue
+            if ask.get('session_id') and (ask.get('session_id') != tmux_sid or str(ask.get('session_created')) != tmux_created): continue
+            if not ask.get('session_id') and (_epoch(str(ask.get('emitted_at') or '')) or 0) < float(tmux_created or 0): continue
+            emitted = str(ask.get('emitted_at_precise') or ask.get('emitted_at') or '')
+            if emitted >= started: continue
+            payload = str(rec.get('owner_payload') or '')
+            payload_path = os.path.join(root, payload)
+            forge_ask.close(root, Path(path).stem, kind='answered_in_terminal', via='terminal_reply',
+                actor={'who':'owner','tool':'forge-cc-hook','session':session,'session_id':tmux_sid,
+                       'session_created':tmux_created,'pane_index':'0'},
+                reason=('owner replied in the terminal; BLOCKED callback remains open'
+                        if ask.get('mode') == 'stage' else 'owner replied in the terminal'),
+                owner_message={'kind':'terminal_turn','capture_id':capture,
+                    'turn_record':os.path.relpath(turn_path(capture),root),'payload':payload,
+                    'payload_sha256':hashlib.sha256(open(payload_path,'rb').read()).hexdigest(),
+                    'prompt_sha256':rec.get('prompt_sha256'),'started_at':rec.get('started_at')})
+        except Exception:
+            continue
 
 def turn_stop(body, is_q, q_text):
     """→ capture_id of the turn this Stop PROVABLY completed, else None. Decided independently of
@@ -1296,6 +1331,10 @@ if event == 'userpromptsubmit':
             capture = turn_prompt(prompt, raw)
         except Exception:
             capture = None      # fail-open: the legacy prompt record below is unaffected
+        try:
+            close_orchestrator_asks(capture, prompt, raw)
+        except Exception:
+            pass
         try:
             update_live('userpromptsubmit', capture_id=capture)
         except Exception:

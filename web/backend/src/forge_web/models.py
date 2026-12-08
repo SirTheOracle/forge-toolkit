@@ -531,6 +531,10 @@ class AnswerRequest(MessageRequest):
     ask_key: Handle
 
 
+class DismissRequest(ActionEnvelope):
+    ask_key: Handle
+
+
 class ControlRequest(ActionEnvelope):
     """Pause / stop / clear context. No free text at all: the literal phrase is fixed server-side."""
 

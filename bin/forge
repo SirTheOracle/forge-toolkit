@@ -16,6 +16,7 @@
 #                  ensure-semantics 5-pane session (single-root invariant)
 #   forge ask  --session-scope "<question>"                 (called BY workers)
 #   forge ask  --slug S --stage T --worker W "<question>"
+#   forge asks [list [--session S] [--json]|show ID|close ID --note TEXT [--owner-turn CID|--dispatch DID]|dismiss ID --reason TEXT|reconcile] [--root PATH]
 #   forge preflight [--root PATH] [--allow-api-billing]
 #   forge route --stage STAGE [--root PATH --slug SLUG] [--worker WORKER]
 #   forge register <root> [--force]
@@ -346,9 +347,16 @@ gc_root() {   # gc_root <root>
     # (+ its instruction payload payloads/<id>.txt), and a wprompt.* whose task_id has no
     # matching wstop.*. A genuinely stuck task stays visible (TASK-STUCK) instead of vanishing on
     # day 7. Fail-open: any error → leave files in place (never a broad delete).
-    FORGE_GC_ATT="$att" FORGE_GC_TTL="$TTL_D" python3 - <<'PY' 2>/dev/null || true
-import os, glob, json, re, time
-att = os.environ["FORGE_GC_ATT"]; ttl = int(os.environ["FORGE_GC_TTL"])
+    FORGE_GC_ATT="$att" FORGE_GC_ROOT="$1" FORGE_GC_LIB="$(_toolkit_root)/lib" FORGE_GC_TTL="$TTL_D" python3 - <<'PY' 2>/dev/null || true
+import os, glob, json, re, sys, time
+att = os.environ["FORGE_GC_ATT"]; root = os.environ["FORGE_GC_ROOT"]
+ttl = int(os.environ["FORGE_GC_TTL"]); sys.path.insert(0, os.environ["FORGE_GC_LIB"])
+try:
+    import forge_ask
+    forge_ask.reconcile(root, trigger="gc_sweep", actor={"who":"system","tool":"forge gc"})
+    ask_lib = True
+except Exception:
+    forge_ask = None; ask_lib = False
 cutoff = time.time() - ttl * 86400
 pdir = os.path.join(att, "payloads")
 def old(p):
@@ -413,6 +421,26 @@ for name in tnames:
         n = item["n"]
         if 1 <= n <= 200:
             keep_payload(f"turn.{cid}.m{n:03d}.txt")
+for archived in glob.glob(os.path.join(att, "archive", "ask-*.json")):
+    exempt.add(os.path.realpath(archived))
+if ask_lib:
+    exempt.update(forge_ask.keep_set(att))
+else:
+    for sidecar in glob.glob(os.path.join(att, "archive", ".ask-*.closing.*.json")):
+        exempt.add(os.path.realpath(sidecar))
+for ap in glob.glob(os.path.join(att, "ask-*.json")):
+    if not old(ap):
+        exempt.add(os.path.realpath(ap)); continue
+    if not ask_lib:
+        exempt.add(os.path.realpath(ap)); continue
+    ask_id = os.path.basename(ap)[:-5]
+    try:
+        result = forge_ask.close(root, ask_id, kind="expired", via="gc_expired",
+            actor={"who":"system","tool":"forge gc"},
+            reason="open more than %d days" % ttl)
+        if result.status != "CLOSED": exempt.add(os.path.realpath(ap))
+    except Exception:
+        exempt.add(os.path.realpath(ap))
 # sweep depth<=2 (.json/.txt): everything aged out except the exempt set
 bases = [att] + [os.path.join(att, d) for d in os.listdir(att)
                  if os.path.isdir(os.path.join(att, d))]
@@ -638,7 +666,9 @@ cmd_dispatch() {
     local ans_mode="" ans_slug="" ans_stage=""
     if [ -n "$answers" ]; then
         local af; af="$(mktemp "${TMPDIR:-/tmp}/forge-answers.XXXXXX")"
-        FORGE_ANS_SESSION="$session" FORGE_ANS_TEXT="$instr" \
+        FORGE_ANS_SESSION="$session" FORGE_ANS_TEXT="$instr" FORGE_ANS_SENDER="$sender" \
+        FORGE_ANS_EXPECTED="$([ "$exp_n" -eq 3 ] && printf 1 || printf 0)" \
+        FORGE_ANS_LIB="$(_toolkit_root)/lib" \
         python3 - "$root" "$answers" "$af" <<'PY' \
             || { rm -f "$af"; exit 1; }
 import os, sys, json, re, hashlib, datetime
@@ -651,7 +681,14 @@ src = os.path.join(adir, ask_id + ".json")
 arch_dir = os.path.join(adir, "archive"); arch = os.path.join(arch_dir, ask_id + ".json")
 if not os.path.exists(src):
     if os.path.exists(arch):
-        sys.exit(f"forge: answer: ask {ask_id} already answered (archived)")
+        suffix = ""
+        try:
+            previous = json.load(open(arch)); closed = previous.get("closed") or {}
+            if closed.get("via"):
+                suffix = " (closed by %s at %s)" % (closed.get("via"), closed.get("at") or "unknown time")
+        except Exception:
+            pass
+        sys.exit(f"forge: answer: ask {ask_id} already answered (archived){suffix}")
     sys.exit(f"forge: answer: unknown ask-id {ask_id} (no such ask under {root})")
 try:
     with open(src) as f: rec = json.load(f)
@@ -692,6 +729,19 @@ try:
     rec["answer_sha256"] = hashlib.sha256(_ans.encode("utf-8", "replace")).hexdigest()
     rec["answered_at"] = datetime.datetime.now(
         datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    try:
+        sys.path.insert(0, os.environ["FORGE_ANS_LIB"])
+        import forge_ask
+        rec["closed"] = forge_ask.close_record(
+            kind="answered", via=("app_answer" if os.environ.get("FORGE_ANS_EXPECTED") == "1"
+                                  and os.environ.get("FORGE_ANS_SENDER") == "seat" else "cli_answer"),
+            actor={"who": "owner", "tool": "forge", "session": want_session},
+            ask_session=rec.get("session"), reason="answered by dispatch",
+            owner_message={"kind": "dispatch_answer", "sender": os.environ.get("FORGE_ANS_SENDER"),
+                           "dispatch_id": None, "payload": None, "payload_sha256": None,
+                           "pointer_note": "answer-by-id: the dispatch id is minted after the claim; the top-level answer/answer_sha256 is the evidence"})
+    except Exception as ex:
+        sys.stderr.write(f"forge: warning: ask {ask_id} answer was recorded without close metadata ({ex})\n")
     _atmp = arch + f".tmp.{os.getpid()}"
     with open(_atmp, "w") as f:
         json.dump(rec, f, indent=2)
@@ -968,6 +1018,151 @@ PY
     fi
 }
 
+cmd_asks() {
+    local sub="list"
+    case "${1:-}" in ""|--*) ;; *) sub="$1"; shift ;; esac
+    local root="" session="" json=0 ask_id="" note="" reason="" by="cli" viewer="" request_id="" owner_turn="" dispatch_id=""
+    while [ $# -gt 0 ]; do case "$1" in
+        --root) root="$2"; shift 2 ;; --session) session="$2"; shift 2 ;; --json) json=1; shift ;;
+        --note) note="$2"; shift 2 ;; --reason) reason="$2"; shift 2 ;; --by) by="$2"; shift 2 ;;
+        --viewer-session) viewer="$2"; shift 2 ;; --request-id) request_id="$2"; shift 2 ;;
+        --owner-turn) owner_turn="$2"; shift 2 ;; --dispatch) dispatch_id="$2"; shift 2 ;;
+        --*) printf 'forge asks: unknown flag %s\n' "$1" >&2; return 2 ;;
+        *) [ -z "$ask_id" ] || { printf 'forge asks: unexpected argument %s\n' "$1" >&2; return 2; }; ask_id="$1"; shift ;;
+    esac; done
+    if [ -z "$root" ] && [ -n "${TMUX_PANE:-}" ]; then
+        root="$(tmux display-message -p -t "$TMUX_PANE" '#{session_path}' 2>/dev/null || true)"
+    fi
+    if [ -z "$root" ]; then
+        root="$PWD"; while [ "$root" != / ] && [ ! -f "$root/.claude/forge-project.yml" ]; do root="$(dirname "$root")"; done
+    fi
+    root="$(cd "$root" 2>/dev/null && pwd -P)" || { printf 'forge asks: root not found\n' >&2; return 2; }
+    local lib="$(_toolkit_root)/lib" rc=0 out
+    case "$sub" in
+      list)
+        out="$(FORGE_ASKS_LIB="$lib" python3 - "$root" "$session" "$json" <<'PY'
+import datetime,json,os,pathlib,sys
+sys.path.insert(0, os.environ["FORGE_ASKS_LIB"])
+import forge_ask
+rows=forge_ask.list_open(sys.argv[1],sys.argv[2] or None)
+if sys.argv[3]=='1': print(json.dumps(rows,indent=2)); raise SystemExit
+if not rows: print('no open questions'); raise SystemExit
+for r in rows:
+    q=' '.join(str(r.get('question_snippet') or '').split())[:80]
+    try:
+        then=datetime.datetime.fromisoformat(str(r.get('emitted_at')).replace('Z','+00:00'))
+        age='%dm' % max(0,int((datetime.datetime.now(datetime.timezone.utc)-then).total_seconds()/60))
+    except Exception: age='unknown age'
+    state='open'
+    if r.get('mode')=='stage':
+        log=pathlib.Path(sys.argv[1])/'.dev/proposals'/str(r.get('slug'))/'forge-log.yml'
+        entries=forge_ask._entries(log)
+        if entries is not None and forge_ask.stage_run_of(r,entries) is not None: state='finished (will close)'
+    print('%s\t%s\t%s\t%s\t%s\t%s/%s %s\t%s' % (r.get('ask_id'),age,
+          r.get('role') or r.get('worker') or 'worker',r.get('session') or 'no session',r.get('mode'),
+          r.get('slug') or '-',r.get('stage') or '-',state,q))
+PY
+)" || rc=$?; printf '%s\n' "$out"; return "$rc" ;;
+      show) [ -n "$ask_id" ] || return 2; python3 "$lib/forge_ask.py" show --root "$root" "$ask_id"; return $? ;;
+      reconcile) python3 "$lib/forge_ask.py" reconcile --root "$root" --trigger reconcile; return $? ;;
+      close|dismiss)
+        [ -n "$ask_id" ] || { printf 'forge asks %s: ask id required\n' "$sub" >&2; return 2; }
+        [ "$sub" != close ] || [ -n "$note" ] || { printf 'forge asks close: --note is required\n' >&2; return 2; }
+        [ "$sub" != dismiss ] || [ -n "$reason" ] || { printf 'forge asks dismiss: --reason is required\n' >&2; return 2; }
+        [ "$sub" != dismiss ] || [ "$by" = app ] || [ "$by" = cli ] || { printf 'forge asks dismiss: --by must be app or cli\n' >&2; return 2; }
+        FORGE_ASKS_SUB="$sub" FORGE_ASKS_NOTE="$note" FORGE_ASKS_REASON="$reason" FORGE_ASKS_BY="$by" \
+        FORGE_ASKS_VIEWER="$viewer" FORGE_ASKS_REQUEST="$request_id" FORGE_ASKS_OWNER_TURN="$owner_turn" \
+        FORGE_ASKS_DISPATCH="$dispatch_id" FORGE_ASKS_PANE="${TMUX_PANE:-}" \
+        FORGE_ASKS_LIB="$lib" python3 - "$root" "$ask_id" <<'PY' || rc=$?
+import datetime,hashlib,json,os,subprocess,sys
+sys.path.insert(0, os.environ["FORGE_ASKS_LIB"])
+import forge_ask
+root,ask_id=sys.argv[1:3]; sub=os.environ['FORGE_ASKS_SUB']
+pane=os.environ.get('FORGE_ASKS_PANE',''); meta=['','','','','','']
+if pane:
+    try:
+        raw=subprocess.run(['tmux','display-message','-p','-t',pane,
+          '#{pane_index}\t#{session_name}\t#{session_path}\t#{window_panes}\t#{session_id}\t#{session_created}'],
+          capture_output=True,text=True,timeout=5).stdout.strip().split('\t')
+        if len(raw)==6: meta=raw
+    except Exception: pass
+idx,sess,_,panes,sid,created=meta
+pointer=None
+def digest(path): return hashlib.sha256(open(path,'rb').read()).hexdigest()
+def epoch(value):
+    try: return datetime.datetime.fromisoformat(str(value).replace('Z','+00:00')).timestamp()
+    except Exception: return 0
+def asker_guard(rec):
+    if not rec.get('session'): return False,'session-less ask: use Dismiss in the app, or --answers'
+    multi=panes.isdigit() and int(panes)>1
+    role=('orchestrator' if idx=='0' and (multi or os.environ.get('FORGE_ROLE')=='orchestrator')
+          and os.environ.get('FORGE_ROLE')!='worker' else 'worker')
+    if rec.get('session')!=sess or str(rec.get('pane_index') or '')!=idx or rec.get('role')!=role:
+        return False,'only the asker may close this question'
+    if rec.get('session_id') and (rec.get('session_id')!=sid or str(rec.get('session_created'))!=created):
+        return False,'ask belongs to another session incarnation'
+    if not rec.get('session_id') and epoch(rec.get('emitted_at')) < float(created or 0):
+        return False,'legacy ask predates this session incarnation'
+    return True,''
+src=os.path.join(root,'.dev','attention',ask_id+'.json')
+try: ask=json.load(open(src))
+except Exception: ask={}
+if sub=='close':
+    did=os.environ.get('FORGE_ASKS_DISPATCH'); cid=os.environ.get('FORGE_ASKS_OWNER_TURN')
+    if did and cid: print('REFUSED: choose one evidence pointer',file=sys.stderr); raise SystemExit(2)
+    if did:
+        if not forge_ask.DISPATCH_RE.fullmatch(did):
+            print('REFUSED: invalid dispatch evidence id',file=sys.stderr); raise SystemExit(2)
+        path=os.path.join(root,'.dev','attention','dispatch-'+did+'.json')
+        try: rec=json.load(open(path))
+        except Exception: print('REFUSED: dispatch evidence missing',file=sys.stderr); raise SystemExit(2)
+        if rec.get('sender')!='seat' or rec.get('session')!=ask.get('session') or str(rec.get('dispatched_at') or '')<=str(ask.get('emitted_at') or ''):
+            print('REFUSED: dispatch evidence does not answer this ask',file=sys.stderr); raise SystemExit(2)
+        payload=os.path.join(root,'.dev','attention','payloads',did+'.txt')
+        try: payload_sha256=digest(payload)
+        except OSError: print('REFUSED: dispatch payload missing',file=sys.stderr); raise SystemExit(2)
+        pointer={'kind':'dispatch','dispatch_id':did,'payload':os.path.relpath(payload,root),
+                 'payload_sha256':payload_sha256,'sender':'seat'}
+    if cid:
+        if not forge_ask.TURN_RE.fullmatch(cid):
+            print('REFUSED: invalid turn evidence id',file=sys.stderr); raise SystemExit(2)
+        path=os.path.join(root,'.dev','attention','turns','turn.'+cid+'.json')
+        try: rec=json.load(open(path))
+        except Exception: print('REFUSED: turn evidence missing',file=sys.stderr); raise SystemExit(2)
+        same_inc=(not ask.get('session_id') or (rec.get('session_id')==ask.get('session_id')
+                  and str(rec.get('session_created'))==str(ask.get('session_created'))))
+        if rec.get('origin')!='terminal' or rec.get('injected_by') or rec.get('session')!=ask.get('session') or not same_inc or str(rec.get('started_at') or '')<=str(ask.get('emitted_at') or ''):
+            print('REFUSED: turn evidence does not answer this ask',file=sys.stderr); raise SystemExit(2)
+        payload=os.path.join(root,str(rec.get('owner_payload') or ''))
+        try: payload_sha256=digest(payload)
+        except OSError: print('REFUSED: turn payload missing',file=sys.stderr); raise SystemExit(2)
+        pointer={'kind':'terminal_turn','capture_id':cid,'turn_record':os.path.relpath(path,root),
+                 'payload':os.path.relpath(payload,root),'payload_sha256':payload_sha256,
+                 'prompt_sha256':rec.get('prompt_sha256'),'started_at':rec.get('started_at')}
+    result=forge_ask.close(root,ask_id,kind='answered',via='asker_close',
+      actor={'who':ask.get('role'),'tool':'forge','session':sess,'session_id':sid,
+             'session_created':created,'pane_index':idx},reason='asker marked the question settled',
+      note=os.environ['FORGE_ASKS_NOTE'],owner_message=pointer,guard=asker_guard)
+else:
+    via='app_dismiss' if os.environ['FORGE_ASKS_BY']=='app' else 'cli_dismiss'
+    result=forge_ask.close(root,ask_id,kind='dismissed',via=via,
+      actor={'who':'owner','tool':'forge','session':os.environ.get('FORGE_ASKS_VIEWER') or None},
+      reason=os.environ['FORGE_ASKS_REASON'],request_id=os.environ.get('FORGE_ASKS_REQUEST') or None,
+      evidence_note='caller-asserted owner action; joins the app operation receipt by request_id; not proof of identity')
+if result.status=='REFUSED':
+    print('REFUSED: %s — %s' % (ask_id,result.detail))
+else:
+    print('%s: %s%s' % (result.status,ask_id,(' closed by '+result.detail if result.detail else '')))
+if sub=='dismiss' and ask.get('mode')=='stage':
+    print('NOTE: stage %s/%s stays blocked; answer it or let the stage finish' % (ask.get('slug'),ask.get('stage')))
+raise SystemExit({'CLOSED':0,'ALREADY_CLOSED':3,'UNKNOWN':4,'REFUSED':2}[result.status])
+PY
+        [ "$rc" -eq 0 ] && fire_watch_check
+        return "$rc" ;;
+      *) printf 'forge asks: usage: list|show|close|dismiss|reconcile\n' >&2; return 2 ;;
+    esac
+}
+
 # ── ask (mini-spec 3) — called BY WORKERS to escalate a blocking question. ──
 # Explicit CLI call from ANY pane (not a hook) → no pane/role gating. Writes ONE
 # ask attention event (event="ask"; extends the reserved cc-attention/1 ask
@@ -989,7 +1184,12 @@ cmd_ask() {
         --*) die "ask: unknown flag $1" ;;
         *) if [ -z "$question" ]; then question="$1"; else question="$question $1"; fi; shift ;;
     esac; done
+    question="$(printf '%s' "$question" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
     [ -n "$question" ] || die "ask requires a question"
+    if [[ "$question" != *[[:space:]]* && "$question" != *\?* ]]; then
+        printf "forge ask: refusing to raise '%s' as a question (a bare word looks like a command). List open questions with: forge asks list. To ask, write the question in full.\n" "$question" >&2
+        return 2
+    fi
     local want_stage=0
     if [ "$scope" != "session" ] && [ -n "$slug$stage$worker" ]; then
         { [ -n "$slug" ] && [ -n "$stage" ] && [ -n "$worker" ]; } \
@@ -1015,19 +1215,22 @@ q = os.environ.get("FORGE_ASK_Q", "")
 meta = None
 tmux_pane = os.environ.get("TMUX_PANE", "")
 pane_index = ""; session = ""; root = ""; window_panes = ""
+session_id = ""; session_created = ""
 if not root_override and tmux_pane:
     try:
         meta = subprocess.run(
             ["tmux", "-u", "display-message", "-p", "-t", tmux_pane,
-             "#{pane_index}\t#{session_name}\t#{session_path}\t#{window_panes}"],
+             "#{pane_index}\t#{session_name}\t#{session_path}\t#{window_panes}\t#{session_id}\t#{session_created}"],
             capture_output=True, text=True, timeout=5).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         meta = None
 if meta:
     p = meta.split("\t")
-    if len(p) in (3, 4):
+    if len(p) in (3, 4, 6):
         pane_index, session, root = p[0], p[1], os.path.realpath(p[2])
-        window_panes = p[3] if len(p) == 4 else ""
+        window_panes = p[3] if len(p) >= 4 else ""
+        session_id = p[4] if len(p) == 6 else ""
+        session_created = p[5] if len(p) == 6 else ""
 if root_override:
     root = os.path.realpath(root_override)
 if not root:
@@ -1099,10 +1302,36 @@ def has_open_pending():
             return True
     return False
 
+def bind_open_pending():
+    logp = os.path.join(root, ".dev", "proposals", slug, "forge-log.yml")
+    try:
+        with open(logp) as f: raw = f.read()
+        import yaml
+        entries = (yaml.safe_load(raw) or {}).get("entries", []) or []
+    except Exception:
+        return {"pending_timestamp": None, "binding": "unbound"}
+    candidates = [e for e in entries if isinstance(e, dict) and e.get("stage") == stage
+                  and e.get("response") is None]
+    if session:
+        exact = [e for e in candidates if e.get("session") == session]
+        candidates = exact or [e for e in candidates if not e.get("session")]
+    preferred = [e for e in candidates if e.get("to") == worker]
+    candidates = preferred or candidates
+    candidates.sort(key=lambda e: str(e.get("timestamp") or ""), reverse=True)
+    if len(candidates) == 1:
+        row = candidates[0]
+        return {"pending_timestamp": row.get("timestamp"), "session": row.get("session"),
+                "to": row.get("to"), "binding": "unique"}
+    return {"pending_timestamp": None,
+            "candidates": sorted(str(e.get("timestamp")) for e in candidates if e.get("timestamp")),
+            "binding": "ambiguous"}
+
 mode = "session-scope"
+stage_binding = None
 if want_stage:
     if has_open_pending():
         mode = "stage"
+        stage_binding = bind_open_pending()
     else:
         sys.stderr.write(f"forge ask: no open pending for slug={slug} stage={stage} in {root} "
                          f"— falling back to session-scope (question still escalated).\n")
@@ -1120,7 +1349,9 @@ rec = {"schema": "cc-attention/1", "event": "ask", "variant": "ask",
        "session": session or None, "root": root,
        "pane_index": pane_index or None, "role": role, "tmux_pane": tmux_pane,
        "emitted_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+       "emitted_at_precise": now.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
        "ask_id": ask_id, "mode": mode,
+       **({"stage_binding": stage_binding} if mode == "stage" else {}),
        "question_snippet": snippet,
        "question_text": question_text,
        "question_text_truncated": question_text_truncated,
@@ -1129,6 +1360,8 @@ rec = {"schema": "cc-attention/1", "event": "ask", "variant": "ask",
        "slug": slug or None, "stage": stage or None, "worker": worker or None}
 if role == "orchestrator":
     rec["provider"] = "unknown"
+    rec["session_id"] = session_id or None
+    rec["session_created"] = session_created or None
     try:
         argv = [sys.executable, "-I", sys.argv[7], "observe", "--root", root, "--session", session]
         if tmux_pane:
@@ -2557,7 +2790,7 @@ cmd_recover() {
     FORGE_RECOVER_MODE="$mode" FORGE_RECOVER_ROOTS_FILE="$rootsf" \
     FORGE_RECOVER_SESSION="$session" FORGE_RECOVER_YES="$yes" \
     FORGE_RECOVER_JSON="$jsonout" FORGE_RECOVER_FORCE="$force" \
-    FORGE_BRIDGE_BIN="$FORGE_BRIDGE_BIN" python3 - <<'PY' || rc=$?
+    FORGE_BRIDGE_BIN="$FORGE_BRIDGE_BIN" FORGE_RECOVER_LIB="$(_toolkit_root)/lib" python3 - <<'PY' || rc=$?
 import os, sys, json, re, glob, time, fcntl, hashlib, secrets, subprocess, datetime
 
 MODE   = os.environ.get("FORGE_RECOVER_MODE", "scan")
@@ -3146,6 +3379,11 @@ def apply_one_root(r):
                     "needs_manual": r["needs_manual"], "unknown": r["unknown"],
                     "payload_notes": r["payload_notes"], "followups": r["followups"],
                     "skipped": []}
+        ask_close_record = None
+        if any(os.path.basename(c["rel"]).startswith("ask-") for c in r["candidates"]):
+            sys.path.insert(0, os.environ["FORGE_RECOVER_LIB"])
+            from forge_ask import close_record
+            ask_close_record = close_record
         moved = 0
         skipped_sessions = set()
         for c in r["candidates"]:
@@ -3170,11 +3408,19 @@ def apply_one_root(r):
                 if os.path.exists(dest):
                     manifest["skipped"].append({"path": c["rel"], "why": "destination exists"})
                     continue
+                closed = None
+                if os.path.basename(c["rel"]).startswith("ask-"):
+                    closed = ask_close_record(kind="expired", via="recover",
+                        actor={"who":"system","tool":"forge recover","archive_id":aid},
+                        ask_session=c.get("session"),
+                        reason="session %s judged dead (confidence %s)" % (c.get("session"), c.get("confidence")))
                 os.replace(p, dest)
                 moved += 1
                 entry = {"original": c["rel"], "archived": os.path.relpath(dest, real),
                          "sha256": c["sha256"], "session": c["session"],
                          "timestamp": c.get("ts"), "confidence": c["confidence"]}
+                if closed is not None:
+                    entry["closed"] = closed
                 if c["context"]:
                     entry.update(c["meta"])
                     if c["meta"].get("resume") is None and c["meta"].get("next_stage") is None:
@@ -3827,6 +4073,7 @@ PY
     dispatch)  shift; cmd_dispatch "$@" ;;
     reply)     shift; cmd_reply "$@" ;;
     ask)       shift; cmd_ask "$@" ;;
+    asks)      shift; cmd_asks "$@" ;;
     preflight) shift; cmd_preflight "$@" ;;
     route) shift; cmd_route "$@" ;;
     register)  shift; cmd_register "$@" ;;
@@ -3842,6 +4089,6 @@ PY
     gc)        shift; cmd_gc "$@" ;;
     recover)   shift; cmd_recover "$@" ;;
     parked)    shift; cmd_parked "$@" ;;
-    -h|--help|help) sed -n '2,35p' "$0" | sed 's/^# \{0,1\}//' ;;
-    *) die "unknown verb '$1' (try: dispatch reply spawn ask preflight register worktree root-assets status board tasks gc recover parked codex-broker web-contract-version)" ;;
+    -h|--help|help) sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//' ;;
+    *) die "unknown verb '$1' (try: dispatch reply spawn ask asks preflight register worktree root-assets status board tasks gc recover parked codex-broker web-contract-version)" ;;
 esac

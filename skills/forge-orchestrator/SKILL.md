@@ -780,6 +780,17 @@ Blocking human decision? Run:
 The `{slug}`/`{stage}`/`{worker}` tokens are already substituted by the bridge's
 template renderer.
 
+Check open questions with `forge asks list`; never pass a bare word to `forge ask`, and never
+move, edit, or delete `ask-*.json` by hand. A terminal reply automatically closes a question
+raised by this orchestrator.
+
+An app message that answers a question you raised: run forge asks close <id> --dispatch <did> --note "<decision>" before acting on it.
+
+Use `--note` without a
+pointer only when no owner-message pointer exists. Worker questions close only through
+`dispatch --answers`, the owner's Dismiss, or their bound stage finishing. When the owner's
+words came outside `--answers`, cite `payload-<did>` or chat in the constraint ledger, not the ask id.
+
 **Answering an escalation — the exact sequence (do NOT double-consume).** A
 worker's stage-mode `forge ask` writes a `NEEDS-ASK` row on the seat's board AND a
 BLOCKED callback; your `wait` returns `STATUS: BLOCKED`. The operator answers with

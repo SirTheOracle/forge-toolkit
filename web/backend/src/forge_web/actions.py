@@ -113,6 +113,11 @@ class CommandTable:
         argv += ["--", text]
         return argv
 
+    def dismiss(self, root: str, viewer: str, ask_id: str, request_id: str) -> list[str]:
+        return [str(self.cfg.exe.forge), "asks", "dismiss", ask_id, "--root", root,
+                "--by", "app", "--viewer-session", viewer, "--request-id", request_id,
+                "--reason", "Dismissed by the owner in the Command Center"]
+
     def control(self, name: str, root: str, sid: str, created: str, which: str) -> list[str]:
         """Pause/stop: the same dispatch with a FIXED literal phrase and NO --pointer."""
         argv = [str(self.cfg.exe.forge), "dispatch", "@%s" % name, "--sender", "seat"]
@@ -202,6 +207,20 @@ def parse_dispatch(stdout: str, stderr: str, rc: int, answering: bool) -> Outcom
         # ask/stage identity and must never re-answer an archive.
         offers_redispatch=bool(answering and rc != 0 and not delivered),
     )
+
+
+def parse_dismiss(stdout: str, stderr: str, rc: int) -> OutcomeComponents:
+    return OutcomeComponents(recorded=(rc == 0), delivered=None, cleanup="not-applicable")
+
+
+def _dismiss_summary(stdout: str, stderr: str, rc: int) -> str:
+    blob = "%s\n%s" % (stdout, stderr)
+    if rc == 0:
+        return ("Question dismissed. The worker's stage is still blocked."
+                if "stays blocked" in blob else "Question dismissed.")
+    if rc == 3:
+        return "Question was already closed (%s)." % blob.strip()
+    return "Question was not dismissed (rc %d)." % rc
 
 
 def parse_park(stdout: str, stderr: str) -> OutcomeComponents:
@@ -444,6 +463,9 @@ class ActionRunner:
             if plan.action in ("message", "answer", "pause", "stop"):
                 receipt.components = parse_dispatch(out, err, rc, plan.action == "answer")
                 receipt.summary = _dispatch_summary(plan.action, receipt.components, rc)
+            elif plan.action == "dismiss":
+                receipt.components = parse_dismiss(out, err, rc)
+                receipt.summary = _dismiss_summary(out, err, rc)
             elif plan.action == "clear":
                 receipt.components = OutcomeComponents(delivered=(completed and rc == 0))
                 receipt.summary = (

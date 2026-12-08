@@ -34,6 +34,12 @@ class AskLifecycleTests(unittest.TestCase):
         self.assertIsNone(forge_ask.stage_run_of(rec,self.rows()))
         del rec["stage_binding"]
         self.assertEqual(forge_ask.stage_run_of(rec,self.rows())[0],"derived")
+    def test_legacy_log_without_session_matches_only_sessionless_ask(self):
+        ask={"stage":"coding","session":None,"emitted_at":"2026-01-01T00:01:00Z"}
+        rows=[{"timestamp":"2026-01-01T00:00:00Z","stage":"coding","response":"done"}]
+        how,selected=forge_ask.stage_run_of(ask,rows)
+        self.assertEqual((how,selected),("derived",rows))
+        self.assertIsNone(forge_ask.stage_run_of({**ask,"session":"forge-x"},rows))
     def test_empty_ambiguous_binding_is_fail_safe(self):
         ask={"slug":"s","stage":"coding",
              "stage_binding":{"binding":"ambiguous","candidates":[]}}

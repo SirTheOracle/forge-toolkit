@@ -811,6 +811,36 @@ def test_only_the_newest_pane0_dialog_is_an_obligation(root):
     assert v.summary.state == "waiting_terminal"
 
 
+def test_injected_by_is_projection_neutral_in_both_real_projections(checkout, root):
+    captures=[
+      turn(root,801,origin="terminal",owner="ordinary owner turn"),
+      turn(root,802,origin="terminal",owner="FORGE_DONE: qa — complete"),
+      turn(root,803,origin="terminal",owner="FORGE_BLOCKED: qa — waiting"),
+      turn(root,804,origin="terminal",owner="FORGE_PARKED: qa — later"),
+    ]
+    live=sess(root); inventory=Inventory(sessions=[live])
+    baseline_collector=collector(checkout); baseline_collector._publish(inventory)
+    key=next(iter(baseline_collector.snapshot().details))
+    transcript_before=baseline_collector.transcript(key,None).model_dump_json()
+    _,published_before=build(root); view_before=view(published_before,at(90)).model_dump_json()
+    original={}
+    for capture in captures:
+        path=root/".dev/attention/turns"/("turn.%s.json"%capture)
+        original[capture]=path.read_bytes()
+        record=json.loads(original[capture]); record["injected_by"]="forge-bridge"
+        path.write_text(json.dumps(record))
+    tagged_collector=collector(checkout); tagged_collector._publish(inventory)
+    tagged_key=next(iter(tagged_collector.snapshot().details))
+    transcript_after=tagged_collector.transcript(tagged_key,None).model_dump_json()
+    _,published_after=build(root); view_after=view(published_after,at(90)).model_dump_json()
+    assert transcript_after==transcript_before
+    assert view_after==view_before
+    for capture in captures:
+        record=json.loads((root/".dev/attention/turns"/("turn.%s.json"%capture)).read_text())
+        assert record.pop("injected_by")=="forge-bridge"
+        assert record==json.loads(original[capture])
+
+
 def test_the_harness_tag_matches_the_hook_copy():
     """LOCKSTEP from the web side. tests/forge-cc/run.sh T-OV-HARNESS-LOCKSTEP lands in Commit 1,
     two commits before this module exists, so it can only compare the web copy when present; this

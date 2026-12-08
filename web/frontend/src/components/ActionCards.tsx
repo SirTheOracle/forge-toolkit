@@ -37,7 +37,7 @@ interface Props {
 }
 
 const ACTION_LABEL: Record<string, string> = {
-  message: "Message", answer: "Answer", park: "Park", resolve: "Resolve", ack: "Acknowledge",
+  message: "Message", answer: "Answer", dismiss: "Dismiss", park: "Park", resolve: "Resolve", ack: "Acknowledge",
   pause: "Pause request", stop: "Stop request", clear: "Clear context", spawn: "New session",
 };
 
@@ -126,44 +126,50 @@ export function Receipt({ receipt }: { receipt: OperationReceipt }) {
 
 /** Structured Forge asks, read-only. They are answered through the composer (plan §3.5), which
  * POSTs `answer` with the ask's server handle; there is no input here. */
-export function AskCards({ asks }: { asks: SessionDetailView["asks"] }) {
-  return (
-    <>
-      {asks.map((ask) => (
-        <div className={ask.actionable ? "card needs-you ask-block" : "card ask-block"} key={ask.object_key}>
-          <h3 title={`Ask ${ask.ask_id} · ${ask.mode}`}>
-            {ask.worker ? `Question from ${ask.worker}` : "Question"}
-            {(ask.slug || ask.stage) && (
-              <span className="ask-context">{[ask.slug, ask.stage].filter(Boolean).join(" / ")}</span>
-            )}
-          </h3>
-          <p className="provenance">{ask.text_label} · Ask {ask.ask_id} · {ask.mode}</p>
-          <pre>{ask.question_text ?? ask.snippet}</pre>
-          {ask.text_state === "truncated" && (
-            <p className="stale">
-              The saved question was clipped; the remainder was never retained and is not
-              generated here.
-            </p>
-          )}
-          {!ask.actionable && <p className="stale">{ask.ownership_note}</p>}
-        </div>
-      ))}
-    </>
-  );
+export function AskCards({ asks, onAnswer, onDismiss, busy, mutationsEnabled, collapsed = true }: {
+  asks: SessionDetailView["asks"];
+  onAnswer?: (key: string) => void;
+  onDismiss: OnAction;
+  busy: boolean;
+  mutationsEnabled: boolean;
+  collapsed?: boolean;
+}) {
+  const disabled = busy || !mutationsEnabled;
+  return <>{asks.map((ask) => (
+    <div className={ask.actionable ? "card needs-you ask-block" : "card ask-block"} key={ask.object_key}>
+      <div className="ask-row">
+        <strong title={`Ask ${ask.ask_id} · ${ask.mode}`}>
+          {ask.worker ? `Question from ${ask.worker}` : "Question"}
+        </strong>
+        {(ask.slug || ask.stage) && <span className="ask-context">{[ask.slug, ask.stage].filter(Boolean).join(" / ")}</span>}
+        <span className="ask-snippet">{(ask.question_text ?? ask.snippet).split("\n", 1)[0]}</span>
+        {ask.actionable && <button disabled={disabled} onClick={() => onAnswer?.(ask.object_key)}>Answer</button>}
+        <button disabled={disabled} onClick={() => onDismiss("dismiss", { ask_key: ask.object_key })}>Dismiss</button>
+      </div>
+      <details open={!collapsed}>
+        <summary>Show question</summary>
+        <p className="provenance">{ask.text_label} · Ask {ask.ask_id} · {ask.mode}</p>
+        <pre style={{ maxHeight: "40vh", overflow: "auto" }}>{ask.question_text ?? ask.snippet}</pre>
+        {ask.text_state === "truncated" && <p className="stale">The saved question was clipped; the remainder was never retained and is not generated here.</p>}
+        {!ask.actionable && <p className="stale">{ask.ownership_note}</p>}
+      </details>
+    </div>
+  ))}</>;
 }
 
 /** Asks that cannot be answered from this page, folded away until asked for (Details). */
-export function ReadOnlyAsks({ detail }: { detail: SessionDetailView }) {
+export function ReadOnlyAsks({ detail, onAction, busy, mutationsEnabled }: {
+  detail: SessionDetailView;
+  onAction: OnAction;
+  busy: boolean;
+  mutationsEnabled: boolean;
+}) {
   const readOnly = detail.asks.filter((ask) => !ask.actionable);
   if (readOnly.length === 0) return null;
   return (
     <details className="older-asks">
-      <summary>
-        {readOnly.length === 1
-          ? "1 other ask that cannot be answered from this page"
-          : `${readOnly.length} other asks that cannot be answered from this page`}
-      </summary>
-      <AskCards asks={readOnly} />
+      <summary>{readOnly.length === 1 ? "1 other ask that cannot be answered from this page" : `${readOnly.length} other asks that cannot be answered from this page`}</summary>
+      <AskCards asks={readOnly} onDismiss={onAction} busy={busy} mutationsEnabled={mutationsEnabled} />
     </details>
   );
 }
