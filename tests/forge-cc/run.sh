@@ -2206,4 +2206,254 @@ for path,call in calls:
     else:
         assert re.search(r'\bclaude\s+"FORGE_[A-Z_]+: ',call),(path,call)
 PY
+echo "── ask lifecycle closure ──"
+new_root asklife
+mkdir -p "$R/.dev/attention/archive"
+before=$(find "$R/.dev/attention" -maxdepth 1 -name 'ask-*.json' | wc -l | tr -d ' ')
+for word in list help ls status close -h; do
+  rc=0; out=$(TMUX_SESSION=forge-x FORGE_BRIDGE_BIN="$STUB" "$FORGE" ask --root "$R" --session-scope "$word" 2>&1) || rc=$?
+  { [ "$rc" -eq 2 ] && printf '%s' "$out" | grep -q 'forge asks list'; } || bad "T-ASK-BAREWORD $word"
+done
+after=$(find "$R/.dev/attention" -maxdepth 1 -name 'ask-*.json' | wc -l | tr -d ' ')
+[ "$before" = "$after" ] && ok "T-ASK-BAREWORD creates no ask" || bad "T-ASK-BAREWORD wrote an ask"
+blank_rc=0; blank_out=$(TMUX_SESSION=forge-x FORGE_BRIDGE_BIN="$STUB" "$FORGE" ask --root "$R" --session-scope '  ' 2>&1) || blank_rc=$?
+{ [ "$blank_rc" -ne 0 ] && printf '%s' "$blank_out" | grep -q 'ask requires a question'; } \
+  && ok "T-ASK-BLANK keeps the missing-question error" || bad "T-ASK-BLANK rc=$blank_rc: $blank_out"
+"$FORGE" --help | grep -q 'forge gc' && ok "T-ASK-HELP keeps gc" || bad "T-ASK-HELP lost gc"
+TMUX_SESSION=forge-x FORGE_BRIDGE_BIN="$STUB" "$FORGE" ask --root "$R" --session-scope 'q?' >/dev/null 2>&1 \
+  && ok "T-ASK-QMARK-OK" || bad "T-ASK-QMARK-OK"
+TMUX_SESSION=forge-x FORGE_BRIDGE_BIN="$STUB" "$FORGE" ask --root "$R" --session-scope 'which route' >/dev/null 2>&1 \
+  && ok "T-ASK-FAILOPEN valid multi-word question" || bad "T-ASK-FAILOPEN"
+listout=$("$FORGE" asks list --root "$R" --json 2>&1); rc=$?
+python3 - "$listout" <<'PY' && ok "T-ASKS-LIST json lists open asks" || bad "T-ASKS-LIST"
+import json,sys
+rows=json.loads(sys.argv[1]); assert len(rows)==2 and all(r['ask_id'].startswith('ask-') for r in rows)
+PY
+ASK=$(python3 - "$R" <<'PY'
+import glob,json,sys
+p=sorted(glob.glob(sys.argv[1]+'/.dev/attention/ask-*.json'))[0]; print(json.load(open(p))['ask_id'])
+PY
+)
+"$FORGE" asks dismiss "$ASK" --root "$R" --by cli --viewer-session forge-x --request-id r1 --reason settled >/dev/null \
+  && python3 - "$R" "$ASK" <<'PY' && ok "T-ASKS-DISMISS archives and records" || bad "T-ASKS-DISMISS"
+import json,sys
+r=json.load(open(sys.argv[1]+'/.dev/attention/archive/'+sys.argv[2]+'.json'))
+assert r['closed']['via']=='cli_dismiss' and r['closed']['request_id']=='r1' and 'answer' not in r
+PY
+new_root stagebinding; mkdir -p "$R/.dev/proposals/bind"
+printf 'entries:\n  - timestamp: "2026-01-01T00:00:00Z"\n    stage: coding\n    session: forge-a\n    to: codex-a\n    response: null\n  - timestamp: "2026-01-01T00:01:00Z"\n    stage: coding\n    session: forge-b\n    to: codex-a\n    response: null\n' > "$R/.dev/proposals/bind/forge-log.yml"
+TMUX_SESSION=forge-a FORGE_BRIDGE_BIN="$STUB" "$FORGE" ask --root "$R" --slug bind --stage coding --worker codex-a 'which route?' >/dev/null 2>&1
+env -u TMUX_SESSION FORGE_BRIDGE_BIN="$STUB" "$FORGE" ask --root "$R" --slug bind --stage coding --worker codex-a 'which owner?' >/dev/null 2>&1
+python3 - "$R" <<'PY' && ok "T-ASK-STAGE-BINDING and T-ASK-STAGE-BINDING-XSESSION" || bad "stage binding"
+import glob,json,sys
+rows=[json.load(open(p)) for p in glob.glob(sys.argv[1]+'/.dev/attention/ask-*.json')]
+owned=next(r for r in rows if r.get('session')=='forge-a'); unowned=next(r for r in rows if not r.get('session'))
+assert owned['mode']=='stage' and owned['stage_binding']=={
+  'binding':'unique','pending_timestamp':'2026-01-01T00:00:00Z','session':'forge-a','to':'codex-a'}
+assert unowned['mode']=='stage' and unowned['stage_binding']['binding']=='ambiguous'
+assert unowned['stage_binding']['candidates']==['2026-01-01T00:00:00Z','2026-01-01T00:01:00Z']
+PY
+new_root asksclose; mkdir -p "$R/.dev/attention/payloads" "$WORK/fake-tmux-bin"
+cat > "$WORK/fake-tmux-bin/tmux" <<'SH'
+#!/bin/bash
+printf '%s\tforge-x\t%s\t5\t$7\t1700000000\n' "${FAKE_PANE:-0}" "${FAKE_ROOT:?}"
+SH
+chmod +x "$WORK/fake-tmux-bin/tmux"
+python3 - "$R" <<'PY'
+import json,pathlib,sys
+a=pathlib.Path(sys.argv[1])/'.dev/attention'
+base={'schema':'cc-attention/1','event':'ask','variant':'ask','session':'forge-x','root':sys.argv[1],
+ 'session_id':'$7','session_created':'1700000000','pane_index':'0','role':'orchestrator',
+ 'emitted_at':'2020-01-01T00:00:00Z','mode':'session-scope'}
+for suffix in ('own','auth','pointer','app'):
+ (a/('ask-20200101T000000Z-'+suffix+'.json')).write_text(json.dumps({**base,'ask_id':'ask-20200101T000000Z-'+suffix}))
+(a/'dispatch-d1.json').write_text(json.dumps({'schema':'cc-dispatch/1','dispatch_id':'d1','sender':'seat','session':'forge-x','dispatched_at':'2020-01-01T00:01:00Z'}))
+(a/'payloads/d1.txt').write_text('owner chose B')
+PY
+env PATH="$WORK/fake-tmux-bin:$PATH" FAKE_ROOT="$R" TMUX_PANE=%1 \
+  "$FORGE" asks close ask-20200101T000000Z-own --root "$R" --note 'owner chose B' >/dev/null 2>&1; close_rc=$?
+env PATH="$WORK/fake-tmux-bin:$PATH" FAKE_ROOT="$R" TMUX_PANE=%1 \
+  "$FORGE" asks close ask-20200101T000000Z-own --root "$R" --note repeat >/dev/null 2>&1; repeat_rc=$?
+env PATH="$WORK/fake-tmux-bin:$PATH" FAKE_ROOT="$R" TMUX_PANE=%1 \
+  "$FORGE" asks close ask-missing --root "$R" --note none >/dev/null 2>&1; unknown_rc=$?
+env PATH="$WORK/fake-tmux-bin:$PATH" FAKE_ROOT="$R" TMUX_PANE=%1 \
+  "$FORGE" asks close ../bad --root "$R" --note bad >/dev/null 2>&1; bad_rc=$?
+env PATH="$WORK/fake-tmux-bin:$PATH" FAKE_ROOT="$R" FAKE_PANE=1 TMUX_PANE=%1 "$FORGE" asks close ask-20200101T000000Z-auth --root "$R" --note no >/dev/null 2>&1; auth_rc=$?
+env PATH="$WORK/fake-tmux-bin:$PATH" FAKE_ROOT="$R" TMUX_PANE=%1 \
+  "$FORGE" asks close ask-20200101T000000Z-pointer --root "$R" --note 'app reply' --dispatch d1 >/dev/null 2>&1; pointer_rc=$?
+APP_BL="$WORK/app-message.bridge"; : > "$APP_BL"
+FORGE_TMUX_LIST="$TSV" FORGE_BRIDGE_BIN="$STUB" BRIDGE_LOG="$APP_BL" \
+  "$FORGE" dispatch @forge-x "$(printf 'owner chose the indexed route\nrecord this ruling')" --allow-api-billing --sender seat >/dev/null 2>&1
+grep -q 'send' "$APP_BL" || bad "T-APP-MESSAGE-CLOSE-FLOW dispatch was not delivered to bridge"
+APP_DID=$(python3 - "$R" <<'PY'
+import glob,json,sys
+rows=[json.load(open(p)) for p in glob.glob(sys.argv[1]+'/.dev/attention/dispatch-*.json')]
+print(next(r['dispatch_id'] for r in rows if r.get('dispatch_id')!='d1'))
+PY
+)
+up asksclose "{\"prompt\":\"owner chose indexed [dispatch_id:$APP_DID]\"}" >/dev/null 2>&1
+test -f "$R/.dev/attention/ask-20200101T000000Z-app.json" || bad "T-APP-MESSAGE-CLOSE-FLOW dispatch-origin turn auto-closed ask"
+env PATH="$WORK/fake-tmux-bin:$PATH" FAKE_ROOT="$R" TMUX_PANE=%1 \
+  "$FORGE" asks close ask-20200101T000000Z-app --root "$R" --note 'owner chose indexed' --dispatch "$APP_DID" >/dev/null 2>&1; app_rc=$?
+python3 - "$R" "$ROOT" "$close_rc" "$repeat_rc" "$unknown_rc" "$bad_rc" "$auth_rc" "$pointer_rc" "$app_rc" "$APP_DID" <<'PY' \
+  && ok "T-ASKS-CLOSE, T-ASKS-CLOSE-AUTH, T-ASKS-CLOSE-POINTER, and T-APP-MESSAGE-CLOSE-FLOW" || bad "asks close/app flow"
+import json,pathlib,sys
+root=pathlib.Path(sys.argv[1]); repo=pathlib.Path(sys.argv[2]); codes=list(map(int,sys.argv[3:10])); did=sys.argv[10]
+assert codes==[0,3,4,2,2,0,0],codes
+a=root/'.dev/attention'; own=json.loads((a/'archive/ask-20200101T000000Z-own.json').read_text())
+pointer=json.loads((a/'archive/ask-20200101T000000Z-pointer.json').read_text())
+app=json.loads((a/'archive/ask-20200101T000000Z-app.json').read_text())
+assert own['closed']['via']=='asker_close' and own['closed']['note']=='owner chose B' and 'answer' not in own
+assert (a/'ask-20200101T000000Z-auth.json').exists()
+assert pointer['closed']['owner_message']['kind']=='dispatch' and pointer['closed']['owner_message']['dispatch_id']=='d1'
+assert pointer['closed']['owner_message']['payload_sha256'] and 'answer' not in pointer
+assert app['closed']['owner_message']['dispatch_id']==did and app['closed']['owner_message']['payload_sha256']
+assert 'answer' not in app
+turns=[json.load(open(p)) for p in (a/'turns').glob('turn.*.json')]
+assert any(t.get('origin')=='dispatch' and did in (t.get('dispatch_ids') or []) for t in turns)
+sys.path.insert(0,str(repo/'web/backend/src'))
+from forge_web.readers import open_asks
+assert not any(r.get('ask_id')=='ask-20200101T000000Z-app' for r in open_asks(str(root),'forge-x',1700000000))
+PY
+python3 - "$ROOT" <<'PY' && ok "T-NO-UNRECORDED-ASK-REMOVAL and T-NO-PHANTOM-ANSWER-ALL" || bad "ask close static audit"
+import pathlib,re,sys
+root=pathlib.Path(sys.argv[1]); files=[root/'bin/forge',root/'bin/forge-bridge',root/'bin/forge-cc-hook',root/'lib/forge_ask.py']
+for p in files:
+    text=p.read_text(); assert not re.search(r'(unlink|os\.remove|rm -f).*ask-\*',text),p
+lib=(root/'lib/forge_ask.py').read_text(); assert all(x not in lib for x in ('["answer"]','["answer_sha256"]','["answered_at"]'))
+forge=(root/'bin/forge').read_text(); asks=forge[forge.index('cmd_asks()'):forge.index('# ── ask (mini-spec 3)')]
+for text in (lib,forge,(root/'bin/forge-bridge').read_text(),(root/'bin/forge-cc-hook').read_text()):
+    assert 'os.remove(src)' not in text and 'os.unlink(src)' not in text and '.unlink(src)' not in text
+assert not re.search(r'find\s+"?\$adir"?[^\n]*-maxdepth\s+1[^\n]*ask-[^\n]*-delete',forge)
+assert not re.search(r'rm\s+-[^\n]*(?:\$src|\$\{src\})',forge)
+for token in ('only the asker may close this question','session-less ask: use Dismiss',
+              'dispatch evidence does not answer this ask','turn evidence does not answer this ask',
+              "{'CLOSED':0,'ALREADY_CLOSED':3,'UNKNOWN':4,'REFUSED':2}",'fire_watch_check'):
+    assert token in asks,token
+answer=forge[forge.index('# ── answer lifecycle'):forge.index("        IFS=$'\\t' read -r ans_mode")]
+assert answer.index('rec["answered_at"]') < answer.index('rec["closed"]') < answer.index('os.replace(_atmp, arch)')
+assert 'except Exception as ex:' in answer and 'recorded without close metadata' in answer
+PY
+
+echo "── T-ASKS-CLOSE-AUTH/POINTER and T-ASKS-DISMISS exhaustive guards ──"
+new_root askguards; mkdir -p "$R/.dev/attention/turns" "$R/.dev/attention/payloads" "$R/.dev/forge-tmp/callbacks"
+python3 - "$R" <<'PY'
+import json,pathlib,sys
+root=pathlib.Path(sys.argv[1]); a=root/'.dev/attention'
+base={'schema':'cc-attention/1','event':'ask','variant':'ask','root':str(root.resolve()),
+ 'session':'forge-x','session_id':'$7','session_created':'1700000000','pane_index':'0',
+ 'role':'orchestrator','emitted_at':'2020-01-01T00:01:00Z','mode':'session-scope'}
+rows={
+ 'other-session':{**base,'session':'forge-y'}, 'session-null':{**base,'session':None},
+ 'old-inc':{**base,'session_id':'$6','session_created':'1600000000'},
+ 'nonseat':base, 'dispatch-invalid':base, 'dispatch-missing':base,
+ 'turn-invalid':base, 'turn-missing':base, 'turn-injected':base, 'turn-other':base, 'turn-before':base,
+ 'dismiss-own':base, 'dismiss-null':{**base,'session':None},
+ 'dismiss-other':{**base,'session':'forge-y'},
+ 'dismiss-stage':{**base,'mode':'stage','slug':'s','stage':'coding'}}
+for suffix,record in rows.items():
+ aid='ask-20200101T000000Z-'+suffix; (a/(aid+'.json')).write_text(json.dumps({**record,'ask_id':aid}))
+(a/'dispatch-nonseat.json').write_text(json.dumps({'schema':'cc-dispatch/1','dispatch_id':'nonseat',
+ 'sender':'worker','session':'forge-x','dispatched_at':'2020-01-01T00:02:00Z'}))
+(a/'payloads/nonseat.txt').write_text('not owner evidence')
+(a/'dispatch-missing.json').write_text(json.dumps({'schema':'cc-dispatch/1','dispatch_id':'missing',
+ 'sender':'seat','session':'forge-x','dispatched_at':'2020-01-01T00:02:00Z'}))
+turnbase={'schema':'cc-orchestrator-turn/1','origin':'terminal','session':'forge-x','session_id':'$7',
+ 'session_created':'1700000000','started_at':'2020-01-01T00:02:00Z','prompt_sha256':'p'}
+for cid,extra in [('t20200101T000200000000Z-11111111',{'injected_by':'forge-bridge'}),
+ ('t20200101T000200000000Z-22222222',{'session':'forge-y'}),
+ ('t20200101T000000000000Z-33333333',{'started_at':'2020-01-01T00:00:00Z'})]:
+ payload='payloads/turn.'+cid+'.owner.txt'; (a/payload).write_text('words')
+ (a/'turns'/('turn.'+cid+'.json')).write_text(json.dumps({**turnbase,**extra,'capture_id':cid,'owner_payload':payload}))
+missing='t20200101T000200000000Z-44444444'
+(a/'turns'/('turn.'+missing+'.json')).write_text(json.dumps({**turnbase,'capture_id':missing,
+ 'owner_payload':'payloads/turn.'+missing+'.owner.txt'}))
+cb=root/'.dev/forge-tmp/callbacks/s.coding.BLOCKED.json'; cb.write_text('{"status":"BLOCKED"}\n')
+PY
+guard_rcs=""
+for spec in \
+  'ask-20200101T000000Z-other-session --note no' \
+  'ask-20200101T000000Z-session-null --note no' \
+  'ask-20200101T000000Z-old-inc --note no' \
+  'ask-20200101T000000Z-nonseat --note no --dispatch nonseat' \
+  'ask-20200101T000000Z-dispatch-invalid --note no --dispatch ../bad' \
+  'ask-20200101T000000Z-dispatch-missing --note no --dispatch missing' \
+  'ask-20200101T000000Z-turn-invalid --note no --owner-turn ../bad' \
+  'ask-20200101T000000Z-turn-missing --note no --owner-turn t20200101T000200000000Z-44444444' \
+  'ask-20200101T000000Z-turn-injected --note no --owner-turn t20200101T000200000000Z-11111111' \
+  'ask-20200101T000000Z-turn-other --note no --owner-turn t20200101T000200000000Z-22222222' \
+  'ask-20200101T000000Z-turn-before --note no --owner-turn t20200101T000000000000Z-33333333'; do
+  set -- $spec; rc=0
+  env PATH="$WORK/fake-tmux-bin:$PATH" FAKE_ROOT="$R" TMUX_PANE=%1 \
+    "$FORGE" asks close "$@" --root "$R" >/dev/null 2>&1 || rc=$?
+  guard_rcs="$guard_rcs $rc"
+done
+refused_out=$(env PATH="$WORK/fake-tmux-bin:$PATH" FAKE_ROOT="$R" TMUX_PANE=%1 \
+  "$FORGE" asks close ask-20200101T000000Z-other-session --note no --root "$R" 2>&1) || true
+before_cb=$(shasum -a 256 "$R/.dev/forge-tmp/callbacks/s.coding.BLOCKED.json" | awk '{print $1}')
+for suffix in own null other; do
+  "$FORGE" asks dismiss "ask-20200101T000000Z-dismiss-$suffix" --root "$R" --by app \
+    --viewer-session viewer-x --request-id "req-$suffix" --reason settled >/dev/null 2>&1 || bad "dismiss $suffix"
+done
+stage_out=$("$FORGE" asks dismiss ask-20200101T000000Z-dismiss-stage --root "$R" --by app \
+  --viewer-session viewer-x --request-id req-stage --reason settled 2>&1) || bad "dismiss stage"
+after_cb=$(shasum -a 256 "$R/.dev/forge-tmp/callbacks/s.coding.BLOCKED.json" | awk '{print $1}')
+python3 - "$R" "$guard_rcs" "$before_cb" "$after_cb" "$stage_out" "$refused_out" <<'PY' \
+  && ok "T-ASKS-CLOSE-AUTH/POINTER and T-ASKS-DISMISS exhaustive" || bad "ask guard/dismiss exhaustive"
+import json,pathlib,sys
+root=pathlib.Path(sys.argv[1]); assert [int(v) for v in sys.argv[2].split()]==[2]*11
+assert sys.argv[3]==sys.argv[4]
+assert 'stays blocked' in sys.argv[5]
+assert 'REFUSED: ask-20200101T000000Z-other-session — only the asker may close this question' in sys.argv[6]
+assert 'closed by only the asker' not in sys.argv[6]
+for suffix,ask_session in [('own','forge-x'),('null',None),('other','forge-y'),('stage','forge-x')]:
+ r=json.loads((root/'.dev/attention/archive'/('ask-20200101T000000Z-dismiss-'+suffix+'.json')).read_text())
+ assert r['closed']['via']=='app_dismiss' and r['closed']['ask_session']==ask_session
+ assert r['closed']['actor']['session']=='viewer-x' and r['closed']['request_id']=='req-'+suffix
+PY
+
+echo "── T-ASKS-LIST archived control and empty root ──"
+LISTROOT="$WORK/list-controls"; mkdir -p "$LISTROOT/.dev/attention/archive" "$LISTROOT/.claude"
+printf 'project: test\n' > "$LISTROOT/.claude/forge-project.yml"
+printf '{"ask_id":"ask-open","role":"worker","mode":"session-scope"}\n' > "$LISTROOT/.dev/attention/ask-open.json"
+printf '{"ask_id":"ask-closed","closed":{"via":"cli_dismiss"}}\n' > "$LISTROOT/.dev/attention/archive/ask-closed.json"
+list_text=$("$FORGE" asks list --root "$LISTROOT")
+{ printf '%s' "$list_text" | grep -q 'ask-open' && ! printf '%s' "$list_text" | grep -q 'ask-closed'; } \
+  && ok "T-ASKS-LIST excludes archive" || bad "T-ASKS-LIST archive control"
+EMPTYROOT="$WORK/list-empty"; mkdir -p "$EMPTYROOT/.dev/attention" "$EMPTYROOT/.claude"; printf 'project: test\n' > "$EMPTYROOT/.claude/forge-project.yml"
+[ "$("$FORGE" asks list --root "$EMPTYROOT")" = 'no open questions' ] && ok "T-ASKS-LIST empty" || bad "T-ASKS-LIST empty"
+
+echo "── T-ASK-FAILOPEN: preserve baseline rc and warning prefixes ──"
+BASEKIT="$WORK/baseline-1768277"; mkdir -p "$BASEKIT/bin"
+git -C "$ROOT" show 1768277:bin/forge > "$BASEKIT/bin/forge"; chmod +x "$BASEKIT/bin/forge"
+failopen_run(){
+  local binary="$1" root="$2" kind="$3" err="$4" rc=0
+  case "$kind" in
+    bridge)
+      mkdir -p "$root/.dev/proposals/failopen"
+      printf 'entries:\n  - timestamp: "2026-01-01T00:00:00Z"\n    stage: coding\n    to: codex-a\n    response: null\n' > "$root/.dev/proposals/failopen/forge-log.yml"
+      TMUX_SESSION=forge-x FORGE_BRIDGE_BIN=/bin/false "$binary" ask --root "$root" --slug failopen --stage coding --worker codex-a 'which route' >/dev/null 2>"$err" || rc=$? ;;
+    unwritable)
+      mkdir -p "$root/.dev/attention"; chmod 500 "$root/.dev/attention"
+      TMUX_SESSION=forge-x FORGE_BRIDGE_BIN=/bin/true "$binary" ask --root "$root" --session-scope 'which route' >/dev/null 2>"$err" || rc=$? ;;
+    notmux)
+      env -u TMUX_SESSION -u TMUX -u TMUX_PANE FORGE_BRIDGE_BIN=/bin/true "$binary" ask --root "$root" 'which route' >/dev/null 2>"$err" || rc=$? ;;
+  esac
+  printf '%s' "$rc"
+}
+for kind in bridge unwritable notmux; do
+  broot="$WORK/failopen-base-$kind"; croot="$WORK/failopen-candidate-$kind"
+  mkdir -p "$broot" "$croot"; git -C "$broot" init -q; git -C "$croot" init -q
+  brc=$(failopen_run "$BASEKIT/bin/forge" "$broot" "$kind" "$WORK/failopen-base-$kind.err")
+  crc=$(failopen_run "$FORGE" "$croot" "$kind" "$WORK/failopen-candidate-$kind.err")
+  bprefix=$(sed -n '1,2p' "$WORK/failopen-base-$kind.err" | sed -E "s#$broot#<root>#g; s/ask-[A-Za-z0-9._-]+/<ask>/g")
+  cprefix=$(sed -n '1,2p' "$WORK/failopen-candidate-$kind.err" | sed -E "s#$croot#<root>#g; s/ask-[A-Za-z0-9._-]+/<ask>/g")
+  if [ "$kind" = unwritable ]; then
+    bprefix=$(tail -1 "$WORK/failopen-base-$kind.err"; grep -o '^[A-Za-z]*Error' "$WORK/failopen-base-$kind.err")
+    cprefix=$(tail -1 "$WORK/failopen-candidate-$kind.err"; grep -o '^[A-Za-z]*Error' "$WORK/failopen-candidate-$kind.err")
+  fi
+  { { [ "$kind" = unwritable ] || [ "$brc" -eq 0 ]; } \
+    && [ "$crc" = "$brc" ] && [ "$cprefix" = "$bprefix" ]; } \
+    && ok "T-ASK-FAILOPEN $kind" || bad "T-ASK-FAILOPEN $kind base=$brc candidate=$crc"
+done
 echo "═══ PASS: $PASS  FAIL: $FAIL ═══"; [ "$FAIL" -eq 0 ]
