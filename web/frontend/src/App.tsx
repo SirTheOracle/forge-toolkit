@@ -13,6 +13,7 @@ import { useTheme } from "./hooks/useTheme";
 import { useSessionDetails } from "./hooks/useSessionDetails";
 import { loadTargets, saveTargets } from "./hooks/useReplyTarget";
 import { buildInbox, defaultSelection, intentOpen, needCount, nextNeedsYou } from "./inbox";
+import { loadShowTest, saveShowTest, testCount, visibleFleet } from "./visibility";
 
 interface Intent {
   owner: string; ownerLabel?: string; action: string; body: ActionBody; instance: string;
@@ -50,7 +51,13 @@ export default function App() {
   const [spawnOpen, setSpawnOpen] = useState(false);
   const theme = useTheme();
   const fleet = useQuery({ queryKey: ["fleet"], queryFn: getFleet, refetchInterval: 1000 });
-  const snapshot = fleet.data;
+  // Test sessions are hidden here, once; everything below reads the visible fleet except the
+  // lookups that must find any live session (recovery, receipts, a just-launched session).
+  const [showTest, setShowTest] = useState(loadShowTest);
+  useEffect(() => { saveShowTest(showTest); }, [showTest]);
+  const allSessions = fleet.data;
+  const snapshot = useMemo(() => visibleFleet(allSessions, showTest), [allSessions, showTest]);
+  const tests = testCount(allSessions);
   const details = useSessionDetails(snapshot, selected);
   const settled = details.settled;
   const update = useCallback((owner: string, change: Partial<Intent>, requestId?: string) => {
@@ -148,11 +155,11 @@ export default function App() {
       setDrafts(old => { if (!(dk in old)) return old; const next = { ...old }; delete next[dk]; return next; });
       setDraftRevs(old => ({ ...old, [dk]: sentRev }));
     }
-    void submit({ owner: selected, ownerLabel: snapshot.sessions.find(s=>s.identity.key===selected)?.identity.name ?? selected, action, instance: snapshot.server_instance,
+    void submit({ owner: selected, ownerLabel: (allSessions ?? snapshot).sessions.find(s=>s.identity.key===selected)?.identity.name ?? selected, action, instance: snapshot.server_instance,
       ...(reply ? { draftKey: dk, draftRevision: sentRev } : {}),
       body: { ...body, request_id: requestId, revision: snapshot.revision, expected_server_instance: snapshot.server_instance } });
     return requestId;
-  }, [selected, snapshot, submit, draftRevs]);
+  }, [selected, snapshot, allSessions, submit, draftRevs]);
   // A manual selection cancels a pending "Send and next".
   const select = useCallback((key: string) => { setAdvance(null); setSelected(key); }, []);
   // "Send and next" when at least one OTHER Needs-you row is not covered, whichever group the
@@ -200,9 +207,9 @@ export default function App() {
     const named = (r.state === "exited" && (c.spawn_result === "spawned" || c.spawn_result === "partial"))
       || (r.state === "refused" && c.spawn_result === "already_running");
     if (!named || !c.launch_session || !c.launch_root) return;
-    const found = snapshot.sessions.find(s => s.identity.name === c.launch_session && s.identity.root === c.launch_root);
+    const found = (allSessions ?? snapshot).sessions.find(s => s.identity.name === c.launch_session && s.identity.root === c.launch_root);
     if (found) { setSelected(found.identity.key); update("spawn", { uncertain: true }); }
-  }, [snapshot, spawn, update]);
+  }, [snapshot, allSessions, spawn, update]);
   const count = rows ? needCount(rows) : 0;
   const selectedDetail = details.selectedDetail;
   const boardOk = Boolean(snapshot && snapshot.board.collection_state === "ok" && !snapshot.board.stale
@@ -235,9 +242,14 @@ export default function App() {
       {fleet.isError && <p role="status">Backend unreachable; cached data is stale.</p>}
       {snapshot && !boardOk && <p role="status">Board: {snapshot.board.collection_state} · last successful read {snapshot.board.last_success_age_s === null ? "never" : `${Math.floor(snapshot.board.last_success_age_s)}s ago`}. {snapshot.board.unavailable_reason} {snapshot.board.stale && "Source heartbeat stale."}</p>}
       {Object.values(intents).filter(i => i.owner !== "spawn" && i.owner !== selected
-        && (pending(i) || i.uncertain) && !snapshot?.sessions.some(s => s.identity.key === i.owner))
+        && (pending(i) || i.uncertain) && !allSessions?.sessions.some(s => s.identity.key === i.owner))
         .map(i => <button key={i.owner} onClick={() => select(i.owner)}>Recover operation for {i.ownerLabel ?? i.owner}</button>)}
       <div className="fleet-list">
+        {tests > 0 && <p className="test-toggle">
+          <button type="button" className="link" aria-pressed={showTest} onClick={() => setShowTest(v => !v)}>
+            {showTest ? "Hide test sessions" : `Show ${tests} test session${tests === 1 ? "" : "s"}`}
+          </button>
+        </p>}
         <Inbox fleet={snapshot ?? null} rows={rows} selected={selected} onSelect={select} projectNames={projectNames(snapshot)} />
         <ProjectsPanel fleet={snapshot ?? null} selected={selected} onSelect={select}
           onStartIn={id => { setProjectId(id); setSpawnOpen(true); }} onChanged={() => { void fleet.refetch(); }} />

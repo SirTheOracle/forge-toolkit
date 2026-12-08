@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from forge_web import config as config_module
+from forge_web import ephemeral as ephemeral_module
 from forge_web.config import BASE_PATH, Config
 
 MARKER = "forge-web-contract/1"
@@ -68,6 +69,13 @@ class Checkout:
         self.tmux_tsv.write_text(
             "".join("%s\t%s\t%s\t%s\n" % row for row in rows)
         )
+
+
+@pytest.fixture(autouse=True)
+def _no_ephemeral_roots(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every hermetic fixture lives under the system temp dir, which production classifies as a
+    test-fixture root. Tests opt back in explicitly (see test_ephemeral.py)."""
+    monkeypatch.setattr(ephemeral_module, "temp_prefixes", lambda: ())
 
 
 @pytest.fixture

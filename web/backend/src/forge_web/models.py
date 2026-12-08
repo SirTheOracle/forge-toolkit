@@ -84,6 +84,8 @@ class SessionIdentity(Strict):
     repo_alias: str | None = None
     repo_id: str | None = None
     has_dev: bool = True
+    #: Rooted in a system temp location (a test fixture); hidden from the fleet by default.
+    ephemeral: bool = False
 
 
 # ── stage projection ─────────────────────────────────────────────────────────

@@ -50,6 +50,7 @@ from .models import (
     ProjectsView,
 )
 from . import directories as directories_lib
+from . import ephemeral as ephemeral_lib
 from . import orchestrator
 from . import projects as projects_lib
 from .handles import HandleError
@@ -561,6 +562,7 @@ class Collector:
             key=key, name=session.name, root=session.root, session_id=session.session_id,
             created=session.created, label=label, label_source=LabelSource(label_source),
             repo_alias=alias, repo_id=repo_id, has_dev=session.has_dev,
+            ephemeral=ephemeral_lib.is_ephemeral_root(session.root),
         )
 
         statuses: list[SourceStatus] = []

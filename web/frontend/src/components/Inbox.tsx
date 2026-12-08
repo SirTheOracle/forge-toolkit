@@ -22,8 +22,14 @@ export function InboxRow({ row, selected, onSelect, project }: RowProps) {
     named ? card.identity.label : null,
     named && card.identity.label_source === "root_basename" && card.identity.repo_alias ? `repo: ${card.identity.repo_alias}` : null,
     project ? `project: ${project}` : null,
+    card.identity.ephemeral ? "test session" : null,
   ].filter(Boolean).join(" · ");
-  const tag = project ? <span className="row-project">{project}</span> : null;
+  const tag = (
+    <>
+      {card.identity.ephemeral && <span className="row-project row-test" title="Rooted in a temp directory (a test fixture)">test</span>}
+      {project && <span className="row-project">{project}</span>}
+    </>
+  );
   const suffixes = (
     <>
       {row.group === "needs" && row.more > 0 && <span className="row-more"> · +{row.more} more</span>}
