@@ -47,7 +47,8 @@ export function Receipt({ receipt }: { receipt: OperationReceipt }) {
   const c = receipt.components;
   const busy = receipt.state === "queued" || receipt.state === "running";
   const clean = receipt.state === "exited" && receipt.rc === 0 && c.delivered !== false
-    && c.cleanup !== "failed" && !c.offers_redispatch && !receipt.uncertainty;
+    && c.cleanup !== "failed" && !c.offers_redispatch && !receipt.uncertainty
+    && c.spawn_result !== "refused_reuse";
   const tone = busy ? "busy" : clean ? "ok" : "warn";
   const label = ACTION_LABEL[receipt.action] ?? receipt.action;
   const verdict = busy ? "in progress…"

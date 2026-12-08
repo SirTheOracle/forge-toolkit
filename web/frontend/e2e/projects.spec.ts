@@ -73,3 +73,16 @@ test("a project is browsed to, started twice, resumed by name and deleted withou
   expect(existsSync(firstRoot)).toBe(true);
   expect(existsSync(resolve(FIXTURE, "fixture", ".git"))).toBe(true);
 });
+
+// C9: a dirty project directory never blocks a launch; the UI reports it.
+test("a dirty project directory starts the worktree anyway and reports it", async ({ page }) => {
+  test.setTimeout(60_000);
+  alterFixture({ source_tracked_dirty: true });
+  await page.goto("/");
+  await addFixtureProject(page);
+  const project = page.getByRole("group", { name: "Project fixture" });
+  await project.getByRole("button", { name: "Start session in fixture" }).click();
+  await page.getByRole("button", { name: "Start session", exact: true }).click();
+  await expect(page.getByText(/Uncommitted changes in the project directory were not carried into the worktree\./)).toBeVisible({ timeout: 15_000 });
+  await expect(project.getByRole("button", { name: /^Open fixture-1 · fixture-fixture-1 · worktree/ })).toBeVisible({ timeout: 15_000 });
+});

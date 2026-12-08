@@ -94,6 +94,7 @@ it("refused_reuse and a wrong root select nothing",async()=>{
  fireEvent.click(screen.getByRole("button",{name:/^a · /}));
  fireEvent.click(screen.getByRole("button",{name:"Start session"}));
  await screen.findByText("A session was already there; nothing new was started.");
+ expect(screen.getByText("New session: check the result")).toBeInTheDocument(); // F-2: refused_reuse is not rendered as "done"
  expect(screen.getByRole("button",{name:/^b · /})).toHaveAttribute("aria-pressed","false");
  vi.mocked(api.getOperation).mockResolvedValue(launched("spawned",{summary:"elsewhere"},{launch_session:"b",launch_root:"/somewhere-else"}));
  fireEvent.click(screen.getByRole("button",{name:"Start session"}));await screen.findByText("elsewhere");

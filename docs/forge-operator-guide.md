@@ -1424,6 +1424,10 @@ guarantee — it is not one:
 
 A local browser view of every live session, with messaging, answering, park/resolve, ack,
 spawn, pause and stop. It renders `.dev/` and invokes the same commands you would type. It is
+a layer: no database, no scheduler, no second source of truth. Full detail in `web/README.md`.
+Sessions are started from saved **projects** — a name plus a Git directory chosen in a folder
+browser — and every start gets its own worktree; deleting a project removes only its Command
+Center entry (`web/README.md` § Projects).
 
 ```bash
 python3 -m pip install -e 'web/backend[test]'

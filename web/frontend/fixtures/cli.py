@@ -184,7 +184,8 @@ if args[:2] == ['worktree', 'ensure']:
         raise SystemExit(4)
     if '--dry-run' in args:
         print(f'PLAN worktree={wt}\nPLAN branch=forge/{session}\nPLAN base_ref=main\nPLAN base_sha=fixture')
-        print('PLAN divergence tracked_dirty=no untracked=%d ahead=0' % int(state.get('source_untracked', 0)))
+        print('PLAN divergence tracked_dirty=%s untracked=%d ahead=0' % (
+            'yes' if state.get('source_tracked_dirty') else 'no', int(state.get('source_untracked', 0))))
         raise SystemExit
     if not registered:
         meta.mkdir(parents=True, exist_ok=True); wt.mkdir(parents=True, exist_ok=True)
