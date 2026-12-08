@@ -137,6 +137,35 @@ describe("StageLine and SummaryStrip", () => {
     expect(screen.getByText(/2 background tasks still running/)).toBeInTheDocument();
   });
 
+  it("F-036: the waiting-for-you background note has a space before its leading dot", () => {
+    const d = detail({ stage: { ...stage, session_pending_stage: null }, orchestrator: orch({
+      state: "waiting_owner", activity: "Waiting for your reply · 1 background task still running.",
+      live: { ...orch().summary.live, state: "waiting_owner",
+              line: "Waiting for your reply · 1 background task still running." } }) });
+    const { container } = render(<StageLine view={d.orchestrator} stage={d.stage} />);
+    expect(container.textContent).toContain("Waiting for you · 1 background task still running");
+  });
+
+  it("F-034 (retry pass): the untracked-background limit stays visible even when a stage progress text exists (C6)", () => {
+    // Ported from .dev/qa/orchestrator-live-activity/retry/evidence/synth-C/qa-c-limit.test.tsx.txt
+    const limit = "Idle · last turn complete · a background command is not tracked · implementation returned, not yet picked up.";
+    const d = detail({ stage: { ...stage, session_pending_stage: "coding" }, orchestrator: orch({
+      state: "idle", activity: limit,
+      live: { ...orch().summary.live, state: "idle", line: limit, kind: "none", observed_by: "records" },
+      progress: { phase: "returned", text: "coding returned · stage result pending", slug: "alpha",
+                  stage: "coding", worker: "codex-a", started_at: null, source_at: null, fresh: true } }) });
+    const { container } = render(<StageLine view={d.orchestrator} stage={d.stage} />);
+    expect(container.textContent).toContain("a background command is not tracked");
+  });
+
+  it("control (F-034): the limit is shown as before when there is no stage progress text", () => {
+    const limit = "Idle · last turn complete · a background command is not tracked · implementation returned, not yet picked up.";
+    const d = detail({ orchestrator: orch({ state: "idle", activity: limit,
+      live: { ...orch().summary.live, state: "idle", line: limit, kind: "none", observed_by: "records" } }) });
+    const { container } = render(<StageLine view={d.orchestrator} stage={d.stage} />);
+    expect(container.textContent).toContain("a background command is not tracked");
+  });
+
   it("shows the unconfirmed wording and falls back to the activity sentence", () => {
     const d = detail({ orchestrator: orch({ state: "unknown", activity: "Turn started at 10:04 · current activity unconfirmed." }) });
     render(<><StageLine view={d.orchestrator} stage={d.stage} /><SummaryStrip detail={d} /></>);

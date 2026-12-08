@@ -291,6 +291,63 @@ class LiveActivityHookTests(unittest.TestCase):
             "tool_use_id": "p1", "tool_input": {"file_path": "a.py"}, "tool_response": {}})
         self.assertEqual(self.live()["tools_open"], [])
 
+    # --- F-031: harness input absorbed into a RUNNING turn must not blank live.turn/tools_open --
+
+    def test_midturn_notification_does_not_blank_the_open_turn(self):
+        self.prompt()
+        self.run_hook("pretooluse", {"session_id": "native", "tool_name": "Bash",
+                                     "tool_use_id": "m1", "tool_input": {"command": "make all"}})
+        before = self.live()["turn"]
+        self.run_hook("userpromptsubmit", {"session_id": "native",
+            "prompt": self.NOTE % ("bg-mid", "bg-mid", "Background command done")})
+        live = self.live()
+        self.assertEqual(live["turn"], before)
+        self.assertEqual([x["id"] for x in live["tools_open"]], ["m1"])
+
+    def test_midturn_all_harness_tags_keep_the_open_tool(self):
+        for tag, text in (
+                ("task-notification", self.NOTE % ("x1", "x1", "done")),
+                ("agent-message", "<agent-message>\nchild says hi\n</agent-message>"),
+                ("system-reminder", "<system-reminder>\nnote\n</system-reminder>"),
+                ("local-command", "<local-command-stdout>ok</local-command-stdout>")):
+            self.prompt()
+            self.run_hook("pretooluse", {"session_id": "native", "tool_name": "Bash",
+                                         "tool_use_id": "p1", "tool_input": {"command": "sleep 300"}})
+            self.run_hook("userpromptsubmit", {"session_id": "native", "prompt": text})
+            live = self.live()
+            self.assertEqual([x["id"] for x in live["tools_open"]], ["p1"], tag)
+            self.assertIsNotNone(live["turn"], tag)
+            self.run_hook("stop", {"session_id": "native", "last_assistant_message": "x"})
+
+    def test_idle_notification_still_opens_its_own_turn(self):
+        # Control: the F-031 fix above must not touch the already-working idle-notification path
+        # (the orchestrator was Stopped, so no turn is open/authorized when the notification
+        # arrives — it must still open a fresh Working turn, not be swallowed as mid-turn input).
+        self.prompt()
+        self.run_hook("stop", {"session_id": "native", "last_assistant_message": "started"})
+        self.run_hook("userpromptsubmit", {"session_id": "native",
+            "prompt": self.NOTE % ("bg7", "bg7", "done")})
+        live = self.live()
+        self.assertIsNotNone(live["turn"])
+        self.assertEqual(live["tools_open"], [])
+
+    # --- F-033: the recorded pane id is refreshed on every prompt, for a resumed session that ---
+    # --- continues in a REPLACEMENT pane 0 (same root, session and native id) -------------------
+
+    def test_tmux_pane_is_refreshed_on_every_prompt(self):
+        self.prompt()
+        self.run_hook("pretooluse", {"session_id": "native", "tool_name": "Bash",
+                                     "tool_use_id": "a1", "tool_input": {"command": "ls"}})
+        self.run_hook("posttooluse", {"session_id": "native", "tool_name": "Bash",
+                                      "tool_use_id": "a1", "tool_input": {"command": "ls"},
+                                      "tool_response": {}})
+        self.run_hook("stop", {"session_id": "native", "last_assistant_message": "done"})
+        self.assertEqual(self.live()["tmux_pane"], "%1")
+        env = {**self.env, "TMUX_PANE": "%64"}            # pane 0 replaced; same root/session/native id
+        self.assertEqual(self.run_hook("userpromptsubmit",
+            {"prompt": "continue", "session_id": "native"}, env).returncode, 0)
+        self.assertEqual(self.live()["tmux_pane"], "%64")
+
     # --- F-013: an expired in-flight entry is not sticky past the next completed turn ----------
 
     def test_expiry_is_not_sticky_past_the_next_completed_turn(self):

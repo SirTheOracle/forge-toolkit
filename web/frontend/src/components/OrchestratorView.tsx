@@ -44,7 +44,9 @@ export function StageLine({ view, stage, generatedAt }: {
   // computed — never prefer it over a worker/stage's own progress text when one exists.
   const genericLive = (live.observed_by === "none" || live.observed_by === "records")
     && (live.kind === "model" || live.kind === "none");
-  const preferProgress = genericLive && Boolean(s.progress);
+  // F-034: a generic live line that nonetheless carries the accepted-limit detail (idleDetail)
+  // must still be shown, even when a stage progress text also exists to compete with it (C6).
+  const preferProgress = genericLive && Boolean(s.progress) && !idleDetail;
   const liveState = (s.state === "working" || s.state === "waiting_work"
     || (s.state === "unknown" && live.unknown_reason !== null) || idleDetail) && !preferProgress;
   const liveLine = idleDetail
@@ -64,7 +66,8 @@ export function StageLine({ view, stage, generatedAt }: {
         <>
           {progress && <span title={source ? `Source: ${source[1]}` : undefined}> · {progress}</span>}
           {s.progress && !s.progress.fresh && <span> · not recently confirmed</span>}
-          {waitingBgNote && <span>{waitingBgNote[0]}</span>}
+          {/* F-036: the match starts at "·" with no leading space; add the one "Waiting for you" needs. */}
+          {waitingBgNote && <span> {waitingBgNote[0]}</span>}
         </>
       )}
       {s.evidence !== "exact" && (

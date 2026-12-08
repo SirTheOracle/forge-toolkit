@@ -808,9 +808,9 @@ def _describe_live(pub: Published, progress: StageProgress | None, *, now: float
         return OrchestratorActivity(state="waiting_terminal", line=fallback_line[:240],
                                     observed_by="records", observed_at=live.get("updated_at"))
     newest = tools[-1] if tools else None
-    bridge_wait = bool(newest and str(newest.get("tool")) == "Bash"
-                       and "forge-bridge wait" in str(newest.get("summary") or "")
-                       and progress and progress.phase == "running"
+    bridge_wait_tool = bool(newest and str(newest.get("tool")) == "Bash"
+                            and "forge-bridge wait" in str(newest.get("summary") or ""))
+    bridge_wait = bool(bridge_wait_tool and progress and progress.phase == "running"
                        and now - (_epoch(progress.started_at) or now) <= STAGE_WAIT_MAX_S)
     # F-028: a foreground Agent/Task call may run far longer than an ordinary tool before its own
     # PostToolUse; a child's tool events refresh it where they carry agent_id (see the hook), but
@@ -866,7 +866,14 @@ def _describe_live(pub: Published, progress: StageProgress | None, *, now: float
                                     in_flight_count=len(inflight))
     if open_turn and counts_as_work:
         reason = "pane_gone" if pane_gone else "agent_exited" if agent_exited else "silent"
-        if agent_tool and not pane_gone and not agent_exited:
+        if bridge_wait_tool and not pane_gone and not agent_exited and progress and progress.phase == "running":
+            # F-002 remainder: an open `forge-bridge wait` tool call past its own staleness cap
+            # must keep naming the worker and stage, the same treatment the STOPPED case already
+            # gives it below, instead of dropping to the generic "no longer confirmed" line.
+            age_s = now - (_epoch(progress.started_at) or now)
+            line = ("Waiting on %s for %s · started %s · not recently confirmed" %
+                    (progress.worker or "a worker", progress.stage or "the stage", _ago(age_s)))
+        elif agent_tool and not pane_gone and not agent_exited:
             # F-028: same treatment F-002 got for a worker-stage wait past its ceiling — keep
             # naming the running agent, marked unconfirmed, instead of losing the name entirely.
             line = "Running an agent: %s · not recently confirmed" % str(newest.get("summary") or "agent")

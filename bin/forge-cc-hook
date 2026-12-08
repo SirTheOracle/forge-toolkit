@@ -729,12 +729,25 @@ def update_live(ev, capture_id=None, final_body=None):
             # F-013: a new prompt is itself proof the session is alive; forget any earlier expiry.
             live['inflight_expired'] = 0
             rec = read_turn(capture_id) if capture_id else None
-            live['turn'] = ({'capture_id': capture_id, 'origin': rec.get('origin'),
-                             'harness_tag': next((tag for tag in WORK_HARNESS_TAGS
-                                                  if prompt.lstrip().startswith('<' + tag)), None),
-                             'started_at': rec.get('started_at'), 'state': rec.get('state')}
-                            if rec else None)
-            live['tools_open'] = []
+            if rec is None and open_authorized:
+                # F-031: a queued task-notification/agent-message/system-reminder/local-command
+                # that arrives while the owner turn is still RUNNING is absorbed into it by the
+                # provider (HARNESS_MIDTURN_SAME_TURN) — turn_prompt opened no new turn (no
+                # capture id came back), so the already-open turn and its tools_open must stay as
+                # they are, not be blanked to None/[] as if the turn had ended.
+                pass
+            else:
+                live['turn'] = ({'capture_id': capture_id, 'origin': rec.get('origin'),
+                                 'harness_tag': next((tag for tag in WORK_HARNESS_TAGS
+                                                      if prompt.lstrip().startswith('<' + tag)), None),
+                                 'started_at': rec.get('started_at'), 'state': rec.get('state')}
+                                if rec else None)
+                live['tools_open'] = []
+            # F-033: a resumed session can continue in a REPLACEMENT pane 0 (the native session id
+            # is unchanged); refresh the recorded pane id on every prompt so the collector's
+            # pane-id lookup (F-014/F-017) does not keep pointing at a pane that is gone for good.
+            if os.environ.get('TMUX_PANE'):
+                live['tmux_pane'] = os.environ['TMUX_PANE']
         elif ev == 'pretooluse':
             _ingest_transcript(live)
             # F-016: a failed/denied tool never gets its own PostToolUse (G0 M11) and can be left

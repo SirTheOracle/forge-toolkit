@@ -404,6 +404,36 @@ def test_a_notification_started_turn_is_working(root, tmp_path, prompt, expected
     assert summary.live.state == expected
 
 
+@pytest.mark.parametrize("prompt", [
+    "<task-notification>\n<task-id>bg-mid</task-id>\n<status>completed</status>\n<summary>done</summary>\n</task-notification>",
+    "<agent-message>child says hi</agent-message>",
+    "<system-reminder>note</system-reminder>",
+    "<local-command-stdout>ok</local-command-stdout>",
+])
+@pytest.mark.parametrize("with_tool", [True, False])
+def test_midturn_harness_input_does_not_blank_the_running_turn(root, tmp_path, prompt, with_tool):
+    # F-031 (retry pass): a task-notification/agent-message/system-reminder/local-command queued
+    # while the owner turn is RUNNING is absorbed into it by the provider (turn_prompt returns no
+    # capture id); the live record's turn and tools_open must survive, with or without a tool
+    # already open when it arrives. Real hook, real projection; provider stays "unknown".
+    _hook(root, tmp_path, "userpromptsubmit", {"prompt": "build and test", "session_id": "native"})
+    if with_tool:
+        _hook(root, tmp_path, "pretooluse", {"session_id": "native", "tool_name": "Bash",
+                                             "tool_use_id": "m1", "tool_input": {"command": "make all"}})
+    _hook(root, tmp_path, "userpromptsubmit", {"prompt": prompt, "session_id": "native"})
+    index = orchestrator.ConversationIndex(session=sess(root))
+    pub = None
+    for _ in range(3):
+        pub = index.refresh()
+    assert pub.open_turn is not None and pub.open_turn.get("origin") == "terminal"
+    summary = lview(pub, time.time()).summary
+    assert summary.state == "working"
+    if with_tool:
+        assert "make all" in summary.live.line
+    else:
+        assert summary.live.line == "Thinking or writing"
+
+
 # -- acceptance: stopped with a worker stage pending → waiting on that worker and stage -------
 
 
@@ -440,6 +470,23 @@ def test_a_stage_wait_past_the_ceiling_keeps_naming_the_worker_and_stage(root):
     assert s.state == "waiting_work"
     assert "not recently confirmed" in s.live.line
     assert "is running" not in s.live.line and "not confirmed running" not in s.live.line
+
+
+def test_an_open_bridge_wait_past_the_ceiling_keeps_naming_the_worker_and_stage(root):
+    # F-002 remainder (retry pass): the fix above only covered the STOPPED case. An open turn
+    # with a `forge-bridge wait` tool call running past STAGE_WAIT_MAX_S fell through to the
+    # generic "Current activity is no longer confirmed." instead of naming worker and stage.
+    c = turn(root, 1, state="working", owner="go", started=0)
+    current(root, c)
+    live_record(root, c, last=0,
+                tools=[tool(summary="forge-bridge wait alpha implementation", started=0)])
+    _, pub = build(root)
+    late = at(0) + orchestrator.STAGE_WAIT_MAX_S + 60
+    s = lview(pub, late, facts=pending(slug="alpha", stage="implementation"),
+             feed=[event("DISPATCH", 50, slug="alpha", stage="implementation", worker="claude-opus")]).summary
+    assert s.state == "unknown"
+    assert "not recently confirmed" in s.live.line
+    assert "claude-opus" in s.live.line and "implementation" in s.live.line
 
 
 # -- acceptance: the agent left its pane → unknown, never Working ------------------------------
@@ -685,7 +732,11 @@ def test_a_second_windows_pane_zero_does_not_shadow_the_orchestrators(checkout, 
 # -- P9: changed sessions are projected first; the bounded rotation still reaches everyone ----
 
 
-def test_changed_sessions_are_projected_first(checkout, root, monkeypatch):
+def test_changed_sessions_are_projected_within_two_ticks_with_refresh_feed_true(checkout, root, monkeypatch):
+    # F-015 (retry pass): "changed first" reordering is gone (it starved sessions past its cap
+    # and could skip a quiet session forever — see retry/issues.md and
+    # test_every_session_is_refreshed_within_the_base_bound). A changed session no longer jumps
+    # the rotation, but the bounded rotation still reaches it, with refresh_feed=True, quickly.
     sessions = [sess(root, name="forge-%02d" % n, sid="$%d" % (n + 10)) for n in range(12)]
     col = collector(checkout)
     calls = []
@@ -705,12 +756,15 @@ def test_changed_sessions_are_projected_first(checkout, root, monkeypatch):
          "session": target.name, "session_id": target.session_id,
          "session_created": target.created, "capture_id": cid(99), "state": "working",
          "updated_at": iso(0), "recent": []})
-    col._publish(Inventory(sessions=sessions))
-    assert calls[0] == ("forge-11", True)
-    assert 1 <= len(calls) <= 8
-    assert len({name for name, _ in calls}) == len(calls)
+    seen_within_two_ticks = []
+    for _ in range(2):
+        calls.clear()
+        col._publish(Inventory(sessions=sessions))
+        assert len(calls) <= 8
+        seen_within_two_ticks.extend(calls)
+    assert ("forge-11", True) in seen_within_two_ticks
     # Fairness: without further changes the rotation reaches every session within bounded ticks.
-    seen = {name for name, _ in calls}
+    seen = {name for name, _ in seen_within_two_ticks}
     for _ in range(24):
         if len(seen) == 12:
             break

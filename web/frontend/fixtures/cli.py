@@ -279,7 +279,7 @@ if args[:1] in (['turn-start'], ['turn-complete'], ['perm'], ['event'], ['tool-s
         callback = dev/'forge-tmp'/'callbacks'/f"{s['slug']}-coding.{s['name']}.{s['created']}.callback"
         if callback.exists(): callback.unlink()
         turn_write(s, capture_id(), origin='terminal', tstate='complete', owner='background request', assistant='started')
-        live_write(s, event='posttooluse', untracked={'kind': 'background', 'at': precise()})
+        live_write(s, event='posttooluse', untracked={'kind': 'background command', 'at': precise()})
     elif args[0] == 'perm':            # pane-0 AskUserQuestion permission, exact identity
         q=value('--question','Pick one');opts=(value('--options','a,b')).split(',')
         write(dev/'attention'/('perm.%s.%s.json' % (s['name'], uuid.uuid4().hex[:8])),   # parenthesised: `/` and `%` share precedence, so Path % tuple raised TypeError

@@ -387,7 +387,7 @@ class Collector:
         started = time.monotonic()
         sessions = inventory.sessions
         changed: list[LiveSession] = []
-        steady: list[LiveSession] = []
+        pending_stamps: dict[str, tuple[int, ...]] = {}
         for candidate in sessions:
             cache_key = candidate.root + candidate.identity_version
             adir = os.path.join(candidate.root, ".dev", "attention", "turns")
@@ -401,16 +401,16 @@ class Collector:
             stamp = tuple(os.stat(path).st_mtime_ns if os.path.isfile(path) else 0 for path in paths)
             if self._projection_stamps.get(cache_key) != stamp:
                 changed.append(candidate)
-            else:
-                steady.append(candidate)
-            self._projection_stamps[cache_key] = stamp
-        rotated = steady[self._project_index:] + steady[:self._project_index]
-        # F-015 (regression vs 93d25f5): with 8+ sessions changing every tick, `changed` alone
-        # used to spend the whole per-tick budget, so a quiet session in `rotated` (e.g. one that
-        # just got a new ask, but whose own stamped files did not change) never advanced. Cap how
-        # much of the budget `changed` may take so the rotating set always gets a turn.
-        CHANGED_CAP = 6
-        ordered = changed[:CHANGED_CAP] + rotated + changed[CHANGED_CAP:]
+            pending_stamps[cache_key] = stamp
+        # F-015 (regression vs 93d25f5, retry pass): "changed first" reordering plus a cap on how
+        # much of the budget `changed` could take still starved sessions past the cap with 7+
+        # always-changing sessions, and — because `rotated`'s own cursor advanced over the QUIET
+        # list only — could skip a quiet session forever once there were 16+ sessions (see
+        # retry/issues.md, cause 3). Restore the base rotation over ALL sessions; `changed` now
+        # only decides `refresh_feed` below, and a session's stamp is recorded only once it is
+        # actually projected this tick (not merely seen), so a deferred session is re-checked
+        # next tick instead of being wrongly marked steady.
+        ordered = sessions[self._project_index:] + sessions[:self._project_index]
         changed_keys = {candidate.root + candidate.identity_version for candidate in changed}
         refreshed = 0
         for session in ordered:
@@ -440,6 +440,7 @@ class Collector:
                 fleet_roots=fleet_roots, board=board,
             )
             self._projected[cache_key] = (identity, card, detail, scope, source_map)
+            self._projection_stamps[cache_key] = pending_stamps[cache_key]
             cards.append(card)
             details[identity.key] = detail
             scopes[identity.key] = scope
@@ -699,7 +700,10 @@ class Collector:
             orch_view = orchestrator.project_view(
                 pub, asks=asks, rows=rows, facts=facts,
                 feed=index.note_milestones(state.entries[-200:]), board_fresh=board_ok,
-                pane_known=inventory.pane_commands is not None,
+                # F-038: a live record that has never recorded a pane id (empty string) is "pane
+                # not known", not "gone" — only an INVENTORY with no pane id FOR THIS live record
+                # counts as known-and-absent.
+                pane_known=inventory.pane_commands is not None and bool(recorded_pane_id),
                 pane_present=pane_match is not None,
                 pane_command=pane_match)
         except Exception:
