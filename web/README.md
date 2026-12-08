@@ -2,7 +2,8 @@
 
 A locally run browser layer over the Forge system. It **renders what `.dev/` and the CLIs
 already expose** and **invokes commands that already exist**. It is not a second source of
-truth, it has no database, and it never writes pipeline state.
+truth, it has no database, and it never writes pipeline state. The one file it writes is its
+own list of saved projects (see [Projects](#projects)).
 
 ## Setup
 
@@ -79,11 +80,46 @@ An operation is never collapsed into an exit code:
 - **Spawn partial** — the session is alive and on the board but population was incomplete.
 - **Pause/stop** are **requests**. Stop does not kill tmux or any running worker.
 
-## Spawn
+## Projects
 
-The picker offers the union of registered roots and live-discovered roots, deduplicated by
-physical path. Spawn preserves `forge spawn`'s ensure, registration, billing, name-collision
-and partial-startup semantics. **No worktree is ever created implicitly.**
+A **project** is a saved name and an existing directory **inside a Git repository**. A folder
+that is not in one is refused with the instruction to create the repository first (`git init`,
+then a first commit). Projects live in
+`${FORGE_WEB_PROJECTS_FILE:-~/.config/forge/command-center-projects.json}`, written only by
+forge-web (it is not the repository registry, which `forge spawn` rewrites). A project stays
+listed with zero live sessions and across restarts.
+
+- **Adding.** *Add project* opens a folder browser (`GET /api/directories`). It lists directory
+  **names only** — never files, contents, sizes or times — anywhere the server's own account can
+  read, hidden folders on request, and it answers only requests addressed to `127.0.0.1` or
+  `localhost` (a DNS-rebinding guard shared with `POST`/`DELETE /api/projects`). A folder is
+  chosen by clicking; *Go to folder* is a typed shortcut to the same listing. The server
+  re-validates the folder when it is saved.
+- **Membership.** Every live session whose root is in the project's repository — the project
+  directory or any of its linked worktrees, terminal-started sessions included — is shown under
+  it, tagged `project root`, `worktree` or `subfolder`. Membership is computed on every poll from
+  the git common directory and never stored. Sessions in no saved project are listed under
+  **No project**; one in a Git repository offers *Save as project*.
+- **Seeding, once.** The first successful poll that finds the file **absent** (tmux answered,
+  the launcher enabled mutations) creates one project per repository of the live sessions,
+  named after its main checkout, skipping sessions that are not in Git, and writes the file even
+  with zero projects. It never runs again, so a deleted project never reappears. To seed again:
+  stop forge-web, remove the file, restart with the sessions running.
+- **Starting.** Every Command Center session is started in a project, and every start gets its
+  own worktree from `forge worktree ensure` — the call `forge-start` makes — cut from the
+  project's base ref, never the project folder itself and never a reuse of a running session.
+  Uncommitted changes, untracked files or unpushed commits in the project folder do not block a
+  start; the result says they were not carried into the worktree. Leave the name empty for
+  `<project>-<n>`; type the name of an ended session to **resume** its worktree (the result says
+  "Resumed existing worktree"), or a running session's name to be told it is already running.
+  A launch needs `.claude/forge-project.yml` in the repository; *Start session* is disabled with
+  that reason when it is missing.
+- **Deleting** removes the saved entry only. Its folder, worktrees and running sessions are left
+  as they are; the sessions move to **No project**.
+
+**Every non-production run of this build — dev server, QA stage, manual check — must set
+`FORGE_WEB_PROJECTS_FILE` to a scratch path**, or it consumes the one-time seed of the real
+file. pytest and Playwright already run with a temporary `HOME`.
 
 ## Terminal-required
 

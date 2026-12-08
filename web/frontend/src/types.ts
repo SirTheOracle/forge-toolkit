@@ -195,12 +195,56 @@ export interface RootNotice {
   board_items: BoardItem[];
 }
 
-export interface SpawnRoot {
-  key: string;
-  root: string;
-  label: string;
-  live: boolean;
-  registered: boolean;
+/** A live session in a project's repository (its directory or a linked worktree). */
+export interface ProjectMember {
+  session_key: string;
+  location: "root" | "worktree" | "other";
+}
+
+/** A saved Command Center project: a name and an existing git directory. */
+export interface ProjectView {
+  id: string;
+  name: string;
+  directory: string;
+  origin: "seed" | "user";
+  members: ProjectMember[];
+  launchable: boolean;
+  /** A hint only; `forge worktree ensure` is the authority. */
+  launch_blocker: string;
+}
+
+export interface UnassignedSession {
+  session_key: string;
+  in_git: boolean;
+  suggested_name: string | null;
+  suggested_directory: string | null;
+}
+
+export interface ProjectsView {
+  state: "ok" | "unseeded" | "unavailable";
+  detail: string;
+  items: ProjectView[];
+  unassigned: UnassignedSession[];
+}
+
+/** One subfolder in the folder browser. Directory names only — never files. */
+export interface DirectoryEntry {
+  name: string;
+  path: string;
+  is_git: boolean;
+  is_symlink: boolean;
+}
+
+export interface DirectoryListing {
+  path: string;
+  parent: string | null;
+  in_git: boolean;
+  repo_toplevel: string | null;
+  project: { id: string; name: string } | null;
+  entries: DirectoryEntry[];
+  truncated: boolean;
+  skipped: number;
+  shortcuts: { name: string; directory: string }[];
 }
 
 export interface FleetSnapshot {
@@ -214,7 +258,7 @@ export interface FleetSnapshot {
   board: BoardFreshness;
   sessions: SessionCard[];
   root_notices: RootNotice[];
-  spawn_roots: SpawnRoot[];
+  projects: ProjectsView;
 }
 
 export interface SessionDetailView {
@@ -351,7 +395,16 @@ export interface OutcomeComponents {
   lock_release_state: string | null;
   finalize: "ready" | "deferred" | null;
   park_result: "parked" | "partial" | "noop" | "resolved" | null;
-  spawn_result: "spawned" | "ensured" | "partial" | "plan" | null;
+  spawn_result: "spawned" | "ensured" | "partial" | "plan" | "refused_reuse" | "already_running" | null;
+  /** Project launches: the session started (or already running) and its root, for selection. */
+  launch_session?: string | null;
+  launch_root?: string | null;
+  worktree_resumed?: boolean | null;
+  branch_adopted?: boolean | null;
+  /** C9: what the project directory had that the new worktree does not. */
+  source_tracked_dirty?: boolean | null;
+  source_ahead?: number | null;
+  source_untracked?: number | null;
   ack_outcome: string | null;
   ack_applied_count: number | null;
   offers_redispatch: boolean;

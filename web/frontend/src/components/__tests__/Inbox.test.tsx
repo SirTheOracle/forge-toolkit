@@ -84,6 +84,15 @@ describe("Inbox", () => {
     expect(row.getAttribute("title")).toContain("repo: myrepo");
   });
 
+  it("tags a row with its project, in the title and as a small tag, without changing its name", () => {
+    const fleet = makeFleet([makeCard("a"), makeCard("b", { status: "idle" })]);
+    render(<Inbox fleet={fleet} rows={buildInbox(fleet, {}, {})} selected={null} onSelect={vi.fn()} projectNames={{ a: "forge-toolkit" }} />);
+    const row = screen.getByRole("button", { name: /^a · / });
+    expect(row.getAttribute("title")).toContain("project: forge-toolkit");
+    expect(within(row).getByText("forge-toolkit")).toHaveClass("row-project");
+    expect(screen.getByRole("button", { name: /^b · / }).getAttribute("title")).not.toContain("project:");
+  });
+
   it("renders a root notice without offering a session action", () => {
     render(<Inbox fleet={{ ...makeFleet([]), root_notices: [{ root: "/p/orphan", label: "orphan",
       detail: "Project-scoped evidence only", board_items: [] }] }} rows={[]} selected={null} onSelect={vi.fn()} />);

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { execFileSync, spawn } from "node:child_process";
 import { chmodSync, cpSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 const frontend=resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -19,6 +20,14 @@ cpSync(resolve(base,"bin/cli.py"),resolve(base,"tools/tmux")); chmodSync(resolve
 const root=resolve(base,"fixture");
 writeFileSync(resolve(base,"fixture-state.json"),JSON.stringify({sessions:[]}));writeFileSync(resolve(base,"stub.log"),"");
 writeFileSync(resolve(base,"home/.config/forge/registry.yml"),`repos:\n  fixture:\n    alias: fixture\n    path: ${root}\n`);
+// command-center-project-sessions: the fixture root is its OWN git repository (a project must be
+// one, C10) with the forge-project.yml a launch needs; worktrees are created by bin/cli.py. The
+// non-git folder lives OUTSIDE this checkout (which is itself inside a git repository) and is
+// reached by clicks through the `plain` link: Home, Up, plain.
+execFileSync("git",["init","-q",root],{stdio:"pipe"});
+mkdirSync(resolve(root,".claude"),{recursive:true});writeFileSync(resolve(root,".claude/forge-project.yml"),"project:\n  name: fixture\n");
+const plain=resolve(tmpdir(),`forge-web-e2e-plain-${port}`);rmSync(plain,{recursive:true,force:true});mkdirSync(plain,{recursive:true});
+symlinkSync(plain,resolve(base,"plain"));
 const python=process.env.FORGE_WEB_E2E_PYTHON ?? "python3";
 execFileSync(python,["-m","venv",resolve(base,"venv")],{stdio:"inherit"});
 execFileSync(resolve(base,"venv/bin/python3"),["-m","pip","install","--quiet","--cache-dir",resolve(base,"pip-cache"),"-e",resolve(base,"web/backend")],{stdio:"inherit"});

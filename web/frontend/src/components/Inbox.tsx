@@ -6,10 +6,12 @@ interface RowProps {
   row: Row;
   selected: boolean;
   onSelect: (key: string) => void;
+  /** The saved project this session belongs to, if any (command-center-project-sessions). */
+  project?: string;
 }
 
 /** One inbox row (plan §3.3). Render-only: every field comes from buildInbox. */
-export function InboxRow({ row, selected, onSelect }: RowProps) {
+export function InboxRow({ row, selected, onSelect, project }: RowProps) {
   const { card } = row;
   const status = statusOf(card);
   const named = card.identity.label !== card.identity.name;
@@ -19,7 +21,9 @@ export function InboxRow({ row, selected, onSelect }: RowProps) {
     `${card.identity.root} · tmux session ${card.identity.session_id}`,
     named ? card.identity.label : null,
     named && card.identity.label_source === "root_basename" && card.identity.repo_alias ? `repo: ${card.identity.repo_alias}` : null,
+    project ? `project: ${project}` : null,
   ].filter(Boolean).join(" · ");
+  const tag = project ? <span className="row-project">{project}</span> : null;
   const suffixes = (
     <>
       {row.group === "needs" && row.more > 0 && <span className="row-more"> · +{row.more} more</span>}
@@ -44,6 +48,7 @@ export function InboxRow({ row, selected, onSelect }: RowProps) {
           <span className="row-top">
             <span className="row-reason">{row.reason}</span>
             <span className="row-name">{card.identity.name}</span>
+            {tag}
             {row.covered
               ? <span className="row-wait">Reply sent</span>
               : row.wait && <span className="row-wait" title={`Waiting ${row.waitBasis ?? ""}`.trim()}>{row.wait}</span>}
@@ -55,6 +60,7 @@ export function InboxRow({ row, selected, onSelect }: RowProps) {
         <>
           <span className="row-top">
             <span className="row-name">{card.identity.name}</span>
+            {tag}
             {row.context && <span className="row-meta">{row.context}</span>}
           </span>
           <span className={row.warning ? "row-main row-warning" : "row-main"}>{row.main}{suffixes}</span>
@@ -70,10 +76,12 @@ interface Props {
   rows: Row[] | null;
   selected: string | null;
   onSelect: (key: string) => void;
+  /** Session handle → project name (projects.projectNames). */
+  projectNames?: Record<string, string>;
 }
 
 /** The inbox: "Needs you", then "Running without you". Root notices sit at its foot. */
-export default function Inbox({ fleet, rows, selected, onSelect }: Props) {
+export default function Inbox({ fleet, rows, selected, onSelect, projectNames }: Props) {
   if (!fleet) return <p className="unknown">Loading…</p>;
   if (fleet.sessions.length === 0) {
     return (
@@ -91,12 +99,12 @@ export default function Inbox({ fleet, rows, selected, onSelect }: Props) {
       <section className="inbox-group" aria-label="Needs you">
         <h2 className="group-head">Needs you</h2>
         {needs.length === 0 && <p className="inbox-quiet">Nothing needs you right now.</p>}
-        {needs.map((row) => <InboxRow key={row.key} row={row} selected={row.key === selected} onSelect={onSelect} />)}
+        {needs.map((row) => <InboxRow key={row.key} row={row} selected={row.key === selected} onSelect={onSelect} project={projectNames?.[row.key]} />)}
       </section>
       {running.length > 0 && (
         <section className="inbox-group" aria-label="Running without you">
           <h2 className="group-head">Running without you</h2>
-          {running.map((row) => <InboxRow key={row.key} row={row} selected={row.key === selected} onSelect={onSelect} />)}
+          {running.map((row) => <InboxRow key={row.key} row={row} selected={row.key === selected} onSelect={onSelect} project={projectNames?.[row.key]} />)}
         </section>
       )}
       <RootNotices fleet={fleet} />

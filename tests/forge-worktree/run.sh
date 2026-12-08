@@ -54,6 +54,8 @@ python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));assert d["schema"]=="
 before=$(nw); group_ok=1; for n in 'bad name' '../x' . .. -x; do ensure "$n" >/dev/null 2>&1; [ $? = 2 ] || group_ok=0; done; [ "$group_ok" = 1 ] && [ "$(nw)" = "$before" ] && ok 'T-WT-NAME-GUARD' || bad name-guard
 ensure dry --dry-run --print-path >/dev/null 2>&1; [ $? = 2 ] && ok 'T-WT-DRYRUN-EXCLUSIVE' || bad dry-exclusive
 before=$(nw); plan=$(ensure dry --dry-run 2>/dev/null); [ $? = 0 ] && [ "$(nw)" = "$before" ] && echo "$plan" | grep -q 'PLAN worktree=' && ok 'T-WT-DRYRUN' || bad dry-run
+# command-center-project-sessions parses these two lines too (web/backend/src/forge_web/launch.py).
+echo "$plan" | grep -q '^PLAN branch=' && echo "$plan" | grep -q '^PLAN divergence tracked_dirty=\(yes\|no\) untracked=[0-9][0-9]* ahead=[0-9][0-9]*$' && ok 'T-WT-DRYRUN-PLAN-CONTRACT' || bad dry-run-plan-contract
 group_ok=1; for argv in 'path --print-path' 'path --dry-run' 'path --allow-dirty-base' 'ensure --bogus'; do
   before=$(nw); out=$("$FORGE" worktree $argv --session flags --from "$SRC" 2>/dev/null); rc=$?
   [ "$rc" = 2 ] && [ -z "$out" ] && [ "$(nw)" = "$before" ] && [ ! -e "$PARENT/proj-flags" ] || group_ok=0

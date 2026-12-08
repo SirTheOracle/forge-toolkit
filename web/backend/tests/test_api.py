@@ -69,6 +69,56 @@ def test_read_handlers_never_spawn_a_subprocess(client, checkout):
     )
 
 
+def test_the_fleet_carries_projects_and_no_spawn_roots(client):
+    fleet = wait_for_session(client)
+    assert "spawn_roots" not in fleet
+    assert set(fleet["projects"]) == {"state", "detail", "items", "unassigned"}
+    # The fixture root is not a git repository: the session is listed, unassigned, with no
+    # suggestion (C10), and the zero-session seed still wrote the file.
+    assert fleet["projects"]["state"] == "ok"
+    assert fleet["projects"]["unassigned"] == [{"session_key": fleet["sessions"][0]["identity"]["key"],
+                                               "in_git": False, "suggested_name": None,
+                                               "suggested_directory": None}]
+
+
+def test_spawn_duplicate_retry_reconciles_with_project_body(checkout, tmp_path):
+    """The unchanged reconcile middleware (app.py) against the NEW spawn body: no `name`."""
+    import os
+    import time
+
+    from launch_fixtures import git_project, install_launch_stub
+
+    install_launch_stub(checkout)
+    repo = git_project(tmp_path.resolve() / "alpha")
+    other = git_project(tmp_path.resolve() / "beta")
+    with TestClient(create_app(checkout.cfg()), base_url="http://127.0.0.1:8765") as client:
+        for _ in range(80):
+            if client.get("/api/fleet").json()["projects"]["state"] == "ok":
+                break
+            time.sleep(0.1)
+        project = client.post("/api/projects", json={"name": "alpha", "directory": str(repo)}).json()
+        decoy = client.post("/api/projects", json={"name": "beta", "directory": str(other)}).json()
+        fleet = client.get("/api/fleet").json()
+        body = {"project_id": project["id"], "request_id": RID,
+                "expected_server_instance": fleet["server_instance"], "revision": fleet["revision"]}
+        first = client.post("/api/spawn", json=body).json()
+        second = client.post("/api/spawn", json=body).json()
+        assert second["operation_id"] == first["operation_id"] and second["duplicate"] is True
+        for _ in range(100):
+            done = client.get("/api/operations/" + first["operation_id"]).json()
+            if done["state"] not in ("queued", "running"):
+                break
+            time.sleep(0.1)
+        assert done["components"]["spawn_result"] == "spawned"
+        conflict = client.post("/api/spawn", json={**body, "project_id": decoy["id"]})
+        assert (conflict.status_code, conflict.json()["code"]) == (409, "request_id_conflict")
+        explicit = client.post("/api/spawn", json={**body, "name": None}).json()
+        assert explicit["operation_id"] == first["operation_id"] and explicit["duplicate"] is True
+    children = [c for c in checkout.calls() if c[1] in ("worktree", "spawn")]
+    assert sum("--print-path" in c for c in children) == 1 and sum(c[1] == "spawn" for c in children) == 1
+    assert os.path.isdir(done["components"]["launch_root"])
+
+
 def test_the_collector_runs_board_and_nothing_else(client, checkout):
     wait_for_session(client)
     client.post("/api/refresh")
