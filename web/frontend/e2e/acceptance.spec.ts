@@ -1,8 +1,7 @@
 import { test, expect } from "@playwright/test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { execFileSync } from "node:child_process";
-import { FIXTURE, answerAsk, collapseDiagnostics, dispatchCalls, expandDiagnostics, resetEmptyFixture } from "./helpers";
+import { FIXTURE, addFixtureProject, answerAsk, collapseDiagnostics, dispatchCalls, expandDiagnostics, fixtureCli, resetEmptyFixture } from "./helpers";
 test.beforeEach(resetEmptyFixture);
 function alter(change: Record<string, unknown>) {
   const path=resolve(FIXTURE,"fixture-state.json");
@@ -12,19 +11,22 @@ test("empty fleet through spawn, answer, park/resolve, scoped ack, failures and 
   test.setTimeout(100_000);
   await page.goto("/");
   await expect(page.getByText("No live Forge sessions.")).toBeVisible();
-  await page.getByText("Start a new session").click();
-  await expect(page.getByLabel("Spawn root")).toContainText("fixture");
-  await page.getByLabel("Spawn name").fill("forge-e2e");
-  await page.getByRole("button",{name:"Start session",exact:true}).click();
+  await expect(page.getByText("Add a project first.")).toBeVisible();          // a session needs a project (C3)
+  await addFixtureProject(page);
+  // A terminal-started session at the project root joins the project without being registered.
+  fixtureCli("spawn","--root",resolve(FIXTURE,"fixture"),"--name","forge-e2e");
   await expect(page.getByRole("button",{name:/^forge-e2e.*alpha/})).toBeVisible({timeout:15_000});
+  await expect(page.getByRole("group",{name:"Project fixture"}).getByRole("button",{name:/^Open forge-e2e · fixture · project root/})).toBeVisible();
+  await page.getByRole("button",{name:/^forge-e2e.*alpha/}).click();
   await expandDiagnostics(page);
   await expect(page.getByRole("heading",{name:"Stage facts"})).toBeVisible();
+  // A second start in the same project is a distinct session in its own worktree, never a reuse.
   await page.getByLabel("Spawn name").fill("forge-beta");
   await page.getByRole("button",{name:"Start session",exact:true}).click();
-  await expect(page.getByText("Already active at that root — no-op (ensure semantics).")).toBeVisible();
+  await expect(page.getByText(/^Started forge-beta in a new worktree at .*\/\.forge-worktrees\/fixture-forge-beta\.$/)).toBeVisible({timeout:15_000});
   const stateBefore=JSON.parse(readFileSync(resolve(FIXTURE,"fixture-state.json"),"utf8"));
-  expect(stateBefore.sessions).toHaveLength(1);
-  execFileSync(resolve(FIXTURE,"venv/bin/python3"), [resolve(FIXTURE,"bin/cli.py"), "seed-session", "--root", stateBefore.sessions[0].root, "--name", "forge-beta"]);
+  expect(stateBefore.sessions).toHaveLength(2);
+  expect(new Set(stateBefore.sessions.map((s: {root: string})=>s.root)).size).toBe(2);
   await expect(page.getByRole("button",{name:/^forge-beta.*beta/})).toBeVisible({timeout:15_000});
   await page.getByRole("button",{name:/^forge-e2e.*alpha/}).click();
   await expandDiagnostics(page);

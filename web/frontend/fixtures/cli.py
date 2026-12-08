@@ -162,6 +162,37 @@ if args[:2] == ['board', '--json']:
       'heartbeat_age_s':0, 'stale':False, 'hot':rows, 'active':[], 'parked':[],
       'tasks': [], 'episodes': [], 'maintenance':{'rows':[{'condition':'OLD', 'root':str(BASE/'other'/'fixture'), 'msg':'outside fleet', 'acked':False}]}}))
     raise SystemExit
+if args[:2] == ['worktree', 'ensure']:
+    # Mirrors bin/forge cmd_worktree's contract (command-center-project-sessions): --dry-run
+    # prints the PLAN lines launch.py parses; --print-path creates (or, when registered,
+    # reuses) <root>/.forge-worktrees/<basename>-<session>, registers it the way git does
+    # (<common>/worktrees/<id>/gitdir) and prints the path LAST. An unregistered folder already
+    # at the target is rc 4 with no PLAN lines.
+    session = value('--session'); top = Path(value('--from')).resolve()
+    while not (top/'.git').exists() and top != top.parent:
+        top = top.parent
+    common = top/'.git'
+    if common.is_file():
+        pointer = Path(common.read_text().split(':', 1)[1].strip())
+        common = (pointer/(pointer/'commondir').read_text().strip()).resolve() if (pointer/'commondir').exists() else pointer
+        top = common.parent
+    wt = top/'.forge-worktrees'/f'{top.name}-{session}'
+    meta = common/'worktrees'/session
+    registered = (meta/'gitdir').exists() and Path((meta/'gitdir').read_text().strip()).parent.resolve() == wt.resolve()
+    if (wt.exists() or wt.is_symlink()) and not registered:
+        print(f'forge worktree: target exists but is not a registered worktree of this repository: {wt}', file=sys.stderr)
+        raise SystemExit(4)
+    if '--dry-run' in args:
+        print(f'PLAN worktree={wt}\nPLAN branch=forge/{session}\nPLAN base_ref=main\nPLAN base_sha=fixture')
+        print('PLAN divergence tracked_dirty=no untracked=%d ahead=0' % int(state.get('source_untracked', 0)))
+        raise SystemExit
+    if not registered:
+        meta.mkdir(parents=True, exist_ok=True); wt.mkdir(parents=True, exist_ok=True)
+        (meta/'gitdir').write_text(f'{wt}/.git\n'); (meta/'commondir').write_text('../..\n')
+        (wt/'.git').write_text(f'gitdir: {meta}\n')
+    for sub in ('attention/payloads', 'attention/archive', 'forge-tmp/callbacks', 'proposals'):
+        (wt/'.dev'/sub).mkdir(parents=True, exist_ok=True)
+    print(wt); raise SystemExit
 if args[:1] in (['spawn'], ['seed-session']):
     root = value('--root'); chosen = value('--name', 'forge-e2e')
     existing = next((s for s in state['sessions'] if s['root'] == root), None) if args[0] == 'spawn' else None

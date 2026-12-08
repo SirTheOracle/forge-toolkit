@@ -1424,7 +1424,6 @@ guarantee — it is not one:
 
 A local browser view of every live session, with messaging, answering, park/resolve, ack,
 spawn, pause and stop. It renders `.dev/` and invokes the same commands you would type. It is
-a layer: no database, no scheduler, no second source of truth. Full detail in `web/README.md`.
 
 ```bash
 python3 -m pip install -e 'web/backend[test]'

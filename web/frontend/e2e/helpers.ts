@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -35,6 +35,13 @@ async function reset(empty: boolean) {
   writeFileSync(resolve(FIXTURE,"fixture-state.json"),JSON.stringify({sessions:[], next_id:"$"+String(Date.now())}));
   const dev=resolve(FIXTURE,"fixture/.dev");
   rmSync(dev,{recursive:true,force:true});
+  // Projects and launch worktrees from an earlier spec: remove the saved entries through the API
+  // (the only writer of the projects file) and the fixture's worktrees on disk.
+  const api=`http://127.0.0.1:${process.env.FORGE_WEB_E2E_PORT ?? "8799"}`;
+  const current=await (await fetch(`${api}/api/fleet`)).json();
+  for (const project of current.projects?.items ?? []) await fetch(`${api}/api/projects/${project.id}`,{method:"DELETE"});
+  rmSync(resolve(FIXTURE,"fixture/.forge-worktrees"),{recursive:true,force:true});
+  rmSync(resolve(FIXTURE,"fixture/.git/worktrees"),{recursive:true,force:true});
   for(const dir of ["attention/payloads","attention/archive","forge-tmp/callbacks"]) mkdirSync(resolve(dev,dir),{recursive:true});
   if (!empty) execFileSync(resolve(FIXTURE,"venv/bin/python3"),[resolve(FIXTURE,"bin/forge"),"spawn","--root",resolve(FIXTURE,"fixture"),"--name","forge-e2e"],{stdio:"pipe"});
   const state=JSON.parse(readFileSync(resolve(FIXTURE,"fixture-state.json"),"utf8"));
@@ -72,6 +79,19 @@ export function removeAsk(slug: string) {
 export async function answerAsk(page: Page, askId: string) {
   await page.getByRole("button", { name: `Answer ${askId} instead` }).click();
   await (await import("@playwright/test")).expect(page.getByText(`Answering ${askId}`)).toBeVisible();
+}
+/** Add the fixture repository as a project through the folder browser, by clicks only (C8):
+ * the browser opens at the fixture HOME, so Up lands in the checkout that holds `fixture/`. */
+export async function addFixtureProject(page: Page) {
+  const { expect } = await import("@playwright/test");
+  await page.getByText("Add project", { exact: true }).click();
+  await page.getByRole("button", { name: "Up", exact: true }).click();
+  await page.getByRole("list", { name: "Subfolders" }).getByRole("button", { name: /^fixture/ }).click();
+  await expect(page.locator(".picker-path")).toHaveText(realpathSync(resolve(FIXTURE, "fixture")));
+  await page.getByRole("button", { name: "Use this folder" }).click();
+  await expect(page.getByLabel("Project name")).toHaveValue("fixture");
+  await page.getByRole("button", { name: "Save project" }).click();
+  await expect(page.getByRole("group", { name: "Project fixture" })).toBeVisible();
 }
 /** Run the fixture CLI (never real Forge or tmux). */
 export function fixtureCli(...args: string[]) {
