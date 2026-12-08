@@ -30,7 +30,7 @@ import datetime
 import os
 from collections import OrderedDict
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable
+from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from .ack import AckOutcome, AckReceipt, AckRunner, AckTarget, run_ack
 from .config import Config, child_env, recheck_contract
@@ -41,6 +41,9 @@ from .models import (
     OutcomeComponents,
 )
 from .sampler import BoardSampler
+
+if TYPE_CHECKING:                     # launch.py imports this module; only the type is needed
+    from .launch import LaunchSpec
 
 #: Bounded receipt output. The child is still DRAINED to EOF past this — truncating the read
 #: without draining would block a chatty child on a full pipe, which is the opposite of
@@ -87,11 +90,16 @@ class Plan:
     #: Re-derives the object's CURRENT version under the lock. Returns (version, key).
     ack_visible: set[tuple[str, str]] = field(default_factory=set)
     revalidate_object: Callable[[], tuple[str, str]] | None = None
+    #: A project launch (POST /api/spawn). When set, `_run` hands the whole sequence to
+    #: launch.run() and `argv` is unused.
+    launch: "LaunchSpec | None" = None
 
 
 class CommandTable:
     """argv ARRAYS, never a shell string. cwd is always the selected physical root.
-    force and billing overrides are never passed."""
+    force and billing overrides are never passed. The one acknowledgement flag that IS passed
+    is `--allow-dirty-base` on the two `forge worktree ensure` calls of a project launch (C9:
+    uncommitted changes never block a launch; the receipt reports them)."""
 
     def __init__(self, cfg: Config) -> None:
         self.cfg = cfg
@@ -173,6 +181,25 @@ class CommandTable:
         if name:
             argv += ["--name", name]
         return argv
+
+    def _worktree(self, source: str, name: str, allow_dirty_base: bool, mode: str) -> list[str]:
+        argv = [str(self.cfg.exe.forge), "worktree", "ensure", "--session", name, "--from", source]
+        if allow_dirty_base:
+            argv.append("--allow-dirty-base")
+        return argv + [mode]
+
+    def worktree_plan(self, source: str, name: str, *, allow_dirty_base: bool = True) -> list[str]:
+        """The zero-mutation probe: prints `PLAN worktree=/branch=/divergence ...`."""
+        return self._worktree(source, name, allow_dirty_base, "--dry-run")
+
+    def worktree_ensure(self, source: str, name: str, *, allow_dirty_base: bool = True) -> list[str]:
+        """Create, or reattach to, the worktree registered for `name`; prints its path last."""
+        return self._worktree(source, name, allow_dirty_base, "--print-path")
+
+    def branch_exists(self, source: str, branch: str) -> list[str]:
+        """The same query `forge worktree ensure` uses to decide adoption. Bare `git`, resolved on
+        child_env's PATH — the git the ensure child itself resolves."""
+        return ["git", "-C", source, "show-ref", "--verify", "--quiet", "refs/heads/" + branch]
 
 
 # ── outcome parsing ──────────────────────────────────────────────────────────
@@ -432,6 +459,11 @@ class ActionRunner:
             if plan.action == "ack":
                 await self._run_ack(plan, receipt)
                 return
+            if plan.launch is not None:
+                from . import launch
+
+                await launch.run(self, plan, receipt)
+                return
             rc, out, err, completed = await self.execute(plan.argv, plan.cwd)
             receipt.rc = rc
             receipt.stdout = out[:OUTPUT_CAPTURE_MAX]
@@ -620,7 +652,9 @@ def _spawn_summary(components: OutcomeComponents, rc: int) -> str:
         "spawned": "Spawned.",
         "ensured": "Already active at that root — no-op (ensure semantics).",
         "partial": ("Session is ALIVE but population was incomplete; it is recorded to the "
-                    "board. No worktree was created implicitly."),
+                    "board."),
         "plan": "Dry-run plan only; nothing was created.",
+        "refused_reuse": "A session was already there; nothing new was started.",
+        "already_running": "That session is already running; nothing was started.",
     }
     return mapping.get(components.spawn_result or "", "Exited rc %d." % rc)

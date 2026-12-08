@@ -7,6 +7,9 @@ Two rules govern this file:
    projection that cannot prove something says so; it never guesses a False.
 2. No client-supplied path, cwd, pane, callback filename, executable or session name exists
    anywhere in a request model. Every target is an opaque server-issued handle (R9).
+   One exception: `ProjectCreateRequest.directory` is user-nominated DATA (the folder a project
+   is saved for), never an action target, and it is the only path in any request model. The
+   server re-validates it (realpath, is a directory, is inside a git repository) before saving.
 """
 
 from __future__ import annotations
@@ -312,14 +315,71 @@ class RootNotice(Strict):
     board_items: list[BoardItem] = Field(default_factory=list)
 
 
-class SpawnRoot(Strict):
-    """A root offered in the spawn picker. The client selects a HANDLE, never a path."""
+# ── projects (command-center-project-sessions) ─────────────────────────────────
 
-    key: Handle
-    root: str
-    label: str
-    live: bool
-    registered: bool
+#: A saved Command Center project. `p-` + 12 hex, never reused; NOT a HandleTable handle.
+PROJECT_ID_RE = r"^p-[0-9a-f]{12}$"
+ProjectId = Annotated[str, Field(pattern=PROJECT_ID_RE)]
+#: Requested Command Center session names. No "." — tmux rewrites "." and ":" in names.
+#: launch.NAME_RE is the same pattern (pinned by a test).
+SESSION_NAME_RE = r"^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$"
+
+
+class ProjectMember(Strict):
+    session_key: Handle
+    location: Literal["root", "worktree", "other"]
+
+
+class ProjectView(Strict):
+    id: ProjectId
+    name: str
+    directory: str
+    origin: Literal["seed", "user"]
+    #: Live sessions in this project's repository (its directory or linked worktrees), fleet order.
+    members: list[ProjectMember] = Field(default_factory=list)
+    launchable: bool
+    #: A hint only; `forge worktree ensure` is the authority.
+    launch_blocker: str = ""
+
+
+class UnassignedSession(Strict):
+    session_key: Handle
+    in_git: bool
+    suggested_name: str | None = None          # None when not in a git repository
+    suggested_directory: str | None = None     # the session's MAIN checkout, else its toplevel
+
+
+class ProjectsView(Strict):
+    state: Literal["ok", "unseeded", "unavailable"]
+    detail: str = ""
+    items: list[ProjectView] = Field(default_factory=list)
+    unassigned: list[UnassignedSession] = Field(default_factory=list)
+
+
+class DirectoryEntry(Strict):
+    name: str
+    path: str
+    is_git: bool
+    is_symlink: bool
+
+
+class DirectoryListing(Strict):
+    """Directory NAMES only: never a file name, file contents, sizes or timestamps."""
+
+    path: str
+    parent: str | None = None
+    in_git: bool
+    repo_toplevel: str | None = None
+    #: {"id", "name"} of the saved project that already covers this repository.
+    project: dict[str, str] | None = None
+    entries: list[DirectoryEntry] = Field(default_factory=list)
+    truncated: bool = False
+    skipped: int = 0
+    shortcuts: list[dict[str, str]] = Field(default_factory=list)
+
+
+def _projects_not_loaded() -> "ProjectsView":
+    return ProjectsView(state="unavailable", detail="projects not loaded yet")
 
 
 class FleetSnapshot(Strict):
@@ -333,7 +393,7 @@ class FleetSnapshot(Strict):
     board: BoardFreshness
     sessions: list[SessionCard] = Field(default_factory=list)
     root_notices: list[RootNotice] = Field(default_factory=list)
-    spawn_roots: list[SpawnRoot] = Field(default_factory=list)
+    projects: ProjectsView = Field(default_factory=_projects_not_loaded)
 
 
 # ── orchestrator view (command-center-orchestrator-view, plan Step 4) ─────────
@@ -566,19 +626,32 @@ class ResolveRequest(ActionEnvelope):
 
 
 class SpawnRequest(ActionEnvelope):
-    root_key: Handle
+    """Start a session in a saved PROJECT. `name` is optional: a typed name that matches an
+    existing worktree resumes it (C11); without one a fresh `<project>-<n>` is generated.
+    DO NOT add an optional field here without a matching `body.setdefault` in app.py's
+    reconcile middleware, or every retry becomes request_id_conflict."""
+
+    project_id: ProjectId
     name: str | None = None
 
     @field_validator("name")
     @classmethod
     def _name(cls, v: str | None) -> str | None:
+        import re
+
         if v is None:
             return None
-        if not v or len(v) > 128:
-            raise ValueError("name must be 1..128 characters")
-        if any(c in v for c in "\x00/\\ \t\n"):
-            raise ValueError("name may not contain NUL, path separators or whitespace")
+        if not re.match(SESSION_NAME_RE, v):
+            raise ValueError("name must be 1..64 letters, digits, _ or - (no dots or spaces), "
+                             "not starting with -")
         return v
+
+
+class ProjectCreateRequest(Strict):
+    """Save a project. `directory` is user-nominated data (module docstring, rule 2)."""
+
+    name: str = Field(min_length=1, max_length=80)
+    directory: str = Field(min_length=1, max_length=4096)
 
 
 # ── operations ───────────────────────────────────────────────────────────────
@@ -603,7 +676,18 @@ class OutcomeComponents(Strict):
     lock_release_state: str | None = None
     finalize: Literal["ready", "deferred"] | None = None
     park_result: Literal["parked", "partial", "noop", "resolved"] | None = None
-    spawn_result: Literal["spawned", "ensured", "partial", "plan"] | None = None
+    spawn_result: Literal["spawned", "ensured", "partial", "plan", "refused_reuse",
+                          "already_running"] | None = None
+    #: Project launches (launch.py): the session that was started or is already running, and
+    #: its physical root, so the UI can select it. None when nothing identifies one.
+    launch_session: str | None = None
+    launch_root: str | None = None
+    worktree_resumed: bool | None = None
+    branch_adopted: bool | None = None
+    #: C9: what the project directory had that the new worktree does not (from the dry run).
+    source_tracked_dirty: bool | None = None
+    source_ahead: int | None = None
+    source_untracked: int | None = None
     ack_outcome: str | None = None
     ack_applied_count: int | None = None
     #: Only a delivery failure offers plain redispatch (plan §1).

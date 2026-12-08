@@ -1,4 +1,6 @@
-"""The FastAPI application: six routes, one lifespan, one static mount.
+"""The FastAPI application: the session routes, one lifespan, one static mount, and the three
+project routes installed by project_api.py (GET /api/directories, POST and DELETE
+/api/projects).
 
 READ HANDLERS RETURN CACHED PROJECTIONS AND NEVER SPAWN A SUBPROCESS. The collector runs
 `forge board --json` and nothing else — never `forge-bridge status`, never `forge-watch
@@ -19,11 +21,13 @@ from fastapi import Body, FastAPI, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
+from . import project_api
 from .actions import ActionRefused, ActionRunner, Plan
 from .ack import ack_scope
 from .collector import Collector
 from .config import Config, load, probe_contract
 from .handles import HandleError, HandleTable, ReceiptConflict, ReceiptStore, canonical_body_sha
+from .launch import LaunchSpec
 from .models import (
     AckRequest,
     AnswerRequest,
@@ -38,6 +42,7 @@ from .models import (
     SpawnRequest,
     TranscriptPage,
 )
+from .projects import ProjectStore, effective_repo_id, projects_path
 from .sampler import BoardSampler
 
 SOURCE_MAX_BYTES = 1 << 20
@@ -58,6 +63,11 @@ _STATUS_FOR_CODE = {
     #: An expired / cross-session / recreated-session / prior-process transcript cursor. The
     #: client resets to the newest page (refreshable, not fatal).
     "cursor_invalid": 409,
+    #: command-center-project-sessions. POST/DELETE /api/projects map their own statuses in
+    #: project_api.py (directory_not_found is 422 there and 404 on the folder browser).
+    "unknown_project": 404,
+    "project_store_unavailable": 409,
+    "forbidden_host": 403,
 }
 
 
@@ -75,9 +85,11 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                             else "the launcher disabled mutations"))
     )
 
+    projects_store = ProjectStore(projects_path())
     collector = Collector(
         cfg, handles=handles, sampler=sampler, server_instance=receipts.instance,
         mutations_enabled=mutations_enabled, mutations_detail=mutations_detail,
+        projects=projects_store,
     )
 
     state: dict[str, Any] = {"contract": contract}
@@ -435,15 +447,23 @@ def create_app(cfg: Config | None = None) -> FastAPI:
 
     @app.post("/api/spawn", response_model=OperationReceipt)
     async def post_spawn(payload: SpawnRequest) -> OperationReceipt:
+        """Start a session in a saved project (launch.py). The client names a PROJECT, never a
+        path; the project is re-read under the per-repository lock before anything runs."""
         snapshot = collector.snapshot()
         _revision_guard(snapshot, payload.revision)
-        ref = handles.resolve(payload.root_key, expect_kind="root")
-        root = ref.payload["root"]
+        state, _records, detail = projects_store.load()
+        if state == "unavailable":
+            raise ActionRefused("project_store_unavailable", detail)
+        record = projects_store.get(payload.project_id)
+        if record is None:
+            raise ActionRefused("unknown_project", "no project %s" % payload.project_id)
+        repo = effective_repo_id(record)
 
         def factory() -> Plan:
             return Plan(
-                action="spawn", argv=runner.commands.spawn(root, payload.name), cwd=root,
-                lock_key=root, lock_kind="root",
+                action="spawn", argv=[], cwd=record.directory,
+                lock_key="project:" + repo, lock_kind="root",
+                launch=LaunchSpec(project_id=record.id, requested_name=payload.name, store=projects_store),
             )
 
         return await runner.submit("spawn", payload.model_dump(), factory, None)
@@ -456,11 +476,14 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         return {"coalesced": sampler.coalesced_requests,
                 "next_attempt_in_s": max(0.0, sampler.state.next_attempt_at - time.monotonic())}
 
+    project_api.install(app, store=projects_store, collector=collector, cfg=cfg)
+
     # ── static, declared LAST so nothing shadows /api ────────────────────────
     if (cfg.frontend_dist / "index.html").exists():
         app.mount("/", StaticFiles(directory=str(cfg.frontend_dist), html=True), name="app")
 
     app.state.collector = collector
+    app.state.projects = projects_store
     app.state.runner = runner
     app.state.handles = handles
     app.state.receipts = receipts

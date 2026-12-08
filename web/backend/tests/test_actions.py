@@ -94,6 +94,31 @@ def test_spawn_argv_never_carries_force_or_billing(checkout):
     assert argv[1:] == ["spawn", "--root", "/p/a", "--name", "forge-new"]
 
 
+def test_launch_argv_passes_allow_dirty_base_and_never_force_or_billing(checkout):
+    cfg = checkout.cfg()
+    table = CommandTable(cfg)
+    plan = table.worktree_plan("/p/a", "s1")
+    ensure = table.worktree_ensure("/p/a", "s1")
+    assert plan == [str(cfg.exe.forge), "worktree", "ensure", "--session", "s1", "--from", "/p/a",
+                    "--allow-dirty-base", "--dry-run"]
+    assert ensure == plan[:-1] + ["--print-path"]
+    assert "--allow-dirty-base" not in table.worktree_plan("/p/a", "s1", allow_dirty_base=False)
+    show_ref = table.branch_exists("/p/a", "forge/s1")
+    assert show_ref == ["git", "-C", "/p/a", "show-ref", "--verify", "--quiet", "refs/heads/forge/s1"]
+    for argv in (plan, ensure, show_ref):
+        assert "--force" not in argv and "--allow-api-billing" not in argv
+
+
+def test_the_g1_test_double_matches_the_real_command_table(checkout):
+    from launch_fixtures import FakeCommands
+
+    table, fake = CommandTable(checkout.cfg()), FakeCommands()
+    for method in ("worktree_plan", "worktree_ensure"):
+        assert getattr(table, method)("/p", "n")[1:] == getattr(fake, method)("/p", "n")[1:]
+    assert table.branch_exists("/p", "b") == fake.branch_exists("/p", "b")
+    assert table.spawn("/w", "n")[1:] == fake.spawn("/w", "n")[1:]
+
+
 def test_no_worker_pane_is_ever_a_target(checkout):
     """Every browser message goes to pane 0 via `forge dispatch`, which targets the
     orchestrator by construction (bin/forge:537). Nothing in the table names a pane."""
@@ -124,17 +149,56 @@ def test_nul_bytes_are_refused():
                        text="a\x00b")
 
 
-@pytest.mark.parametrize("name", ["with space", "a/b", "x\x00", "", "z" * 129])
-def test_spawn_names_reject_separators_nul_and_absurd_lengths(name):
-    with pytest.raises(ValueError):
+PROJECT = "p-" + "a" * 12
+
+
+@pytest.mark.parametrize("name", ["with space", "a/b", "x\x00", "", "z" * 129, "a.b", "a:b", "-lead", "z" * 65])
+def test_spawn_names_reject_separators_nul_dots_and_absurd_lengths(name):
+    with pytest.raises(ValueError) as excinfo:
         SpawnRequest(request_id="11111111-1111-4111-a111-111111111111", revision=1,
-                     root_key="o-" + "a" * 32, name=name)
+                     project_id=PROJECT, name=name)
+    assert "name" in str(excinfo.value)
+
+
+@pytest.mark.parametrize("name", ["forge-e2e", "a", "_x", "A1_b-2", "z" * 64])
+def test_spawn_names_accept_the_launch_charset(name):
+    assert SpawnRequest(request_id="11111111-1111-4111-a111-111111111111", revision=1,
+                        project_id=PROJECT, name=name).name == name
+
+
+def test_a_spawn_request_needs_a_project_and_refuses_root_key():
+    rid = "11111111-1111-4111-a111-111111111111"
+    with pytest.raises(ValueError):
+        SpawnRequest(request_id=rid, revision=1)
+    with pytest.raises(ValueError):
+        SpawnRequest(request_id=rid, revision=1, root_key="o-" + "a" * 32)
+    with pytest.raises(ValueError):
+        SpawnRequest(request_id=rid, revision=1, project_id=PROJECT, root_key="o-" + "a" * 32)
+    with pytest.raises(ValueError):
+        SpawnRequest(request_id=rid, revision=1, project_id="/home/me/project")
+    assert SpawnRequest(request_id=rid, revision=1, project_id=PROJECT).name is None
+
+
+def test_the_session_name_pattern_is_the_launch_pattern():
+    from forge_web import launch, models
+    assert models.SESSION_NAME_RE == launch.NAME_RE.pattern
 
 
 def test_a_request_body_cannot_name_a_path_cwd_pane_or_executable():
-    fields = set(MessageRequest.model_fields) | set(SpawnRequest.model_fields)
-    for forbidden in ("path", "cwd", "pane", "executable", "argv", "root", "session", "command"):
-        assert forbidden not in fields
+    """Every request model is enumerated: the ONLY path-typed field anywhere is
+    ProjectCreateRequest.directory (models docstring rule 2)."""
+    from pydantic import BaseModel
+
+    from forge_web import models
+
+    requests = {name: cls for name, cls in vars(models).items()
+                if isinstance(cls, type) and issubclass(cls, BaseModel) and name.endswith("Request")}
+    assert {"MessageRequest", "AnswerRequest", "ControlRequest", "AckRequest", "ParkRequest",
+            "ResolveRequest", "SpawnRequest", "ProjectCreateRequest"} <= set(requests)
+    pathlike = ("path", "cwd", "pane", "executable", "argv", "root", "root_key", "session", "command",
+                "directory", "dir", "folder")
+    found = {(name, field) for name, cls in requests.items() for field in cls.model_fields if field in pathlike}
+    assert found == {("ProjectCreateRequest", "directory")}
 
 
 # ── the child environment at the actual call site ────────────────────────────
@@ -324,6 +388,123 @@ def test_finalize_ready_and_deferred_are_preserved():
 )
 def test_every_spawn_receipt_shape_is_recognised(out, err, expected):
     assert parse_spawn(out, err).spawn_result == expected
+
+
+def test_spawn_summaries_cover_the_launch_outcomes_and_drop_the_old_worktree_claim():
+    from forge_web.actions import _spawn_summary
+    from forge_web.models import OutcomeComponents
+
+    assert _spawn_summary(OutcomeComponents(spawn_result="refused_reuse"), 0) == \
+        "A session was already there; nothing new was started."
+    assert "already running" in _spawn_summary(OutcomeComponents(spawn_result="already_running"), 0)
+    assert "No worktree was created implicitly" not in _spawn_summary(OutcomeComponents(spawn_result="partial"), 4)
+
+
+# ── project launches through the real ActionRunner ───────────────────────────
+
+
+async def _finished(runner, receipt):
+    for _ in range(400):
+        current = runner.operation(receipt.operation_id)
+        if current.state not in (OperationState.QUEUED, OperationState.RUNNING):
+            return current
+        await asyncio.sleep(0.05)
+    raise AssertionError("launch never finished")
+
+
+def _launch_plan(store, record, name=None):
+    from forge_web.launch import LaunchSpec
+    from forge_web.projects import effective_repo_id
+
+    return Plan(action="spawn", argv=[], cwd=record.directory, lock_kind="root",
+                lock_key="project:" + effective_repo_id(record),
+                launch=LaunchSpec(project_id=record.id, requested_name=name, store=store))
+
+
+async def test_a_launch_plan_takes_the_early_branch_and_fills_typed_components(checkout, tmp_path):
+    import os
+
+    from forge_web.projects import ProjectStore
+    from launch_fixtures import git_project, install_launch_stub
+
+    install_launch_stub(checkout)
+    base = tmp_path.resolve()
+    store = ProjectStore(base / "p.json")
+    record = store.create("alpha", str(git_project(base / "alpha")))
+    runner = runner_for(checkout)
+    receipt = await runner.submit("spawn", {"request_id": "11111111-1111-4111-a111-111111111111", "revision": 0},
+                                  lambda: _launch_plan(store, record), None)
+    final = await _finished(runner, receipt)
+    assert final.state is OperationState.EXITED and final.rc == 0
+    assert final.components.spawn_result == "spawned" and final.components.launch_session == "alpha-1"
+    assert os.path.isdir(final.components.launch_root)
+    assert final.components.worktree_resumed is False and final.components.source_untracked == 0
+    assert final.summary.startswith("Started alpha-1 in a new worktree at ")
+    verbs = [c[1:3] for c in checkout.calls() if c[1] in ("worktree", "spawn")]
+    assert verbs == [["worktree", "ensure"], ["worktree", "ensure"], ["spawn", "--root"]]
+    assert "[forge worktree --dry-run]" in final.stdout and "[forge spawn]" in final.stdout
+
+
+async def test_a_qualified_host_reply_marks_the_receipt_uncertain(checkout, tmp_path, monkeypatch):
+    from forge_web.projects import ProjectStore
+    from launch_fixtures import git_project, install_launch_stub
+
+    install_launch_stub(checkout)
+    monkeypatch.setenv("LAUNCH_STUB_SPAWN_JSON", "1")
+    base = tmp_path.resolve()
+    store = ProjectStore(base / "p.json")
+    record = store.create("alpha", str(git_project(base / "alpha")))
+    runner = runner_for(checkout)
+    receipt = await runner.submit("spawn", {"request_id": "11111111-1111-4111-a111-111111111111", "revision": 0},
+                                  lambda: _launch_plan(store, record), None)
+    final = await _finished(runner, receipt)
+    assert final.state is OperationState.EXITED and final.rc == 0
+    assert final.components.spawn_result is None and final.components.launch_session is None
+    assert "could not be confirmed" in final.summary and "No session was started" not in final.summary
+    assert final.uncertainty, "the receipt renders as 'check the result', never as done"
+
+
+async def test_two_concurrent_launches_serialise_on_the_project_lock(checkout, tmp_path, monkeypatch):
+    from forge_web.projects import ProjectStore
+    from launch_fixtures import git_project, install_launch_stub
+
+    install_launch_stub(checkout)
+    monkeypatch.setenv("LAUNCH_STUB_SPAWN_SLEEP", "0.4")
+    base = tmp_path.resolve()
+    store = ProjectStore(base / "p.json")
+    record = store.create("alpha", str(git_project(base / "alpha")))
+    runner = runner_for(checkout)
+    first, second = await asyncio.gather(
+        runner.submit("spawn", {"request_id": "11111111-1111-4111-a111-111111111111", "revision": 0},
+                      lambda: _launch_plan(store, record), None),
+        runner.submit("spawn", {"request_id": "22222222-2222-4222-a222-222222222222", "revision": 0},
+                      lambda: _launch_plan(store, record), None))
+    done = [await _finished(runner, first), await _finished(runner, second)]
+    assert sorted(r.components.launch_session for r in done) == ["alpha-1", "alpha-2"]
+    assert len({r.components.launch_root for r in done}) == 2
+    lines = ["\t".join(c) for c in checkout.calls()]
+    ensures = [i for i, line in enumerate(lines) if "--print-path" in line]
+    spawned = [i for i, line in enumerate(lines) if "spawn-done" in line]
+    assert len(ensures) == 2 and len(spawned) == 2
+    assert ensures[1] > spawned[0], "the second ensure starts only after the first spawn EXITED (C3)"
+
+
+async def test_a_launch_refusal_is_a_refused_receipt_with_typed_components(checkout, tmp_path):
+    from forge_web.projects import ProjectStore
+    from launch_fixtures import git_project, install_launch_stub
+
+    install_launch_stub(checkout)
+    base = tmp_path.resolve()
+    store = ProjectStore(base / "p.json")
+    record = store.create("alpha", str(git_project(base / "alpha")))
+    checkout.set_sessions([("busy", str(base), "$9", "1700000000")])
+    runner = runner_for(checkout)
+    receipt = await runner.submit("spawn", {"request_id": "11111111-1111-4111-a111-111111111111", "revision": 0},
+                                  lambda: _launch_plan(store, record, "busy"), None)
+    final = await _finished(runner, receipt)
+    assert final.state is OperationState.REFUSED
+    assert final.components.spawn_result == "already_running" and final.components.launch_root == str(base)
+    assert [c for c in checkout.calls() if c[1] in ("worktree", "spawn")] == []
 
 def test_clear_types_the_fixed_command_into_pane_zero_of_the_resolved_session(checkout):
     from forge_web.actions import CLEAR_TEXT

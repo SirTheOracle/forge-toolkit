@@ -47,9 +47,11 @@ from .models import (
     SessionIdentity,
     SourceState,
     SourceStatus,
-    SpawnRoot,
+    ProjectsView,
 )
+from . import directories as directories_lib
 from . import orchestrator
+from . import projects as projects_lib
 from .handles import HandleError
 from .projection import stage_facts
 from .sampler import BoardOutcome, BoardSampler, MAX_SCAN_S
@@ -78,13 +80,18 @@ class Snapshot:
 
 class Collector:
     def __init__(self, cfg: Config, *, handles: HandleTable, sampler: BoardSampler,
-                 server_instance: str, mutations_enabled: bool, mutations_detail: str) -> None:
+                 server_instance: str, mutations_enabled: bool, mutations_detail: str,
+                 projects: "projects_lib.ProjectStore | None" = None) -> None:
         self.cfg = cfg
         self.handles = handles
         self.sampler = sampler
         self.server_instance = server_instance
         self.mutations_enabled = mutations_enabled
         self.mutations_detail = mutations_detail
+        #: Command Center projects (projects.py). None in tests that do not exercise them.
+        self.projects = projects
+        #: Folder-browser shortcuts [(name, main checkout, repo id)], rebuilt every publish.
+        self._shortcut_roots: list[tuple[str, str, str | None]] = []
         self._revision = 0
         self._board: dict[str, Any] | None = None
         self._board_fresh = BoardFreshness()
@@ -353,7 +360,18 @@ class Collector:
             self._snapshot.fleet.tmux_state = "unavailable"
             self._snapshot.fleet.tmux_detail = inventory.detail + "; retaining last successful inventory"
             self._snapshot.fleet.board = self._board_fresh.model_copy()
+            # Saved projects stay listed while tmux cannot be read (C1: a project does not
+            # depend on live sessions); members come from the retained inventory.
+            self.refresh_projects()
             return
+        # One-time project seeding (plan §3.3): only on an OK inventory ("unavailable" is not
+        # "empty"), only when the launcher enabled mutations, only against an ABSENT file.
+        if (self.projects is not None and self.cfg.mutations_enabled_at_launch
+                and self.projects.load()[0] == "unseeded"):
+            try:
+                self.projects.seed_once(inventory.sessions)
+            except (OSError, projects_lib.ProjectError) as exc:
+                projects_lib.log.warning("command-center projects not seeded: %s", exc)
         board = self._board or {}
         rows_by_root: dict[str, list[BoardItem]] = {}
         for key in ("hot", "active", "parked"):
@@ -498,7 +516,7 @@ class Collector:
             board=self._board_fresh.model_copy(),
             sessions=cards,
             root_notices=notices,
-            spawn_roots=self._spawn_roots(inventory),
+            projects=self._projects_view(cards, inventory),
         )
         for card in cards:
             details[card.identity.key].revision = self._revision
@@ -507,19 +525,27 @@ class Collector:
             details=details, scopes=scopes, sources=sources, transcripts=transcripts,
         )
 
-    def _spawn_roots(self, inventory: Inventory) -> list[SpawnRoot]:
-        """Issue a handle per offered root. The version is the root's own realpath, so a
-        root keeps its key across polls and a client can never name a path."""
-        live = {s.root for s in inventory.sessions}
-        registered = {e.path for e in inventory.registry.values()}
-        out: list[SpawnRoot] = []
-        for root in spawn_roots(inventory):
-            key = self.handles.issue("root", None, root, root, payload={"root": root})
-            out.append(SpawnRoot(
-                key=key, root=root, label=label_for(root, inventory.registry)[0],
-                live=root in live, registered=root in registered,
-            ))
-        return out
+    def _projects_view(self, cards: list[SessionCard], inventory: Inventory) -> ProjectsView:
+        """Saved projects with their live members (recomputed every publish, never stored),
+        and the folder-browser shortcut cache. File reads only; no subprocess."""
+        self._shortcut_roots = directories_lib.shortcut_roots(spawn_roots(inventory))
+        return self._build_projects([(c.identity.key, c.identity.root) for c in cards])
+
+    def _build_projects(self, sessions: list[tuple[str, str]]) -> ProjectsView:
+        if self.projects is None:
+            state, records, detail = "unavailable", [], "no project store is configured"
+        else:
+            state, records, detail = self.projects.load()
+        return ProjectsView.model_validate(projects_lib.view(state, detail, records, sessions))
+
+    def refresh_projects(self) -> None:
+        """After a project create/delete: rebuild `fleet.projects` IN PLACE from the cached
+        cards so the next GET reflects it. Reads only; no revision bump."""
+        fleet = self._snapshot.fleet
+        fleet.projects = self._build_projects([(c.identity.key, c.identity.root) for c in fleet.sessions])
+
+    def shortcuts(self) -> list[tuple[str, str, str | None]]:
+        return list(self._shortcut_roots)
 
     def _project_session(
         self, session: LiveSession, inventory: Inventory, rows: list[BoardItem],
