@@ -415,6 +415,26 @@ async def test_c9_clean_source_reports_nothing(world):
             result.components["source_ahead"]) == (False, 0, 0)
 
 
+async def test_c9_reported_on_refused_reuse(world):
+    world["sim"].divergence = ("yes", 0, 0)
+    world["sim"].spawn_reply = lambda name, root: (0, "ENSURE @other (already active at %s, 5 panes) — no-op\n" % root, "")
+    result = await world["go"]()
+    assert result.components["spawn_result"] == "refused_reuse"
+    assert result.summary == ("A session was already there; nothing new was started. Uncommitted "
+                              "changes in the project directory were not carried into the worktree.")
+
+
+async def test_c9_reported_on_not_started(world):
+    world["sim"].divergence = ("yes", 0, 0)
+    world["sim"].spawn_reply = lambda name, root: (3, "", "forge: RUNTIME_INVENTORY_DRIFT\n")
+    result = await world["go"]()
+    wt = world["sim"].path_for("alpha-1")
+    assert result.state == "exited" and result.rc == 3 and "spawn_result" not in result.components
+    assert result.summary == ("No session was started. The worktree %s exists and is unused. The next "
+                              "generated name will skip it; type alpha-1 to resume it. Uncommitted "
+                              "changes in the project directory were not carried into the worktree." % wt)
+
+
 def test_divergence_sentence_order():
     assert divergence_sentence(True, 1, 2) == ("Uncommitted changes, 1 untracked file(s) and 2 commit(s) "
                                               "ahead in the project directory were not carried into the worktree.")

@@ -445,7 +445,8 @@ async def launch(runner, spec: LaunchSpec) -> LaunchResult:
         return exited((summary + " " + report).strip(), rc)
     if outcome == "refused_reuse":
         comps.update(spawn_result="refused_reuse")
-        return exited("A session was already there; nothing new was started.", rc)
+        summary = "A session was already there; nothing new was started."
+        return exited((summary + " " + report).strip(), rc)
     if rc == 0 and host_json_result(out):
         # Qualified route (a resumed worktree that carries its own orchestrator binding). NOT
         # classified as a success — the ENSURE refusal above stays the only reuse guard — but
@@ -460,7 +461,7 @@ async def launch(runner, spec: LaunchSpec) -> LaunchResult:
     summary = "No session was started. The worktree %s exists and is unused." % real_wt
     if not resumed:
         summary += " The next generated name will skip it; type %s to resume it." % name
-    return exited(summary, rc)
+    return exited((summary + " " + report).strip(), rc)
 
 
 async def run(runner, plan, receipt) -> None:
