@@ -1,7 +1,9 @@
 import type {
+  DirectoryListing,
   FleetSnapshot,
   OperationReceipt,
   Problem,
+  ProjectView,
   SessionDetailView,
   TranscriptPage,
 } from "./types";
@@ -35,6 +37,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     }
     throw new ApiProblem(response.status, problem);
   }
+  if (response.status === 204) return undefined as T;
   return (await response.json()) as T;
 }
 
@@ -94,6 +97,23 @@ export const postAction = (sessionKey: string, action: string, body: ActionBody)
 
 export const postSpawn = (body: ActionBody) =>
   request<OperationReceipt>("/api/spawn", { method: "POST", body: JSON.stringify(body) });
+
+/** Save a project (a name + an existing git directory). Refusals arrive as ApiProblem. */
+export const createProject = (body: { name: string; directory: string }) =>
+  request<ProjectView>("/api/projects", { method: "POST", body: JSON.stringify(body) });
+
+/** Remove the Command Center entry only; folders, worktrees and sessions are untouched. */
+export const deleteProject = (id: string) =>
+  request<void>(`/api/projects/${encodeURIComponent(id)}`, { method: "DELETE" });
+
+/** Folder browser: directory names only. `path` omitted = the server's home folder. */
+export const listDirectory = (path?: string | null, hidden = false) => {
+  const query = new URLSearchParams();
+  if (path) query.set("path", path);
+  if (hidden) query.set("hidden", "1");
+  const suffix = query.toString();
+  return request<DirectoryListing>(`/api/directories${suffix ? `?${suffix}` : ""}`);
+};
 
 export const postRefresh = () =>
   request<{ coalesced: number; next_attempt_in_s: number }>("/api/refresh", { method: "POST" });

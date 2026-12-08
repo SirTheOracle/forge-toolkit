@@ -9,12 +9,13 @@ vi.mock("./api", async () => {
   const actual=await vi.importActual<typeof api>("./api");
   return {...actual,getFleet:vi.fn(),getSession:vi.fn(),getOperation:vi.fn(),postAction:vi.fn(),postSpawn:vi.fn(),getTranscript:vi.fn()};
 });
+const PID="p-aaaaaaaaaaaa";
 const stage={session_pending_stage:null,session_pending_source:"",current_pending:null,concurrent_pending:[],parked:[],running:false,running_evidence:"",active_pipeline:"alpha",last_stage_completed:null,last_stage_status:null,last_worker:null,next_stage_intent:"qa",context_updated_at:null,board_stages:[],ambiguous:false,ambiguity_detail:"",status_excerpt:"context only status"};
 function detail(key: string): SessionDetailView {
   return {revision:1,generated_at:"t",identity:{key,name:key,root:"/project",session_id:"$1",created:"1700000000",label:"project",label_source:"root_basename",repo_alias:null,repo_id:null,has_dev:true},objective_excerpt:"Build "+key,objective_source:"Source excerpt",stage,asks:[],board_items:[],feed:[],feed_backlog:false,feed_backlog_detail:"",responses:[],sources:[],callbacks:[],ack_scope:null};
 }
 function fleet():FleetSnapshot {
-  return {revision:1,generated_at:"t",server_instance:"instance",mutations_enabled:true,mutations_detail:"",tmux_state:"ok",tmux_detail:"",board:{schema_name:null,generated_at:null,heartbeat:null,heartbeat_age_s:null,stale:false,busy:false,unavailable_reason:null,exit_code:0,last_success_at:"t",last_success_age_s:8,last_attempt_at:"t",collection_state:"ok",next_attempt_in_s:5},sessions:["a","b"].map(key=>({...detail(key),attention_count:0,open_ask_count:0,partial_startup:false,pane_count:5})),root_notices:[],spawn_roots:[{key:"root",root:"/project",label:"project",live:true,registered:true}]};
+  return {revision:1,generated_at:"t",server_instance:"instance",mutations_enabled:true,mutations_detail:"",tmux_state:"ok",tmux_detail:"",board:{schema_name:null,generated_at:null,heartbeat:null,heartbeat_age_s:null,stale:false,busy:false,unavailable_reason:null,exit_code:0,last_success_at:"t",last_success_age_s:8,last_attempt_at:"t",collection_state:"ok",next_attempt_in_s:5},sessions:["a","b"].map(key=>({...detail(key),attention_count:0,open_ask_count:0,partial_startup:false,pane_count:5})),root_notices:[],projects:{state:"ok",detail:"",items:[{id:PID,name:"demo",directory:"/project",origin:"seed",members:[{session_key:"a",location:"root"},{session_key:"b",location:"root"}],launchable:true,launch_blocker:""}],unassigned:[]}};
 }
 function receipt(state: OperationReceipt["state"]="queued"):OperationReceipt {
   return {operation_id:"instance:1",server_instance:"instance",request_id:"rid",session_key:"a",action:"answer",state,duplicate:false,created_at:"t",finished_at:null,rc:0,summary:state==="exited"?"Answer delivered; callback cleanup FAILED.":"Queued",stdout:"",stderr:"",truncated_output:false,components:{recorded:true,delivered:state==="exited",cleanup:state==="exited"?"failed":null,lock_release_state:null,finalize:null,park_result:null,spawn_result:null,ack_outcome:null,ack_applied_count:null,offers_redispatch:false},uncertainty:""};
@@ -45,22 +46,86 @@ it("shows restart uncertainty without replaying a stored operation",async()=>{
  window.sessionStorage.setItem("forge-web.intents",JSON.stringify({a:{owner:"a",action:"message",instance:"old",body:{request_id:"id",revision:1},receipt:receipt()}}));
  mount();fireEvent.click(await screen.findByRole("button",{name:/^a · /}));await screen.findByText(/Server restarted: outcome uncertain/);expect(api.postAction).not.toHaveBeenCalled();
 });
-it("spawns from an empty fleet and displays the completed ensure result",async()=>{
+function launched(spawn_result: OperationReceipt["components"]["spawn_result"], extra: Partial<OperationReceipt> = {}, comps: Partial<OperationReceipt["components"]> = {}): OperationReceipt {
+ return {...receipt("exited"),action:"spawn",session_key:null,summary:"Started a in a new worktree at /project.",components:{...receipt().components,delivered:null,cleanup:null,spawn_result,launch_session:"a",launch_root:"/project",...comps},...extra};
+}
+it("spawns into a project from an empty fleet and displays the launch result",async()=>{
  const empty=fleet();empty.sessions=[];vi.mocked(api.getFleet).mockResolvedValue(empty);
  vi.mocked(api.postSpawn).mockResolvedValue({...receipt(),action:"spawn",session_key:null});
- vi.mocked(api.getOperation).mockResolvedValue({...receipt("exited"),action:"spawn",summary:"Already active at that root",components:{...receipt().components,spawn_result:"ensured"}});
+ vi.mocked(api.getOperation).mockResolvedValue(launched("spawned",{summary:"Started desired in a new worktree at /project/.forge-worktrees/project-desired."},{launch_session:"desired",launch_root:"/project/.forge-worktrees/project-desired"}));
  mount();await screen.findByText("No live Forge sessions.");fireEvent.change(screen.getByLabelText("Spawn name"),{target:{value:"desired"}});fireEvent.click(screen.getByRole("button",{name:"Start session"}));
- await screen.findByText("Already active at that root");expect(api.postSpawn).toHaveBeenCalledWith(expect.objectContaining({root_key:"root",name:"desired"}));
+ await screen.findByText("Started desired in a new worktree at /project/.forge-worktrees/project-desired.");
+ expect(api.postSpawn).toHaveBeenCalledWith(expect.objectContaining({project_id:PID,name:"desired"}));
+ expect(vi.mocked(api.postSpawn).mock.calls[0]?.[0]).not.toHaveProperty("root_key");
 });
 it("starts a fresh intent after a completed spawn selected its session",async()=>{
  vi.mocked(api.postSpawn).mockResolvedValue({...receipt(),action:"spawn",session_key:null});
- vi.mocked(api.getOperation).mockResolvedValue({...receipt("exited"),action:"spawn",session_key:null,stdout:"ENSURE @a\n",summary:"Already active at that root",components:{...receipt().components,spawn_result:"ensured"}});
+ vi.mocked(api.getOperation).mockResolvedValue(launched("spawned"));
  mount();await screen.findByRole("button",{name:/^a · /});
  fireEvent.change(screen.getByLabelText("Spawn name"),{target:{value:"a"}});fireEvent.click(screen.getByRole("button",{name:"Start session"}));
- await screen.findByText("Already active at that root");await waitFor(()=>expect(window.localStorage.getItem("forge-web.selection")).toBe("a"));
+ await screen.findByText("Started a in a new worktree at /project.");await waitFor(()=>expect(window.localStorage.getItem("forge-web.selection")).toBe("a"));
  fireEvent.change(screen.getByLabelText("Spawn name"),{target:{value:"another"}});fireEvent.click(screen.getByRole("button",{name:"Start session"}));
  await waitFor(()=>expect(api.postSpawn).toHaveBeenCalledTimes(2));
  const calls=vi.mocked(api.postSpawn).mock.calls;expect(calls[0]?.[0].request_id).not.toBe(calls[1]?.[0].request_id);
+});
+it("requires a project: with none, Start is disabled and says to add one",async()=>{
+ const none=fleet();none.sessions=[];none.projects={state:"ok",detail:"",items:[],unassigned:[]};vi.mocked(api.getFleet).mockResolvedValue(none);
+ mount();await screen.findByText("Add a project first.");
+ expect(screen.getByRole("button",{name:"Start session"})).toBeDisabled();
+ expect(screen.queryByLabelText("Spawn project")).toBeNull();
+});
+it("disables Start for a project that is not launchable",async()=>{
+ const f=fleet();f.projects.items=[{...f.projects.items[0]!,launchable:false,launch_blocker:"no .claude/forge-project.yml in /project"}];vi.mocked(api.getFleet).mockResolvedValue(f);
+ mount();await screen.findByRole("button",{name:/^a · /});
+ expect(screen.getByRole("button",{name:"Start session"})).toBeDisabled();
+ expect(screen.getByRole("button",{name:"Start session in demo"})).toHaveAttribute("title","no .claude/forge-project.yml in /project");
+});
+it.each([["partial","exited"],["already_running","refused"]] as const)("selects the named session for a %s launch",async(result,state)=>{
+ vi.mocked(api.postSpawn).mockResolvedValue({...receipt(),action:"spawn",session_key:null});
+ vi.mocked(api.getOperation).mockResolvedValue(launched(result,{state,rc:state==="refused"?null:4,summary:"Session b is alive."},{launch_session:"b"}));
+ mount();await screen.findByRole("button",{name:/^b · /});
+ fireEvent.change(screen.getByLabelText("Spawn name"),{target:{value:"b"}});fireEvent.click(screen.getByRole("button",{name:"Start session"}));
+ await waitFor(()=>expect(screen.getByRole("button",{name:/^b · /})).toHaveAttribute("aria-pressed","true"));
+});
+it("refused_reuse and a wrong root select nothing",async()=>{
+ vi.mocked(api.postSpawn).mockResolvedValue({...receipt(),action:"spawn",session_key:null});
+ vi.mocked(api.getOperation).mockResolvedValueOnce(launched("refused_reuse",{summary:"A session was already there; nothing new was started."},{launch_session:null,launch_root:null}));
+ mount();await screen.findByRole("button",{name:/^b · /});
+ fireEvent.click(screen.getByRole("button",{name:/^a · /}));
+ fireEvent.click(screen.getByRole("button",{name:"Start session"}));
+ await screen.findByText("A session was already there; nothing new was started.");
+ expect(screen.getByRole("button",{name:/^b · /})).toHaveAttribute("aria-pressed","false");
+ vi.mocked(api.getOperation).mockResolvedValue(launched("spawned",{summary:"elsewhere"},{launch_session:"b",launch_root:"/somewhere-else"}));
+ fireEvent.click(screen.getByRole("button",{name:"Start session"}));await screen.findByText("elsewhere");
+ expect(screen.getByRole("button",{name:/^b · /})).toHaveAttribute("aria-pressed","false");
+});
+it.each([
+ ["Started a in a new worktree at /project/w. Uncommitted changes and 2 commit(s) ahead in the project directory were not carried into the worktree."],
+ ["Started a in a new worktree at /project/w. 3 untracked file(s) in the project directory were not carried into the worktree."],
+ ["Resumed existing worktree /project/w for session a."],
+])("shows the whole launch summary and keeps it after the session is selected: %s",async(summary)=>{
+ vi.mocked(api.postSpawn).mockResolvedValue({...receipt(),action:"spawn",session_key:null});
+ vi.mocked(api.getOperation).mockResolvedValue(launched("spawned",{summary}));
+ mount();await screen.findByRole("button",{name:/^a · /});
+ fireEvent.click(screen.getByRole("button",{name:"Start session in demo"}));      // opens the launch form
+ fireEvent.click(screen.getByRole("button",{name:"Start session"}));
+ await screen.findByText(summary);
+ await waitFor(()=>expect(screen.getByRole("button",{name:/^a · /})).toHaveAttribute("aria-pressed","true"));
+ expect(screen.getByText(summary)).toBeVisible();
+});
+it("the project panel's Start session preselects that project and opens the form",async()=>{
+ const f=fleet();f.projects.items=[...f.projects.items,{id:"p-bbbbbbbbbbbb",name:"other",directory:"/other",origin:"user",members:[],launchable:true,launch_blocker:""}];
+ vi.mocked(api.getFleet).mockResolvedValue(f);vi.mocked(api.postSpawn).mockResolvedValue({...receipt(),action:"spawn",session_key:null});
+ mount();await screen.findByRole("button",{name:/^a · /});
+ fireEvent.click(screen.getByRole("button",{name:"Start session in other"}));
+ expect(screen.getByLabelText("Spawn project")).toHaveValue("p-bbbbbbbbbbbb");
+ expect(screen.getByLabelText("Spawn name").closest("details")).toHaveAttribute("open");
+ fireEvent.click(screen.getByRole("button",{name:"Start session"}));
+ await waitFor(()=>expect(api.postSpawn).toHaveBeenCalledWith(expect.objectContaining({project_id:"p-bbbbbbbbbbbb"})));
+});
+it("tags inbox rows with their project",async()=>{
+ mount();const row=await screen.findByRole("button",{name:/^a · /});
+ expect(row.getAttribute("title")).toContain("project: demo");
 });
 it("scope changes replace target and outside-fleet preview before submission",async()=>{
  const d=detail("a");const scope={target:"a",target_kind:"session",visible:[],outside_fleet_count:0,estimate_note:"estimate",available:true,unavailable_reason:""};d.ack_scope=scope;d.ack_scopes={session:scope,root_basename:{...scope,target:"project",target_kind:"root_basename",outside_fleet_count:3}};

@@ -6,6 +6,8 @@ import type { OperationReceipt } from "./types";
 import Inbox from "./components/Inbox";
 import SessionDetail from "./components/SessionDetail";
 import SpawnForm from "./components/SpawnForm";
+import ProjectsPanel from "./components/ProjectsPanel";
+import { projectNames } from "./projects";
 import { Receipt } from "./components/ActionCards";
 import { useTheme } from "./hooks/useTheme";
 import { useSessionDetails } from "./hooks/useSessionDetails";
@@ -43,7 +45,7 @@ export default function App() {
   const [advance, setAdvance] = useState<{ from: string; requestId: string } | null>(null);
   const current = useRef(intents);
   const sending = useRef(new Set<string>());
-  const [root, setRoot] = useState("");
+  const [projectId, setProjectId] = useState("");
   const [name, setName] = useState("");
   const [spawnOpen, setSpawnOpen] = useState(false);
   const theme = useTheme();
@@ -188,28 +190,35 @@ export default function App() {
     });
   }, [draftKeyOf]);
   const spawn = intents.spawn;
+  // Select the session a launch named, by its exact name AND root: a session that started
+  // (spawned), is alive but half-populated (partial), or was already running under the typed
+  // name. "refused_reuse" names no session and selects nothing.
   useEffect(() => {
-    if (!snapshot || !spawn?.receipt || spawn.receipt.state !== "exited" || spawn.receipt.rc !== 0) return;
-    const chosen = snapshot.spawn_roots.find(r => r.key === spawn.body.root_key);
-    const reported = spawn.receipt.stdout.match(/(?:SPAWNED|ENSURE) @([^\s]+)/)?.[1];
-    const found = snapshot.sessions.find(s => s.identity.root === chosen?.root
-      && Boolean(reported) && s.identity.name === reported);
-    if (found && !spawn.uncertain) { setSelected(found.identity.key); update("spawn", { uncertain: true }); }
+    const r = spawn?.receipt;
+    if (!snapshot || !r || spawn.uncertain) return;
+    const c = r.components;
+    const named = (r.state === "exited" && (c.spawn_result === "spawned" || c.spawn_result === "partial"))
+      || (r.state === "refused" && c.spawn_result === "already_running");
+    if (!named || !c.launch_session || !c.launch_root) return;
+    const found = snapshot.sessions.find(s => s.identity.name === c.launch_session && s.identity.root === c.launch_root);
+    if (found) { setSelected(found.identity.key); update("spawn", { uncertain: true }); }
   }, [snapshot, spawn, update]);
   const count = rows ? needCount(rows) : 0;
   const selectedDetail = details.selectedDetail;
   const boardOk = Boolean(snapshot && snapshot.board.collection_state === "ok" && !snapshot.board.stale
     && !snapshot.board.unavailable_reason && snapshot.board.last_success_age_s !== null);
-  const chosenRoot = root || snapshot?.spawn_roots[0]?.key || "";
+  const projectItems = snapshot?.projects?.items ?? [];
+  const chosenProject = projectItems.some(p => p.id === projectId) ? projectId
+    : (projectItems.find(p => p.launchable) ?? projectItems[0])?.id ?? "";
   const selectedIntent = selected ? intents[selected] : undefined;
   const draftKey = selected ? `${selected}:composer` : "";
   const retry = (i: Intent | undefined) => i?.retry && !i.uncertain && (
     <button onClick={() => { void submit(i); }}>Reconcile same request</button>
   );
-  const spawnForm = <SpawnForm snapshot={snapshot} root={chosenRoot} onRoot={setRoot} name={name} onName={setName}
+  const spawnForm = <SpawnForm snapshot={snapshot} projectId={chosenProject} onProject={setProjectId} name={name} onName={setName}
     busy={Boolean(spawn && pending(spawn))} open={spawnOpen} forced={noLive} onToggle={setSpawnOpen}
-    onStart={() => { if (snapshot) void submit({ owner: "spawn", action: "spawn", instance: snapshot.server_instance,
-      body: { request_id: newRequestId(), revision: snapshot.revision, expected_server_instance: snapshot.server_instance, root_key: chosenRoot, ...(name ? { name } : {}) } }); }}
+    onStart={() => { if (snapshot && chosenProject) void submit({ owner: "spawn", action: "spawn", instance: snapshot.server_instance,
+      body: { request_id: newRequestId(), revision: snapshot.revision, expected_server_instance: snapshot.server_instance, project_id: chosenProject, ...(name ? { name } : {}) } }); }}
     receipt={spawn?.receipt} error={spawn?.error} recovery={retry(spawn)} />;
   return <div className="shell">
     <header className="product-head">
@@ -229,7 +238,9 @@ export default function App() {
         && (pending(i) || i.uncertain) && !snapshot?.sessions.some(s => s.identity.key === i.owner))
         .map(i => <button key={i.owner} onClick={() => select(i.owner)}>Recover operation for {i.ownerLabel ?? i.owner}</button>)}
       <div className="fleet-list">
-        <Inbox fleet={snapshot ?? null} rows={rows} selected={selected} onSelect={select} />
+        <Inbox fleet={snapshot ?? null} rows={rows} selected={selected} onSelect={select} projectNames={projectNames(snapshot)} />
+        <ProjectsPanel fleet={snapshot ?? null} selected={selected} onSelect={select}
+          onStartIn={id => { setProjectId(id); setSpawnOpen(true); }} onChanged={() => { void fleet.refetch(); }} />
         {boardOk && <p className="inbox-foot"><span className="live" title={`Session data last read ${Math.floor(snapshot!.board.last_success_age_s ?? 0)}s ago`}>Live</span></p>}
       </div>
       {!noLive && spawnForm}

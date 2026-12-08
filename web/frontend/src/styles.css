@@ -262,3 +262,40 @@ pre { font-size: var(--fs-12); white-space: pre-wrap; word-break: break-word; ba
   .detail > p, .detail > .card { margin-inline: 16px; padding-inline: 0; }
   .spawn-main { padding: 20px 16px; margin: 16px 0; }
 }
+
+/* ── projects panel and folder browser (command-center-project-sessions) ─── */
+.projects { display: flex; flex-direction: column; gap: 8px; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line); }
+.projects-status { margin: 0; padding: 0 12px; font-size: var(--fs-12); color: var(--warn); }
+.project { display: flex; flex-direction: column; gap: 4px; padding: 8px 12px; border: 1px solid var(--line); border-radius: var(--r-10); }
+.project-head { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.project-name { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-dir { margin-left: auto; font-size: var(--fs-12); color: var(--muted); flex: none; }
+.project-empty, .project-note, .project-chosen { margin: 0; font-size: var(--fs-12); color: var(--muted); overflow-wrap: anywhere; }
+.project-member { text-align: left; min-height: var(--tap); padding: 4px 8px; border: 1px solid transparent; border-radius: var(--r-8);
+  background: none; color: var(--text); font-size: var(--fs-13); overflow-wrap: anywhere; cursor: pointer; }
+.project-member:hover, .project-member[aria-pressed="true"] { border-color: var(--line); background: var(--panel); }
+.project-actions, .project-confirm, .project-unassigned { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.project-actions button, .project-unassigned button, .project-add button, .picker button { min-height: var(--tap); padding: 0 12px;
+  border: 1px solid var(--line); border-radius: var(--r-8); background: none; color: var(--text); cursor: pointer; }
+.project-actions button:disabled, .project-add button:disabled, .picker button:disabled { opacity: .5; cursor: default; }
+.project-unassigned { justify-content: space-between; font-size: var(--fs-13); }
+.project-add summary { cursor: pointer; min-height: var(--tap); display: flex; align-items: center; font-size: var(--fs-13);
+  font-weight: 600; color: var(--muted); padding: 0 12px; }
+.project-add label { display: block; color: var(--muted); font-size: var(--fs-12); margin: 8px 0; }
+.project-add input, .picker-goto input { display: block; width: 100%; min-height: var(--tap); margin-top: 4px; background: var(--bg);
+  color: var(--text); border: 1px solid var(--line); border-radius: var(--r-8); padding: 0 10px; }
+.row-project { flex: none; padding: 0 6px; border: 1px solid var(--line); border-radius: var(--r-8); font-size: var(--fs-12); color: var(--muted); }
+.picker { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
+.picker-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.picker-path { min-width: 0; overflow-wrap: anywhere; font-size: var(--fs-12); }
+.picker-shortcuts { display: flex; flex-wrap: wrap; gap: 6px; }
+.picker-list { list-style: none; margin: 0; padding: 0; max-height: 16rem; overflow-y: auto; border: 1px solid var(--line); border-radius: var(--r-8); }
+.picker-list button { width: 100%; text-align: left; border: 0; border-radius: 0; display: flex; align-items: center; gap: 6px; }
+.picker-list li + li { border-top: 1px solid var(--line); }
+.picker-empty, .picker-note, .picker-error { margin: 0; padding: 6px 8px; font-size: var(--fs-12); color: var(--muted); }
+.picker-error { color: var(--warn); }
+.picker .tag { padding: 0 6px; border: 1px solid var(--line); border-radius: var(--r-8); font-size: var(--fs-12); color: var(--muted); }
+.picker-hidden { display: flex; align-items: center; gap: 6px; font-size: var(--fs-12); color: var(--muted); }
+.picker-goto { display: flex; gap: 6px; align-items: flex-end; }
+.picker-goto input { flex: 1; }
+.spawn-none { margin: 0 0 10px; color: var(--muted); font-size: var(--fs-13); }
