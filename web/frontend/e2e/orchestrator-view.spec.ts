@@ -99,7 +99,8 @@ test("a worker permission notice is labelled by pane and never means the orchest
 
 test("pipeline progress comes from session-proved bridge events", async ({ page }) => {
   await open(page);
-  await expect(page.getByText(/coding is pending · running status unconfirmed\./)).toBeVisible({ timeout: 15_000 });
+  // A2: no trailing period before the " · " separator that joins it to the next qualifier.
+  await expect(page.getByText(/coding is pending · running status unconfirmed · not recently confirmed/)).toBeVisible({ timeout: 15_000 });
   fixtureCli("event", "--name", "forge-e2e", "--type", "DISPATCH", "--stage", "coding", "--worker", "codex-a");
   await expect(page.getByText(/coding is running for alpha on codex-a/)).toBeVisible({ timeout: 15_000 });
 });

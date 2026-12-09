@@ -152,7 +152,17 @@ svg.lucide.fi-project-icon { color: var(--project, var(--muted)); }
 .spawn-none { margin: 0 0 10px; color: var(--muted); font-size: var(--fs-13); }
 
 /* ── session pane: header, activity banner, Context used, conversation or Details, docked composer ── */
-.session-view { flex: 1; min-height: 0; display: grid; grid-template-rows: auto auto minmax(120px, 1fr) auto; }
+/* The conversation row (3) gives up space under pressure before anything else does, but it is
+ * not 0: a grid item whose overflow is not visible gets an automatic minimum size of zero (the
+ * CSS Sizing spec's "automatic minimum size" rule), and this row's own `.conversation` has
+ * `overflow-y: auto` — so without a real floor here, the docked composer below (row 4, which
+ * has its own real floor to protect a single open question, A3) would win every byte of a
+ * tight viewport and leave the newest reply painted over entirely (VQ-1/VQ-2's own scenario,
+ * three open questions + a receipt, at 1024x700/1280x720). 60px is the smallest floor that
+ * still keeps the reply visible there (verified: e2e/ask-lifecycle.spec.ts, VQ-1/VQ-2) while
+ * leaving the docked composer's protected floor (below) enough room not to overflow the pane
+ * when Context used is also expanded (A3's other required state). */
+.session-view { flex: 1; min-height: 0; display: grid; grid-template-rows: auto auto minmax(60px, 1fr) auto; }
 .session-head, .session-summary, .conversation-col, .details-col, .composer, .dock-outcome { width: 100%; }
 .session-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px 12px;
   padding: 15px 16px 0; }
@@ -172,8 +182,8 @@ svg.lucide.fi-project-icon { color: var(--project, var(--muted)); }
  * a lightly tinted card whose signal colour comes from the theme tokens only — blue for work,
  * violet for a queue, amber for an owner or terminal action, muted for idle, unconfirmed and
  * retained views, green for a recorded completion. Every colour is paired with a label and icon. */
-.session-summary { display: grid; gap: 10px; padding: 12px 16px 2px; }
-.activity-banner { --signal: var(--muted); display: grid; gap: 10px; min-width: 0; padding: 11px 12px;
+.session-summary { display: grid; gap: 8px; padding: 8px 16px 0; }
+.activity-banner { --signal: var(--muted); display: grid; gap: 8px; min-width: 0; padding: 8px 12px;
   border: 1px solid color-mix(in srgb, var(--signal) 38%, var(--line)); border-radius: var(--r-8);
   background: color-mix(in srgb, var(--signal) 6%, var(--panel)); overflow-wrap: anywhere; }
 .activity-queued { --signal: var(--purple); }
@@ -197,7 +207,7 @@ svg.lucide.fi-project-icon { color: var(--project, var(--muted)); }
 /* Last completed and Needs you read as a pair while there is room and stack when there is not,
  * from the banner's own width, so rail toggles and narrow layouts need no breakpoint. */
 .activity-foot { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); gap: 8px 12px;
-  padding-top: 8px; border-top: 1px solid var(--line); }
+  padding-top: 5px; border-top: 1px solid var(--line); }
 .activity-aux { display: flex; align-items: flex-start; gap: 6px; min-width: 0; font-size: var(--fs-12); color: var(--muted); }
 .activity-aux > svg.lucide { margin-top: 2px; }
 .activity-aux-label { font-weight: 600; color: var(--text); }
@@ -214,7 +224,7 @@ svg.lucide.fi-project-icon { color: var(--project, var(--muted)); }
 .context-label { display: inline-flex; align-items: center; gap: 4px; font-weight: 600; color: var(--text); }
 .context-disclosure[open] .context-chevron { transform: rotate(90deg); }
 .context-line { color: var(--muted); font-variant-numeric: tabular-nums; }
-.context-meters { display: grid; grid-template-columns: repeat(auto-fit, minmax(84px, 1fr)); gap: 7px; margin: 0; padding: 4px 8px 8px; }
+.context-meters { display: grid; grid-template-columns: repeat(auto-fit, minmax(84px, 1fr)); gap: 7px; margin: 0; padding: 3px 8px 3px; }
 .context-meter { min-width: 0; font-size: var(--fs-12); color: var(--muted); }
 .context-meter dt { overflow-wrap: anywhere; }
 .context-meter dd { display: flex; align-items: center; gap: 5px; margin: 1px 0 0; }
@@ -273,10 +283,16 @@ svg.lucide.fi-project-icon { color: var(--project, var(--muted)); }
 
 /* docked composer: the tray and the outcome card are allowed to shrink (and scroll inside
  * themselves); the composer (reply box + Send) never does, so it is always fully in view even
- * when several questions are open (VQ-1, VQ-2). The dock's own max-height is the budget that
- * keeps the conversation row above it from being squeezed out. */
-.composer-dock { min-width: 0; min-height: 0; max-height: min(52vh, 30rem); padding: 13px 16px;
-  background: var(--panel); display: flex; flex-direction: column; overflow: hidden; }
+ * when several questions are open (VQ-1, VQ-2) — that heavier scenario is expected to need its
+ * own internal scroll and keeps shrinking below this floor exactly as before (the conversation
+ * row above claims its own floor first, see .session-view). min-height exists only to guard the
+ * ONE-open-question case the activity banner's growth newly squeezed (A3): 250px is just above
+ * one question's own natural height (tray + composer + padding, measured ~245px) so a single
+ * question is never clipped, but well under the dock's many-questions budget (max-height,
+ * 30rem/52vh) so it never binds in the VQ-1/VQ-2 scenario. fit-content (not max-content) still
+ * respects that max-height cap instead of ignoring it. */
+.composer-dock { min-width: 0; min-height: fit-content(250px); max-height: min(52vh, 30rem);
+  padding: 11px 16px; background: var(--panel); display: flex; flex-direction: column; overflow: hidden; }
 /* a real floor, not 0: enough for one Dismiss button to be scrolled fully into view even when
  * the dock's own budget is squeezed (VQ-1, VQ-2). The outcome card has no such floor — it is
  * the one piece here that is allowed to disappear under pressure. */

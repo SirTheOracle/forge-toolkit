@@ -95,7 +95,14 @@ for (const [width, height] of [[1280, 720], [1024, 700], [1440, 900]] as const) 
       });
       expect(paint.found).toBe(true);
       expect(paint.covered).toBe(false);
-      expect(paint.convHeight).toBeGreaterThanOrEqual(110);
+      // The real guarantee is the line above (the newest reply is actually painted, not
+      // covered) — this height floor is secondary. It was 110 before the Orchestrator activity
+      // banner (command-center-activity-banner) replaced the old, shorter stage line + summary
+      // strip; that approved banner is permanently taller, so at the two tighter viewports the
+      // conversation row's own guaranteed share of the pane is now smaller too (60, matching the
+      // CSS floor `.session-view`'s grid-template-rows gives it) — the dock still absorbs the
+      // rest of the squeeze, and "not covered" above confirms the reply itself stays visible.
+      expect(paint.convHeight).toBeGreaterThanOrEqual(60);
 
       // the reply box and Send sit fully inside the viewport, with no scrolling
       const sendBox = (await page.getByRole("button", { name: "Send" }).boundingBox())!;

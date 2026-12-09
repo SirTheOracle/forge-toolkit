@@ -112,7 +112,9 @@ export function needsYou(detail: SessionDetailView, fallback: AwaitingOwner[] = 
       route: kind === "message" ? "Reply in the conversation below."
         : kind === "ask" && askFor(detail, lead)?.actionable ? "Answer it in the question tray below." : null };
   }
-  if (!view || view.summary.state === "unknown" || view.summary.evidence === "none") {
+  // Legacy/limited evidence is insufficient to characterize the owner queue, same as no
+  // evidence at all (plan: "Use Unconfirmed when evidence is insufficient...").
+  if (!view || view.summary.state === "unknown" || view.summary.evidence === "none" || view.summary.evidence === "legacy") {
     return { kind: "unconfirmed", text: "Unconfirmed", more: 0, lastKnown, route: null };
   }
   return { kind: "none", text: lastKnown ? "None in the last view" : "No action needed", more: 0, lastKnown, route: null };
@@ -175,6 +177,9 @@ export function activitySignals(detail: SessionDetailView, fallback: AwaitingOwn
   }
   // Idle, waiting and unconfirmed views with nothing more specific keep the existing wording.
   if (activity.length === 0) activity.push({ key: "activity", text: s.activity || live.line });
+  // Every qualifier is kept (C5); only the punctuation of the join changes: a part followed by
+  // another (joined with " · ") never ends in its own sentence-final period (A2).
+  for (let i = 0; i < activity.length - 1; i++) activity[i] = { ...activity[i]!, text: activity[i]!.text.replace(/\.$/, "") };
   const stale = view.collection === "stale";
   const evidence: string[] = [];
   if (s.evidence !== "exact") {

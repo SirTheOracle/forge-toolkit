@@ -85,6 +85,8 @@ describe("needsYou", () => {
       .toEqual({ kind: "none", text: "None in the last view", more: 0, lastKnown: true, route: null });
     expect(needsYou(makeDetail("a", { orchestrator: orchestrator({ state: "unknown" }) })).text).toBe("Unconfirmed");
     expect(needsYou(makeDetail("a", { orchestrator: orchestrator({ state: "idle", evidence: "none" }) })).text).toBe("Unconfirmed");
+    // A1: legacy/limited evidence is also insufficient to characterize an empty owner queue.
+    expect(needsYou(makeDetail("a", { orchestrator: orchestrator({ state: "idle", evidence: "legacy" }) })).text).toBe("Unconfirmed");
     expect(needsYou(makeDetail("a", { orchestrator: null })).text).toBe("Unconfirmed");
   });
 
@@ -133,6 +135,16 @@ describe("activitySignals and announcement", () => {
     expect(observed("waiting_work")).toBe("Observed 4m ago");
     for (const state of ["queued", "idle", "waiting_owner", "unknown"] as const) expect(observed(state)).toBeNull();
     expect(observed("idle", "stale")).toBe("Last observed 4m ago");
+  });
+
+  it("strips a non-last part's trailing period before the join separator (A2), keeping every qualifier", () => {
+    const d = makeDetail("a", { orchestrator: orchestrator({ state: "idle",
+      live: { ...orchestrator().summary.live, state: "idle", line: "Idle." },
+      progress: { phase: "running", text: "running status unconfirmed.", slug: "alpha", stage: "review", worker: null,
+        started_at: null, source_at: null, fresh: false } }) });
+    // Previously ["running status unconfirmed.", "not recently confirmed"] -> joined by the renderer's
+    // " · " as "running status unconfirmed. · not recently confirmed" (the A2 defect).
+    expect(activitySignals(d).activity.map((p) => p.text)).toEqual(["running status unconfirmed", "not recently confirmed"]);
   });
 
   it("announces state and obligation with one closing mark", () => {

@@ -50,6 +50,21 @@ for (const scheme of ["dark", "light"] as const) {
       await expect(page.locator(".stage-line, .summary-strip")).toHaveCount(0);
       const dock = await box(page, ".composer-dock");
       expect(dock.y + dock.height).toBeLessThanOrEqual(700);
+      // A3: at this viewport the question tray's single open question is never clipped by the
+      // banner's own footprint, collapsed or expanded (the conversation row gives way instead —
+      // it has no floor of its own, unlike the banner, the tray and the composer).
+      const notClipped = () => expect.poll(() => page.locator(".question-tray")
+        .evaluate((el) => el.scrollHeight <= el.clientHeight + 1)).toBe(true);
+      await notClipped();
+      await expect(page.getByLabel("message")).toBeInViewport();
+      await disclosure(page).locator("summary").click();
+      await expect(disclosure(page)).toHaveAttribute("open", "");
+      await notClipped();
+      const expandedDock = await box(page, ".composer-dock");
+      expect(expandedDock.y + expandedDock.height).toBeLessThanOrEqual(700);
+      await expect(page.getByLabel("message")).toBeInViewport();
+      await disclosure(page).locator("summary").click();
+      await expect(disclosure(page)).not.toHaveAttribute("open");
       // The signal colour is a theme token, and the label pairs it with words.
       const signal = await banner(page).evaluate((el) => getComputedStyle(el.querySelector(".activity-label")!).color);
       const warn = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--warn").trim());
