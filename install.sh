@@ -416,6 +416,13 @@ echo "  c) Add .dev/ to your .gitignore:"
 echo "     echo '.dev/' >> .gitignore"
 echo ""
 
+# ── Step 6: Command Center desktop app icon ───────────────
+# No-op when ~/Applications/Forge Gate.app is absent; never fails the install.
+
+info "Step 6: Command Center desktop app icon"
+bash "$SCRIPT_DIR/desktop/install-app-icon.sh" || warn "  app icon not installed (see desktop/install-app-icon.sh)"
+echo ""
+
 # ── Done ──────────────────────────────────────────────────
 
 ok "Installation complete!"
