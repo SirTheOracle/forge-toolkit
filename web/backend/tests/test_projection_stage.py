@@ -123,3 +123,93 @@ def test_the_pending_handle_encodes_the_version_so_a_park_cannot_hit_a_changed_e
     assert first.current_pending is not None
     assert second.current_pending is None and len(second.parked) == 1
     assert first.current_pending.object_key != second.parked[0].object_key
+
+# ── cc-idle-status-flicker v6 D4: private evidence is retention-only ─────────────────────────────
+
+import datetime as _dt
+import time as _time
+
+import pytest as _pytest
+
+_D7 = 604800
+
+
+def _aged(age_s):
+    return _dt.datetime.fromtimestamp(_time.time() - age_s, _dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _rooted(root):
+    return LiveSession(name="forge-x", root=str(root), session_id="$4", created="1700000000", has_dev=True)
+
+
+@_pytest.mark.parametrize("private", ["live", "not-live", "unknown"])
+def test_d4_targeted_evidence_never_feeds_pending_model(project_root, monkeypatch, private):
+    from forge_web import projection
+    aggregate = [{"_overflow": True}]
+    seen_records = []
+    real_binding = projection.callback_binding
+
+    def spy(root, slug, entry, name, created, records=None, pending_entries=None):
+        seen_records.append(records)
+        return real_binding(root, slug, entry, name, created, records, pending_entries)
+
+    monkeypatch.setattr(projection, "callbacks_for", lambda root, slug: aggregate)
+    monkeypatch.setattr(projection, "callback_binding", spy)
+    monkeypatch.setattr(projection, "d4_exact_callback_evidence", lambda *a, **k: private)
+    table = HandleTable()
+    result = stage_facts(session=_rooted(project_root), session_key="s-11111111", handles=table,
+                         logs={"slug": ([entry("coding", _aged(_D7 + 1))], True)}, context={},
+                         board_rows=[], status_excerpt=None, now=_time.time())
+    if private == "not-live":
+        assert result.current_pending is None and seen_records == []       # demoted: no handle issued
+        return
+    assert result.current_pending is not None
+    assert seen_records and all(r is aggregate for r in seen_records)        # only aggregate records
+    payload = table.resolve(result.current_pending.object_key).payload
+    assert (payload["callback_id"], payload["callback_sha"]) == ("ambiguous", "ambiguous")
+
+
+def test_d4_runs_after_owner_classification(project_root):
+    """`other` rows are ignored and `unknown` rows stay ambiguity; only `owned` rows can demote."""
+    old = _aged(_D7 + 1)
+    logs = {"slug": ([
+        entry("mine", old),
+        entry("theirs", old, session=OTHER),
+        entry("previous-life", old, incarnation="1600000000"),
+        entry("legacy", old, session="", incarnation=""),
+    ], True)}
+    result = stage_facts(session=_rooted(project_root), session_key="s-11111111", handles=HandleTable(),
+                         logs=logs, context={}, board_rows=[], status_excerpt=None, now=_time.time())
+    assert result.current_pending is None and result.concurrent_pending == []
+    assert result.ambiguous is True and "slug/legacy" in result.ambiguity_detail
+    assert "theirs" not in result.ambiguity_detail and "previous-life" not in result.ambiguity_detail
+
+
+def test_collector_passes_unfiltered_log_entries_and_its_clock_to_stage_facts(checkout, project_root, monkeypatch):
+    import yaml
+    from forge_web import collector as module
+    from forge_web.collector import Collector
+    from forge_web.discovery import Inventory
+    from forge_web.sampler import BoardSampler
+    rows = [entry("three-hour", _aged(3 * 3600), session="forge-a"),
+            entry("zombie", _aged(_D7 + 1), session="forge-a")]
+    path = project_root / ".dev/proposals/alpha/forge-log.yml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(yaml.safe_dump({"entries": rows}, sort_keys=False))
+    (project_root / ".dev/forge-context.forge-a.yml").write_text("active_pipeline: alpha\n")
+    captured = {}
+    real = module.stage_facts
+
+    def spy(**kwargs):
+        captured.update(kwargs)
+        return real(**kwargs)
+
+    monkeypatch.setattr(module, "stage_facts", spy)
+    c = Collector(checkout.cfg(), handles=HandleTable(), sampler=BoardSampler(), server_instance="i",
+                  mutations_enabled=True, mutations_detail="")
+    live = LiveSession("forge-a", str(project_root), "$1", "1700000000", True)
+    c._publish(Inventory(sessions=[live]))
+    assert [e["stage"] for e in captured["logs"]["alpha"][0]] == ["three-hour", "zombie"]
+    assert isinstance(captured["now"], float)
+    (detail,) = c.snapshot().details.values()
+    assert detail.stage.current_pending.stage == "three-hour" and detail.stage.concurrent_pending == []

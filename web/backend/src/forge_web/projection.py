@@ -14,12 +14,26 @@ current, and "running" is never inferred from an intent.
 
 from __future__ import annotations
 
+import os
+import stat
+import time
 from typing import Any
 
 from .discovery import LiveSession
 from .handles import HandleTable
 from .models import BoardItem, PendingEntry, StageFacts
-from .readers import callback_binding, callbacks_for
+from .readers import (D4_NOT_LIVE, _emitted_epoch, callback_binding, callbacks_for,
+                      d4_exact_callback_evidence, safe_source, valid_slug)
+
+#: cc-idle-status-flicker D4 (v6): an owned, open, delivery-less, unparked log row is demoted from
+#: the projected pending lists only when its valid past timestamp is STRICTLY older than seven
+#: days, its proposal artifacts are provably quiet, and no exact live callback exempts it.
+D4_MIN_AGE_S = 604800
+D4_FRESH_S = 600
+D4_SCAN_ENTRY_CAP = 256
+D4_SCAN_BUDGET_S = 0.010
+D4_PROJECTION_BUDGET_S = 0.050
+_QUIET, _FRESH, _UNKNOWN = "quiet", "fresh", "unknown"
 
 
 def _entry_owner(entry: dict[str, Any], session: LiveSession) -> str:
@@ -48,6 +62,81 @@ def _entry_owner(entry: dict[str, Any], session: LiveSession) -> str:
 
 def _ts(entry: dict[str, Any]) -> str:
     return str(entry.get("timestamp") or "")
+
+
+def _d4_activity(root: str, slug: str, now: float, budget: list[float]) -> str:
+    """quiet | fresh | unknown for `.dev/proposals/<slug>/`, excluding its own forge-log.yml.
+
+    Absent, empty and log-only trees are quiet. A regular file with 0 <= age < D4_FRESH_S is
+    fresh. Symlinks, non-regular nodes, unsafe paths, future mtimes, I/O errors and the entry cap
+    or time budgets (per scan, and the shared per-projection `budget[0]`) are unknown.
+    """
+    base = os.path.join(root, ".dev", "proposals", slug)
+    if not valid_slug(slug) or not safe_source(os.path.join(base, "probe")):
+        return _UNKNOWN
+    if budget[0] <= 0:
+        return _UNKNOWN
+    start = time.perf_counter()
+    limit = min(D4_SCAN_BUDGET_S, budget[0])
+    seen = 0
+    verdict = _QUIET
+    stack = [base]
+    try:
+        while stack and verdict == _QUIET:
+            directory = stack.pop()
+            try:
+                iterator = os.scandir(directory)
+            except FileNotFoundError:
+                if directory == base:
+                    break                               # absent tree: quiet
+                verdict = _UNKNOWN
+                break
+            with iterator:
+                for item in iterator:
+                    seen += 1
+                    if seen > D4_SCAN_ENTRY_CAP or time.perf_counter() - start > limit:
+                        verdict = _UNKNOWN
+                        break
+                    if directory == base and item.name == "forge-log.yml":
+                        continue
+                    if item.is_symlink():
+                        verdict = _UNKNOWN
+                        break
+                    st = item.stat(follow_symlinks=False)
+                    if stat.S_ISDIR(st.st_mode):
+                        stack.append(item.path)
+                        continue
+                    if not stat.S_ISREG(st.st_mode):
+                        verdict = _UNKNOWN
+                        break
+                    age = now - st.st_mtime
+                    if age < 0:
+                        verdict = _UNKNOWN
+                        break
+                    if age < D4_FRESH_S:
+                        verdict = _FRESH
+                        break
+    except OSError:
+        verdict = _UNKNOWN
+    finally:
+        budget[0] -= time.perf_counter() - start
+    return verdict
+
+
+def _d4_residue(session: LiveSession, slug: str, entry: dict[str, Any], entries: list[dict[str, Any]],
+                now: float, activity: dict[str, str], budget: list[float]) -> bool:
+    """True only for proved residue. The caller has already classified the row as owned."""
+    if entry.get("response") is not None or entry.get("delivery_id") or entry.get("parked_at"):
+        return False
+    stamp = _emitted_epoch({"emitted_at": entry.get("timestamp")})
+    if stamp is None or stamp > now or now - stamp <= D4_MIN_AGE_S:
+        return False
+    if slug not in activity:
+        activity[slug] = _d4_activity(session.root, slug, now, budget)
+    if activity[slug] != _QUIET:
+        return False
+    return d4_exact_callback_evidence(
+        session.root, slug, entry, session.name, session.created, entries) == D4_NOT_LIVE
 
 
 def _pending_model(handles: HandleTable, session_key: str, slug: str,
@@ -98,10 +187,14 @@ def stage_facts(
     context: dict[str, Any] | None,
     board_rows: list[BoardItem],
     status_excerpt: str | None,
+    now: float | None = None,
 ) -> StageFacts:
     """Build the complete, provenance-carrying stage picture for one session.
 
     `logs` maps slug -> (entries, parse_clean) as returned by readers.read_log_entries.
+    `now` is the caller's projection clock. D4 residue demotion runs only when it is given (the
+    collector always passes its one per-session clock), so 7-day and 600 s boundaries share the
+    clock `project_view` uses and direct callers without a clock keep their behaviour.
     """
     callbacks = callbacks_for(session.root, None)
     facts = StageFacts(status_excerpt=status_excerpt)
@@ -158,6 +251,11 @@ def stage_facts(
 
     parked_entries = [(s, e) for s, e in owned_open if e.get("parked_at")]
     live_entries = [(s, e) for s, e in owned_open if not e.get("parked_at")]
+    if now is not None:
+        activity: dict[str, str] = {}
+        budget = [D4_PROJECTION_BUDGET_S]
+        live_entries = [(s, e) for s, e in live_entries
+                        if not _d4_residue(session, s, e, logs[s][0], now, activity, budget)]
     live_entries.sort(key=lambda pair: _ts(pair[1]))
 
     facts.parked = [_pending_model(handles, session_key, s, e, session, callbacks, logs[s][0]) for s, e in parked_entries]

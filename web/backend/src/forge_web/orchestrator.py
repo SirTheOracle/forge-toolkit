@@ -1063,8 +1063,7 @@ def project_view(pub: Published | None, *, asks: list[AskCard], rows: list[Board
             signals.append(_epoch(entry.occurred_at) or 0.0)
             break
     newest_signal = max(signals, default=0.0)
-    queued_count = sum(1 for d in pub.dispatches if d.get("delivery") == "queued"
-                       and not _accepted(pub, d["dispatch_id"]))
+    queued_count = len(_live_queued(pub, now))
     progress = _stage_progress(facts, feed, now)
     evidence_at = _iso(newest_signal) if newest_signal else None
 
@@ -1149,6 +1148,48 @@ def project_view(pub: Published | None, *, asks: list[AskCard], rows: list[Board
 
 def _accepted(pub: Published, did: str) -> bool:
     return did in pub.accepted or any(did in (t.get("dispatch_ids") or []) for t in pub.turns)
+
+
+def _sender_key(record: dict[str, Any]) -> str | None:
+    """Proved sender evidence (cc-idle-status-flicker D3): the RAW value only when it is a `str`,
+    non-empty and already trimmed. Never coerced, trimmed or case-folded; anything else has no
+    sender stream and can never supersede, or be superseded by, another dispatch."""
+    sender = record.get("sender")
+    if isinstance(sender, str) and sender and sender == sender.strip():
+        return sender
+    return None
+
+
+def _live_queued(pub: Published, now: float) -> list[str]:
+    """Queued dispatch ids that still count as queued (cc-idle-status-flicker DC2), in one linear
+    pass. An unaccepted `queued` dispatch stops counting when (a) a STRICTLY later accepted
+    dispatch carries the exact same proved sender key, or (b) its own valid, non-future timestamp
+    is strictly older than TTL_S. Missing/malformed/future stamps and invalid senders stay queued
+    until exact acceptance; acceptance by dispatch id (`_accepted`) remains authoritative."""
+    accepted_ids = set(pub.accepted)
+    for t in pub.turns:
+        accepted_ids.update(d for d in t.get("dispatch_ids") or [] if isinstance(d, str))
+    stamped: list[tuple[dict[str, Any], float | None, bool]] = []
+    newest_accepted: dict[str, float] = {}
+    for d in pub.dispatches:
+        at = _epoch(d.get("dispatched_at_precise")) or _epoch(d.get("dispatched_at"))
+        accepted = d.get("dispatch_id") in accepted_ids
+        stamped.append((d, at, accepted))
+        sender = _sender_key(d)
+        if accepted and sender is not None and at is not None and at > newest_accepted.get(sender, float("-inf")):
+            newest_accepted[sender] = at
+    live: list[str] = []
+    for d, at, accepted in stamped:
+        if accepted or d.get("delivery") != "queued":
+            continue
+        if at is not None:
+            sender = _sender_key(d)
+            if sender is not None and newest_accepted.get(sender, float("-inf")) > at:
+                continue                    # superseded by later accepted work from the same sender
+            if at <= now and now - at > TTL_S:
+                continue                    # aged out strictly after the attention retention window
+        live.append(d["dispatch_id"])
+    return live
 
 
 def unavailable_view() -> OrchestratorView:
