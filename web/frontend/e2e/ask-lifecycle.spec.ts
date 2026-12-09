@@ -60,6 +60,64 @@ test("the collapsed tray stays height-bounded at a narrow viewport with three op
   expect(tray.height).toBeLessThanOrEqual(120);
 });
 
+// VQ-1/VQ-2: with three open questions plus a delivery receipt, the conversation must stay
+// painted (not just "in bounds") and the reply box + Send must be reachable without scrolling.
+// A bounding-box-only check (as I-A01 above does) is not enough: the box can be inside the
+// viewport while clipped by a collapsed scroller or painted over by the dock, which is exactly
+// what escaped the I-A01 and C2/C3 desktop checks before this fix (verification-report.yaml
+// VQ-1/VQ-2). This asserts what is actually PAINTED (elementFromPoint) and REACHABLE (no
+// scrolling needed) at all three sizes the fix targets.
+for (const [width, height] of [[1280, 720], [1024, 700], [1440, 900]] as const) {
+  test(`conversation and composer stay visible with three open questions and a receipt at ${width}x${height} (VQ-1, VQ-2)`,
+    async ({ page }) => {
+      removeAsk("alpha");
+      for (let n = 1; n <= 3; n++) {
+        writeAsk(`ask-q${n}`, `long question ${n} `.repeat(100), `Question ${n}`);
+      }
+      await page.setViewportSize({ width, height });
+      await open(page);
+      await expect(page.locator(".ask-block")).toHaveCount(3);
+      await page.getByLabel("message").fill("status check");
+      await page.getByRole("button", { name: "Send" }).click();
+      await expect(page.getByText("Message: delivered")).toBeVisible({ timeout: 15_000 });
+      await expect(page.locator(".conversation").getByText("reply: status check")).toBeVisible({ timeout: 15_000 });
+
+      // the newest conversation message is actually painted, not covered by the dock
+      const paint = await page.evaluate(() => {
+        const messages = document.querySelectorAll(".conversation .message");
+        const newest = messages[messages.length - 1] as HTMLElement | undefined;
+        if (!newest) return { found: false, covered: true, convHeight: 0 };
+        const rect = newest.getBoundingClientRect();
+        const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+        const covered = !(hit && (hit === newest || newest.contains(hit)));
+        const conv = document.querySelector(".conversation") as HTMLElement;
+        return { found: true, covered, convHeight: conv.clientHeight };
+      });
+      expect(paint.found).toBe(true);
+      expect(paint.covered).toBe(false);
+      expect(paint.convHeight).toBeGreaterThanOrEqual(110);
+
+      // the reply box and Send sit fully inside the viewport, with no scrolling
+      const sendBox = (await page.getByRole("button", { name: "Send" }).boundingBox())!;
+      const taBox = (await page.getByLabel("message").boundingBox())!;
+      for (const box of [sendBox, taBox]) {
+        expect(box.y).toBeGreaterThanOrEqual(0);
+        expect(box.y + box.height).toBeLessThanOrEqual(height);
+      }
+      const sendHit = await page.evaluate(({ x, y }) => {
+        const el = document.elementFromPoint(x, y) as HTMLElement | null;
+        return el?.closest("button")?.textContent ?? null;
+      }, { x: sendBox.x + sendBox.width / 2, y: sendBox.y + sendBox.height / 2 });
+      expect(sendHit).toBe("Send");
+
+      // the last question card's Dismiss can be scrolled into view inside the tray and clicked
+      const lastDismiss = page.locator(".ask-block").last().getByRole("button", { name: "Dismiss" });
+      await lastDismiss.scrollIntoViewIfNeeded();
+      await lastDismiss.click();
+      await expect(page.getByText(/Question dismissed/)).toBeVisible({ timeout: 15_000 });
+    });
+}
+
 // I-A03: Dismiss drives a real subprocess (the fixture's own `asks dismiss`) and the card is
 // gone once the page is refreshed, closing the "no automated test exercises this" gap.
 test("Dismiss removes the question for good (I-A03)", async ({ page }) => {
