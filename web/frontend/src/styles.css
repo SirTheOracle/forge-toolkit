@@ -94,7 +94,7 @@ code, pre { font-family: var(--font-mono); }
 .spawn-main h2 { margin: 0 0 16px; font-size: var(--fs-20); font-weight: 700; }
 
 /* ── session pane: header, stage line, strip, conversation or Details, docked composer ── */
-.session-view { flex: 1; min-height: 0; display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; }
+.session-view { flex: 1; min-height: 0; display: grid; grid-template-rows: auto auto minmax(120px, 1fr) auto; }
 .session-head, .session-summary, .conversation-col, .details-col, .composer, .dock-outcome {
   width: 100%; max-width: var(--col); margin-inline: auto; }
 .session-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 12px; padding: 28px 40px 0;
@@ -127,7 +127,7 @@ code, pre { font-family: var(--font-mono); }
 .stage-state { font-weight: 600; color: var(--text); }
 .stage-waiting_owner .stage-state, .stage-waiting_terminal .stage-state { color: var(--warn); }
 .summary-strip { border: 1px solid var(--line); border-radius: var(--r-14); padding: 18px 20px; display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 20px; }
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 20px; }
 .strip-cell { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .strip-label { font-size: var(--fs-12); font-weight: 600; color: var(--muted); }
 .strip-age { font-weight: 400; }
@@ -185,18 +185,26 @@ code, pre { font-family: var(--font-mono); }
 .rich-code { font-size: var(--fs-12); line-height: 1.45; white-space: pre; overflow-x: auto; max-height: 22rem;
   border-radius: var(--r-8); margin: 8px 0; }
 
-/* docked composer */
-.composer-dock { padding: 12px 40px 24px; background: var(--panel); }
-.dock-outcome { max-height: 11rem; overflow-y: auto; margin-bottom: 10px; }
+/* docked composer: the tray and the outcome card are allowed to shrink (and scroll inside
+ * themselves); the composer (reply box + Send) never does, so it is always fully in view even
+ * when several questions are open (VQ-1, VQ-2). The dock's own max-height is the budget that
+ * keeps the conversation row above it from being squeezed out. */
+.composer-dock { min-width: 0; min-height: 0; max-height: min(52vh, 30rem); padding: 8px 40px 16px;
+  background: var(--panel); display: flex; flex-direction: column; overflow: hidden; }
+/* a real floor, not 0: enough for one Dismiss button to be scrolled fully into view even when
+ * the dock's own budget is squeezed (VQ-1, VQ-2). The outcome card has no such floor — it is
+ * the one piece here that is allowed to disappear under pressure. */
+.question-tray { min-width: 0; flex: 0 1 auto; min-height: 3.25rem; max-height: min(30vh, 18rem); overflow-y: auto; }
+.dock-outcome { flex: 0 1 auto; min-height: 0; max-height: 11rem; overflow-y: auto; margin-bottom: 10px; }
 .dock-outcome .card { margin-bottom: 0; }
-.composer { display: flex; flex-direction: column; gap: 10px; }
+.composer { flex: none; display: flex; flex-direction: column; gap: 8px; }
 .target-line { margin: 0; font-size: var(--fs-12); color: var(--muted); display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .target-ask { color: var(--warn); }
 .text-button { min-height: var(--tap); padding: 0 4px; border: 0; background: none; color: var(--accent);
   font-size: var(--fs-12); text-decoration: underline; }
 .target-line select { min-height: var(--tap); border: 1px solid var(--line); background: var(--bg);
   border-radius: var(--r-8); padding: 0 8px; font-size: var(--fs-12); }
-.composer-box { border: 1px solid var(--line); background: var(--bg); border-radius: var(--r-16); padding: 12px 12px 12px 18px;
+.composer-box { border: 1px solid var(--line); background: var(--bg); border-radius: var(--r-16); padding: 8px 12px 8px 18px;
   display: flex; align-items: flex-end; gap: 12px; }
 .composer-box textarea { flex: 1; min-width: 0; min-height: 0; border: 0; outline: none; resize: none; font-size: var(--fs-15);
   line-height: 1.5; padding: 8px 0; background: none; }
@@ -226,7 +234,10 @@ textarea::placeholder { color: var(--muted); }
 .unknown, .stale, .bad { color: var(--warn); }
 .good { color: var(--accent); }
 .link { background: none; border: 0; padding: 0; color: var(--accent); text-decoration: underline; min-height: 0; }
-.ask-context { margin-left: 10px; color: var(--muted); font-weight: 400; font-size: var(--fs-12); }
+.ask-context { color: var(--muted); font-weight: 400; font-size: var(--fs-12); white-space: nowrap; }
+.ask-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ask-snippet { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ask-row button { flex: 0 0 auto; min-height: var(--tap); }
 .older-asks summary, .receipt-details summary, .composer-help summary { cursor: pointer; color: var(--muted);
   font-size: var(--fs-12); width: fit-content; }
 .older-asks summary:hover, .receipt-details summary:hover, .composer-help summary:hover { color: var(--text); }
@@ -258,6 +269,8 @@ pre { font-size: var(--fs-12); white-space: pre-wrap; word-break: break-word; ba
   .conversation, .details-panel { overflow: visible; }
   .session-head, .session-summary, .conversation, .details-panel { padding-left: 16px; padding-right: 16px; }
   .composer-dock { position: sticky; bottom: 0; padding: 12px 16px 16px; border-top: 1px solid var(--line); }
+  /* keep the tray short here so a sticky dock never eats the room the newest message needs (I-A02) */
+  .question-tray { max-height: min(16vh, 7rem); overflow-y: auto; }
   .fact { grid-template-columns: 1fr; }
   .detail > p, .detail > .card { margin-inline: 16px; padding-inline: 0; }
   .spawn-main { padding: 20px 16px; margin: 16px 0; }

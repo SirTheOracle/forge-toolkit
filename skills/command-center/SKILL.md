@@ -45,6 +45,7 @@ plugin is the ambient always-on surface (both consume the same `cc-board/1` JSON
 ```
 forge dispatch @<session> "<instruction>"                # inline
 forge dispatch @<session> "<multi-line …>"               # auto pointer-file
+forge asks list                                             # list open questions
 forge dispatch @<session> "<answer>" --answers <ask-id>  # reply to a NEEDS-ASK
 ```
 
@@ -85,6 +86,10 @@ forge dispatch @<session> "<your answer>" --answers <ask-id>
 `--answers` archives the ask and consumes the worker's BLOCKED callback exactly
 once (stage mode), then injects your answer into the orchestrator (pane 0); the orchestrator relays
 it to the worker, which resumes.
+
+Dismiss closes a question card as settled or stray, but it does not consume a worker's BLOCKED
+callback and does not unblock that stage. Use `--answers` when the worker needs the owner's answer;
+otherwise let the stage finish or resolve its lifecycle separately.
 
 ### Misrouting guardrails (READ BEFORE EVERY ANSWER)
 

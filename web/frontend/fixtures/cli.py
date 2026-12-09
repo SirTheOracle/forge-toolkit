@@ -331,5 +331,22 @@ if args[:1] == ['ack']:
     state['acked']=True;save(state)
     print('  acked: NEEDS-ASK  alpha needs input')
     print("Acknowledged 1 condition(s) for '%s'." % args[1]);raise SystemExit
+if args[:1] == ['asks'] and args[1:2] in (['dismiss'], ['close']):
+    # Minimal real-click -> real-subprocess coverage for Dismiss (I-A03): archive the ask
+    # record and remove it from the open set, same as the real `forge asks` close path.
+    sub=args[1];ask_id=args[2] if len(args) > 2 else None;root=value('--root')
+    if not ask_id or not root:
+        print('fixture refuses unknown argv',file=sys.stderr);raise SystemExit(2)
+    path=Path(root)/'.dev'/'attention'/(ask_id+'.json')
+    if not path.exists():
+        print('UNKNOWN: %s — unknown ask id' % ask_id);raise SystemExit(4)
+    record=json.loads(path.read_text())
+    via='app_dismiss' if sub == 'dismiss' and value('--by') == 'app' else ('cli_dismiss' if sub == 'dismiss' else 'asker_close')
+    record['closed']={'schema':'cc-ask-close/1','kind':'dismissed' if sub == 'dismiss' else 'answered',
+                       'via':via,'at':stamp(),'actor':{'who':'owner','tool':'forge'},
+                       'reason':value('--reason') or value('--note') or ''}
+    write(path.parent/'archive'/path.name,record)
+    path.unlink()
+    print('CLOSED: %s closed by %s' % (ask_id,via));raise SystemExit(0)
 print('fixture refuses unknown argv',file=sys.stderr)
 raise SystemExit(2)

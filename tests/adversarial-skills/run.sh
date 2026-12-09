@@ -782,4 +782,18 @@ sys.exit(1 if failures else 0)
 PY
 read_report "$?"
 
+python3 - "$ROOT/skills/forge-orchestrator/SKILL.md" "$ROOT/skills/command-center/SKILL.md" \
+  "$ROOT/codex-skills/forge-orchestrator/SKILL.md" <<'PY' \
+  && ok "T-SKILL-APP-MESSAGE-CLOSE" || bad "T-SKILL-APP-MESSAGE-CLOSE"
+import pathlib,sys
+orch=pathlib.Path(sys.argv[1]).read_text(); cc=pathlib.Path(sys.argv[2]).read_text(); codex=pathlib.Path(sys.argv[3]).read_text()
+rule='An app message that answers a question you raised: run forge asks close <id> --dispatch <did> --note "<decision>" before acting on it.'
+assert rule in orch and 'forge asks list' in orch
+assert orch.index(rule) > orch.index('template renderer.')
+assert orch[:orch.index(rule)].count('```') % 2 == 0
+assert rule in codex
+assert 'move, edit, or delete `ask-*.json` by hand' in orch
+assert 'Dismiss closes a question card' in cc and 'does not consume a worker' in cc
+assert 'Always `--answers` for an ask' in cc
+PY
 printf '\nPASS: %d\nFAIL: %d\n' "$PASS" "$FAIL"; [ "$FAIL" = 0 ]

@@ -48,6 +48,17 @@ def test_an_ask_older_than_the_session_belongs_to_a_previous_incarnation(project
     assert record["_actionable"] is False and "earlier incarnation" in record["_ownership_note"]
 
 
+def test_a_recorded_dismiss_is_not_an_open_ask(project_root):
+    record=write_ask(project_root,"ask-dismissed")
+    record["closed"]={"schema":"cc-ask-close/1","kind":"dismissed","via":"app_dismiss",
+                      "at":"2026-09-14T10:01:00.000000Z","actor":{"who":"owner","tool":"forge"},
+                      "reason":"Dismissed by the owner in the Command Center"}
+    src=project_root/".dev/attention/ask-dismissed.json"
+    src.write_text(json.dumps(record)); dst=project_root/".dev/attention/archive/ask-dismissed.json"
+    dst.parent.mkdir(parents=True,exist_ok=True); src.replace(dst)
+    assert open_asks(str(project_root),"forge-x",CREATED)==[]
+
+
 def test_an_archived_ask_is_not_an_open_ask(project_root):
     write_ask(project_root, "ask-5")
     src = project_root / ".dev" / "attention" / "ask-5.json"

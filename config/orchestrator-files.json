@@ -112,6 +112,7 @@
     "digests/qa.txt",
     "digests/review.txt",
     "digests/verify.txt",
+    "lib/forge_ask.py",
     "lib/forge_assets.py",
     "lib/forge_git_entry.py",
     "lib/forge_install.py",

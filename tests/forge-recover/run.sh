@@ -374,6 +374,28 @@ FORGE_SOURCE_AFTER="$(shasum -a 256 "$FORGE" | awk '{print $1}')"
   && ok "T24 recovery product source hash unchanged during P1-WC compatibility run" \
   || bad "T24 recovery product source hash changed"
 
+echo "── T-RECOVER-ASK-CLOSED: dead-session ask records closure in the manifest ──"
+new_root taskclose; ASKROOT="$R"; mkdir -p "$ASKROOT/.dev/attention"
+printf '{"schema":"cc-attention/1","event":"ask","ask_id":"ask-20260101T000000Z-dead","session":"forge-x","emitted_at":"2020-01-01T00:00:00Z"}\n' > "$ASKROOT/.dev/attention/ask-20260101T000000Z-dead.json"
+ASK_SHA=$(shasum -a 256 "$ASKROOT/.dev/attention/ask-20260101T000000Z-dead.json" | awk '{print $1}')
+FORGE_RECOVER_TMUX_STATUS=no-server "$FORGE" recover --root "$ASKROOT" --session forge-x --apply --yes >/dev/null 2>&1 || true
+python3 - "$ASKROOT" "$ASK_SHA" <<'PY' && ok "T-RECOVER-ASK-CLOSED" || bad "T-RECOVER-ASK-CLOSED"
+import glob,json,sys
+m=json.load(open(glob.glob(sys.argv[1]+'/.dev/attention/archive/*/MANIFEST.json')[0]))
+row=next(r for r in m['records'] if r['original'].endswith('ask-20260101T000000Z-dead.json'))
+assert row['closed']['via']=='recover' and row['closed']['actor']['who']=='system' and row['sha256']==sys.argv[2]
+PY
+
+echo "── T-RECOVER-ASK-CLOSE-PREPARED: missing lib fails before moving the ask ──"
+new_root taskclose-nolib; ASKROOT="$R"; mkdir -p "$ASKROOT/.dev/attention" "$WORK/recover-no-lib/bin"
+printf '{"schema":"cc-attention/1","event":"ask","ask_id":"ask-20260101T000000Z-deadbeef","session":"forge-x","emitted_at":"2020-01-01T00:00:00Z"}\n' > "$ASKROOT/.dev/attention/ask-20260101T000000Z-deadbeef.json"
+cp "$FORGE" "$WORK/recover-no-lib/bin/forge"; chmod +x "$WORK/recover-no-lib/bin/forge"
+missing_rc=0
+( cd "$WORK/recover-no-lib" && FORGE_RECOVER_TMUX_STATUS=no-server ./bin/forge recover --root "$ASKROOT" --session forge-x --apply --yes ) >/dev/null 2>&1 || missing_rc=$?
+{ [ "$missing_rc" -ne 0 ] && test -f "$ASKROOT/.dev/attention/ask-20260101T000000Z-deadbeef.json" \
+  && ! find "$ASKROOT/.dev/attention/archive" -type f -name 'ask-20260101T000000Z-deadbeef.json' 2>/dev/null | grep -q .; } \
+  && ok "T-RECOVER-ASK-CLOSE-PREPARED" || bad "recover moved ask before close metadata was available"
+
 echo "── T25: rehome blocks every lifecycle request residue shape ──"
 new_root t25src; SRC="$R"; new_root t25dst; DST="$R"
 LQR="$SRC/.dev/forge-broker/lifecycle/requests"; mkdir -p "$LQR"

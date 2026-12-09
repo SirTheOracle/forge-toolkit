@@ -32,6 +32,7 @@ from .models import (
     AckRequest,
     AnswerRequest,
     ControlRequest,
+    DismissRequest,
     FleetSnapshot,
     MessageRequest,
     OperationReceipt,
@@ -350,6 +351,34 @@ def create_app(cfg: Config | None = None) -> FastAPI:
             )
 
         return await runner.submit("answer", payload.model_dump(), factory, key)
+
+    @app.post("/api/sessions/{key}/actions/dismiss", response_model=OperationReceipt)
+    async def post_dismiss(key: str, payload: DismissRequest) -> OperationReceipt:
+        snapshot, detail = _session(key)
+        _revision_guard(snapshot, payload.revision)
+        identity = detail.identity
+        ref = handles.resolve(payload.ask_key, expect_kind="ask")
+        if ref.session_key != identity.key:
+            raise ActionRefused("object_changed", "ask handle belongs to another session")
+
+        def revalidate() -> tuple[str, str]:
+            from .readers import read_json
+            record = read_json(ref.payload["path"])
+            if record.state != "ok" or not isinstance(record.data, dict):
+                return "gone", ""
+            version = "%s|%s" % (str(record.data.get("question_sha256") or ""),
+                                  str(record.data.get("answered_at") or ""))
+            return version, HandleTable.compute_key("ask", identity.key, ref.natural_id, version)
+
+        def factory() -> Plan:
+            return Plan(action="dismiss",
+                argv=runner.commands.dismiss(identity.root, identity.name, ref.payload["ask_id"],
+                                             str(payload.request_id)),
+                cwd=identity.root, lock_key=identity.key, lock_kind="session",
+                session_name=identity.name, session_id=identity.session_id,
+                session_created=identity.created, session_root=identity.root,
+                object_ref=ref, revalidate_object=revalidate)
+        return await runner.submit("dismiss", payload.model_dump(), factory, key)
 
     async def _control(key: str, payload: ControlRequest) -> OperationReceipt:
         snapshot, detail = _session(key)

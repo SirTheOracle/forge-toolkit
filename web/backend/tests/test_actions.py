@@ -14,6 +14,7 @@ from forge_web.actions import (
     PAUSE_TEXT,
     Plan,
     STOP_TEXT,
+    parse_dismiss,
     parse_dispatch,
     parse_park,
     parse_spawn,
@@ -53,6 +54,22 @@ def test_answer_argv_adds_answers_before_the_boundary(checkout):
     argv = CommandTable(checkout.cfg()).message(NAME, ROOT, SID, CREATED, "yes", "ask-1")
     assert argv[argv.index("--answers") + 1] == "ask-1"
     assert argv.index("--answers") < argv.index("--")
+
+
+def test_dismiss_argv_is_fixed_and_carries_the_receipt_join(checkout):
+    argv = CommandTable(checkout.cfg()).dismiss(ROOT, NAME, "ask-1", "request-1")
+    assert argv[1:4] == ["asks", "dismiss", "ask-1"]
+    assert argv[argv.index("--root") + 1] == ROOT
+    assert argv[argv.index("--by") + 1] == "app"
+    assert argv[argv.index("--viewer-session") + 1] == NAME
+    assert argv[argv.index("--request-id") + 1] == "request-1"
+    assert argv[argv.index("--reason") + 1] == "Dismissed by the owner in the Command Center"
+
+
+def test_dismiss_parser_distinguishes_closed_already_closed_and_stage_note():
+    assert parse_dismiss("CLOSED: ask-1", "", 0).recorded is True
+    assert parse_dismiss("ALREADY_CLOSED: ask-1 closed by terminal_reply", "", 3).recorded is False
+    assert parse_dismiss("CLOSED: ask-1\nNOTE: stage s/coding stays blocked", "", 0).cleanup == "not-applicable"
 
 
 def test_pause_stop_argv_is_the_fixed_phrase_with_no_pointer(checkout):
