@@ -43,6 +43,18 @@ async function into(name: string | RegExp) {
 }
 
 describe("DirectoryPicker", () => {
+  it("the edited project's own repository can be chosen (allowProject); another project's cannot", async () => {
+    const onChoose = vi.fn();
+    const { unmount } = render(<DirectoryPicker initialPath="/home/code/saved" allowProject="p-aaaaaaaaaaaa" onChoose={onChoose} />);
+    await screen.findByText("/home/code/saved");
+    expect(screen.queryByText(/Already in project/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Use this folder" }));
+    expect(onChoose).toHaveBeenCalledWith("/home/code/saved", "saved");
+    unmount();
+    render(<DirectoryPicker initialPath="/home/code/saved" allowProject="p-bbbbbbbbbbbb" onChoose={vi.fn()} />);
+    await screen.findByText("Already in project Saved.");
+    expect(screen.getByRole("button", { name: "Use this folder" })).toBeDisabled();
+  });
   it("navigates into a folder and back up by clicks only, and tags git folders and links", async () => {
     render(<DirectoryPicker onChoose={vi.fn()} />);
     await screen.findByText("/home");

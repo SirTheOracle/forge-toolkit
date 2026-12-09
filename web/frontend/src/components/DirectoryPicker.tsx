@@ -9,13 +9,15 @@ interface Props {
   /** "Use this folder": the chosen directory and a default project name (its basename). */
   onChoose: (directory: string, defaultName: string) => void;
   disabled?: boolean;
+  /** Editing this project: its own repository is not "already in a project". */
+  allowProject?: string | null;
 }
 
 export const NOT_GIT_TEXT = "This folder is not a Git repository. Create one first (`git init`, then make a first commit), then add it as a project.";
 
 /** Folder browser for choosing a project directory (plan §3.7, C8). Every folder can be
  * reached by clicks alone; "Go to folder" is a secondary typed shortcut to the same listing. */
-export default function DirectoryPicker({ initialPath, onChoose, disabled }: Props) {
+export default function DirectoryPicker({ initialPath, onChoose, disabled, allowProject }: Props) {
   const [listing, setListing] = useState<DirectoryListing | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [hidden, setHidden] = useState(false);
@@ -39,7 +41,7 @@ export default function DirectoryPicker({ initialPath, onChoose, disabled }: Pro
   useEffect(() => { void open(initialPath, false); }, [initialPath, open]);
 
   const here = listing?.path ?? "";
-  const covered = listing?.project ?? null;
+  const covered = listing?.project && listing.project.id !== allowProject ? listing.project : null;
   const usable = Boolean(listing && listing.in_git && !covered);
   return (
     <div className="picker" aria-label="Folder browser" role="group">

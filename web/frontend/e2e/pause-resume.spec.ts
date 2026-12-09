@@ -42,6 +42,6 @@ test("stop is a request and says so", async ({ page }) => {
   await page.getByRole("button", { name: /^forge-e2e/ }).click();
   await expandDiagnostics(page);
   await expect(page.getByText(/does not kill tmux or any running worker/)).toBeVisible();
-  await page.getByRole("button", { name: "Stop", exact: true }).click();     // in the header
+  await page.getByRole("button", { name: "Request stop for forge-e2e" }).click();     // on the selected row
   await expect(page.getByText(/Stop REQUESTED/)).toBeVisible();
 });

@@ -1,19 +1,37 @@
-import type { FleetSnapshot } from "../types";
+import type { FleetSnapshot, ProjectView } from "../types";
 import type { InboxRow as Row } from "../inbox";
-import { STATE_WORD, statusOf } from "../inbox";
+import { STATE_WORD, needCount, statusOf } from "../inbox";
+import type { Membership } from "../scope";
+import { accentFor } from "../projects";
+import Icon from "./Icon";
+
+export type InboxFilter = "all" | "needs";
+
+const STOP_CAVEAT = "Requests a stop: sends a fixed phrase to pane 0. It does not kill tmux or any running worker.";
+const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+/** The mock's status tones: live work in the accent, background waiting in amber. */
+const TONE: Partial<Record<string, string>> = { queued: "work", working: "work", waiting_work: "wait" };
 
 interface RowProps {
   row: Row;
   selected: boolean;
   onSelect: (key: string) => void;
-  /** The saved project this session belongs to, if any (command-center-project-sessions). */
-  project?: string;
+  /** The saved project this session belongs to (server authority), if any. */
+  membership?: Membership;
+  /** Its accent class (projects.accentFor). */
+  accent?: string;
+  /** Present on the selected row only: request a stop for THIS row's session. */
+  onStop?: () => void;
+  stopDisabled?: boolean;
 }
 
-/** One inbox row (plan §3.3). Render-only: every field comes from buildInbox. */
-export function InboxRow({ row, selected, onSelect, project }: RowProps) {
+/** One inbox row: name / project badge + full stage-state text (+ Test) / two-line preview. A
+ * Needs-you row keeps the same layout with its reason and cues in the status slot (D8).
+ * Render-only: every field comes from buildInbox. */
+export function InboxRow({ row, selected, onSelect, membership, accent, onStop, stopDisabled }: RowProps) {
   const { card } = row;
   const status = statusOf(card);
+  const project = membership?.project.name;
   const named = card.identity.label !== card.identity.name;
   const slug = card.stage.active_pipeline ?? "no pipeline";
   const lead = row.group === "needs" ? row.reason : STATE_WORD[status];
@@ -23,102 +41,112 @@ export function InboxRow({ row, selected, onSelect, project }: RowProps) {
     named && card.identity.label_source === "root_basename" && card.identity.repo_alias ? `repo: ${card.identity.repo_alias}` : null,
     project ? `project: ${project}` : null,
     card.identity.ephemeral ? "test session" : null,
+    card.identity.parent_session ? `started by ${card.identity.parent_session}` : null,
   ].filter(Boolean).join(" · ");
-  const tag = (
-    <>
-      {card.identity.ephemeral && <span className="row-project row-test" title="Rooted in a temp directory (a test fixture)">test</span>}
-      {project && <span className="row-project">{project}</span>}
-    </>
-  );
-  const suffixes = (
-    <>
-      {row.group === "needs" && row.more > 0 && <span className="row-more"> · +{row.more} more</span>}
-      {row.alerts.length > 0 && (
-        <span className="row-alerts" title={row.alerts.map((a) => `${a.condition}: ${a.msg}`).join("\n")}>
-          {" · "}{row.alerts.length === 1 ? "1 alert" : `${row.alerts.length} alerts`}
-        </span>
-      )}
-      {card.partial_startup && <span className="row-partial"> · partial startup</span>}
-    </>
-  );
+  const needs = row.group === "needs";
   return (
-    <button
-      className={`session row-${row.group}`}
-      aria-pressed={selected}
-      aria-label={`${card.identity.name} · ${slug} · ${lead}: ${row.main}`}
-      title={title}
-      onClick={() => onSelect(row.key)}
-    >
-      {row.group === "needs" ? (
-        <>
-          <span className="row-top">
-            <span className="row-reason">{row.reason}</span>
-            <span className="row-name">{card.identity.name}</span>
-            {tag}
-            {row.covered
-              ? <span className="row-wait">Reply sent</span>
-              : row.wait && <span className="row-wait" title={`Waiting ${row.waitBasis ?? ""}`.trim()}>{row.wait}</span>}
-          </span>
-          <span className="row-main">{row.main}</span>
-          <span className="row-context">{row.context}{suffixes}</span>
-        </>
-      ) : (
-        <>
-          <span className="row-top">
-            <span className="row-name">{card.identity.name}</span>
-            {tag}
-            {row.context && <span className="row-meta">{row.context}</span>}
-          </span>
-          <span className={row.warning ? "row-main row-warning" : "row-main"}>{row.main}{suffixes}</span>
-        </>
+    <li className={selected ? "fi-row is-current" : "fi-row"} data-group={row.group}>
+      <button
+        type="button"
+        className={`fi-session session row-${row.group}`}
+        aria-pressed={selected}
+        aria-label={`${card.identity.name} · ${slug} · ${lead}: ${row.main}`}
+        title={title}
+        onClick={() => onSelect(row.key)}
+      >
+        <span className="fi-row-name row-name">{card.identity.name}</span>
+        <span className="fi-row-meta">
+          <span className={`fi-chip row-project${accent ? ` ${accent}` : ""}`}>{project ?? "No project"}</span>
+          {needs ? (
+            <span className="fi-status" data-tone="needs"><span className="row-reason">{row.reason}</span>{row.context ? ` · ${row.context}` : ""}</span>
+          ) : (
+            <span className="fi-status" data-tone={TONE[status] ?? ""}>
+              {[card.stage.session_pending_stage, capital(STATE_WORD[status])].filter(Boolean).join(" · ")}
+            </span>
+          )}
+          {card.identity.ephemeral && <span className="fi-meta row-test">Test</span>}
+          {needs && (row.covered
+            ? <span className="fi-meta row-wait">Reply sent</span>
+            : row.wait && <span className="fi-meta row-wait" title={`Waiting ${row.waitBasis ?? ""}`.trim()}>{row.wait}</span>)}
+          {needs && row.more > 0 && <span className="fi-meta row-more">+{row.more} more</span>}
+          {row.alerts.length > 0 && (
+            <span className="fi-meta row-alerts" title={row.alerts.map((a) => `${a.condition}: ${a.msg}`).join("\n")}>
+              {row.alerts.length === 1 ? "1 alert" : `${row.alerts.length} alerts`}
+            </span>
+          )}
+          {card.partial_startup && <span className="fi-meta row-partial">partial startup</span>}
+        </span>
+        <span className={row.warning ? "fi-preview row-warning" : "fi-preview"} title={row.main}>{row.main}</span>
+      </button>
+      {selected && onStop && (
+        <button type="button" className="fi-btn fi-stop" aria-label={`Request stop for ${card.identity.name}`}
+          title={STOP_CAVEAT} disabled={stopDisabled} onClick={onStop}><Icon name="square" /> Stop</button>
       )}
-    </button>
+    </li>
   );
 }
 
 interface Props {
   fleet: FleetSnapshot | null;
-  /** Rows from the coherent pair; null until the first pair has settled. */
+  /** SCOPED rows from the coherent pair; null until the first pair has settled. */
   rows: Row[] | null;
   selected: string | null;
   onSelect: (key: string) => void;
-  /** Session handle → project name (projects.projectNames). */
-  projectNames?: Record<string, string>;
+  filter: InboxFilter;
+  onFilter: (filter: InboxFilter) => void;
+  /** Session handle -> project (scope.memberships). */
+  members?: Map<string, Membership>;
+  /** The saved projects, for the accent order. */
+  projects?: ProjectView[];
+  /** Stop on the selected row; `stopDisabled(key)` gates it. */
+  onStop?: (key: string) => void;
+  stopDisabled?: (key: string) => boolean;
 }
 
-/** The inbox: "Needs you", then "Running without you". Root notices sit at its foot. */
-export default function Inbox({ fleet, rows, selected, onSelect, projectNames }: Props) {
-  if (!fleet) return <p className="unknown">Loading…</p>;
+/** The one canonical inbox: All sessions / Needs you over the scoped rows, each session once. */
+export default function Inbox({ fleet, rows, selected, onSelect, filter, onFilter, members, projects, onStop, stopDisabled }: Props) {
+  const filters = (count: number) => (
+    <div className="fi-filters" role="group" aria-label="Inbox filter">
+      <button type="button" className="fi-btn" aria-pressed={filter === "all"} onClick={() => onFilter("all")}>All sessions</button>
+      <button type="button" className="fi-btn" aria-pressed={filter === "needs"} onClick={() => onFilter("needs")}>
+        Needs you <span className="fi-count">{count}</span>
+      </button>
+    </div>
+  );
+  if (!fleet) return <p className="fi-empty unknown">Loading…</p>;
   if (fleet.sessions.length === 0) {
     return (
       <>
-        <p className="inbox-empty">{fleet.tmux_state === "ok" ? "No live Forge sessions." : "Fleet unknown — tmux could not be queried."}</p>
-        <RootNotices fleet={fleet} />
+        {filters(0)}
+        <p className="fi-empty inbox-empty">{fleet.tmux_state === "ok" ? "No live Forge sessions." : "Fleet unknown — tmux could not be queried."}</p>
       </>
     );
   }
-  if (!rows) return <p className="unknown">Loading sessions…</p>;
-  const needs = rows.filter((row) => row.group === "needs");
-  const running = rows.filter((row) => row.group === "running");
+  if (!rows) return <>{filters(0)}<p className="fi-empty unknown">Loading sessions…</p></>;
+  const shown = filter === "needs" ? rows.filter((row) => row.group === "needs") : rows;
+  const items = projects ?? fleet.projects?.items ?? [];
   return (
     <>
-      <section className="inbox-group" aria-label="Needs you">
-        <h2 className="group-head">Needs you</h2>
-        {needs.length === 0 && <p className="inbox-quiet">Nothing needs you right now.</p>}
-        {needs.map((row) => <InboxRow key={row.key} row={row} selected={row.key === selected} onSelect={onSelect} project={projectNames?.[row.key]} />)}
-      </section>
-      {running.length > 0 && (
-        <section className="inbox-group" aria-label="Running without you">
-          <h2 className="group-head">Running without you</h2>
-          {running.map((row) => <InboxRow key={row.key} row={row} selected={row.key === selected} onSelect={onSelect} project={projectNames?.[row.key]} />)}
-        </section>
+      {filters(needCount(rows))}
+      <ul id="forge-session-list" className="fi-session-list" aria-label="Sessions">
+        {shown.map((row) => {
+          const membership = members?.get(row.key);
+          return (
+            <InboxRow key={row.key} row={row} selected={row.key === selected} onSelect={onSelect} membership={membership}
+              accent={accentFor(items, membership?.project.id)} onStop={onStop ? () => onStop(row.key) : undefined}
+              stopDisabled={stopDisabled?.(row.key)} />
+          );
+        })}
+      </ul>
+      {shown.length === 0 && (
+        <p className="fi-empty">{filter === "needs" ? "Nothing needs you right now." : "No live sessions in this selection."}</p>
       )}
-      <RootNotices fleet={fleet} />
     </>
   );
 }
 
-function RootNotices({ fleet }: { fleet: FleetSnapshot }) {
+/** Project-scoped observations with no owning live session; shown in the detail banner (D7). */
+export function RootNotices({ fleet }: { fleet: FleetSnapshot }) {
   return (
     <>
       {fleet.root_notices.map((notice) => (

@@ -39,6 +39,15 @@ export function projectBlocks(fleet: FleetSnapshot | null | undefined): { blocks
   return { blocks, unassigned };
 }
 
+/** The approved mock's five project accents, assigned in saved-list order and repeating. */
+export const ACCENT_CLASSES = ["fi-blue", "fi-purple", "fi-green", "fi-amber", "fi-pink"] as const;
+export const accentAt = (index: number): string => ACCENT_CLASSES[index % ACCENT_CLASSES.length]!;
+/** One project's accent class, the same on its folder, chip and session badge ("" = none). */
+export function accentFor(items: ProjectView[], projectId: string | null | undefined): string {
+  const index = projectId ? items.findIndex((p) => p.id === projectId) : -1;
+  return index < 0 ? "" : accentAt(index);
+}
+
 /** The last path component, for compact display (the full path goes in `title`). */
 export function basename(path: string): string {
   const trimmed = path.replace(/\/+$/, "");

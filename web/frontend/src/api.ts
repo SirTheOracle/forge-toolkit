@@ -102,9 +102,22 @@ export const postSpawn = (body: ActionBody) =>
 export const createProject = (body: { name: string; directory: string }) =>
   request<ProjectView>("/api/projects", { method: "POST", body: JSON.stringify(body) });
 
+/** Rename and/or re-point a saved project; its id never changes. Refusals arrive as ApiProblem. */
+export const updateProject = (id: string, body: { name: string; directory: string }) =>
+  request<ProjectView>(`/api/projects/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(body) });
+
 /** Remove the Command Center entry only; folders, worktrees and sessions are untouched. */
 export const deleteProject = (id: string) =>
   request<void>(`/api/projects/${encodeURIComponent(id)}`, { method: "DELETE" });
+
+/** Manual project for one live session incarnation (a server-issued session handle). */
+export const assignSession = (sessionKey: string, projectId: string) =>
+  request<void>(`/api/projects/assignments/${encodeURIComponent(sessionKey)}`,
+    { method: "PUT", body: JSON.stringify({ project_id: projectId }) });
+
+/** "Use repo match": drop the manual assignment so membership is recalculated. */
+export const clearAssignment = (sessionKey: string) =>
+  request<void>(`/api/projects/assignments/${encodeURIComponent(sessionKey)}`, { method: "DELETE" });
 
 /** Folder browser: directory names only. `path` omitted = the server's home folder. */
 export const listDirectory = (path?: string | null, hidden = false) => {

@@ -1,6 +1,9 @@
 /* Design tokens from design/handoff.md ("Design tokens"), under the brief's own names and values.
  * Nothing stored: no data-theme attribute, the system setting decides. A click stores
- * forge-web.theme and sets data-theme on <html>. No colour outside this table is defined. */
+ * forge-web.theme and sets data-theme on <html>. No colour outside this table is defined.
+ * command-center-project-inbox (D1) adds the approved mock's extra surfaces (rail, inbox,
+ * raised), project accents (with --accent and --warn), danger, elevation and the dialog
+ * backdrop, in BOTH themes. Mock colours with an equivalent token use that token instead. */
 :root,
 :root[data-theme="light"] {
   --bg: #fbfbfa;
@@ -17,6 +20,16 @@
   --meText: #ffffff;
   --btn: #2449b8;
   --track: #dddcd6;
+  --railBg: #f6f7fa;
+  --inboxBg: #fbfcfd;
+  --raisedBg: #ffffff;
+  --purple: #6e41ae;
+  --green: #147653;
+  --pink: #a32a67;
+  --danger: #a42a39;
+  --shadowPop: 0 14px 30px #0003;
+  --shadowDialog: 0 18px 64px #0005;
+  --backdrop: #090d17a0;
   color-scheme: light;
 }
 
@@ -36,6 +49,16 @@
     --meText: #e8eaed;
     --btn: #3d63dd;
     --track: #2a303a;
+    --railBg: #12161d;
+    --inboxBg: #151920;
+    --raisedBg: #202630;
+    --purple: #c5a6f7;
+    --green: #82d8b5;
+    --pink: #f0a3c9;
+    --danger: #f0a1aa;
+    --shadowPop: 0 14px 30px #0003;
+    --shadowDialog: 0 18px 64px #0005;
+    --backdrop: #090d17a0;
     color-scheme: dark;
   }
 }
@@ -55,6 +78,16 @@
   --meText: #e8eaed;
   --btn: #3d63dd;
   --track: #2a303a;
+  --railBg: #12161d;
+  --inboxBg: #151920;
+  --raisedBg: #202630;
+  --purple: #c5a6f7;
+  --green: #82d8b5;
+  --pink: #f0a3c9;
+  --danger: #f0a1aa;
+  --shadowPop: 0 14px 30px #0003;
+  --shadowDialog: 0 18px 64px #0005;
+  --backdrop: #090d17a0;
   color-scheme: dark;
 }
 

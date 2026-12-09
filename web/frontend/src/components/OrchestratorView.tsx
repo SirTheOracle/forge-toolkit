@@ -1,4 +1,5 @@
-import { useMemo, useRef, useState, useEffect } from "react";
+import { Fragment, useMemo, useRef, useState, useEffect } from "react";
+import type { ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ApiProblem, getTranscript } from "../api";
 import type {
@@ -57,24 +58,31 @@ export function StageLine({ view, stage, generatedAt }: {
   const duration = generatedAt ? elapsed(live.since, generatedAt) : null;
   // F-009: `waiting_owner` never takes the liveState branch, so the background-task note the
   // fleet card already carries in this same `live.line` was silently dropped here.
-  const waitingBgNote = s.state === "waiting_owner" ? /· \d+ background tasks? still running(?=\.?$)/.exec(live.line) : null;
+  const waitingBgNote = s.state === "waiting_owner" ? /· (\d+ background tasks? still running)(?=\.?$)/.exec(live.line) : null;
+  // The activity line: the same facts and qualifiers as before, now on their own wrapping line.
+  const parts: ReactNode[] = [];
+  if (liveState) parts.push(<span key="live">{liveLine}{duration ? ` · ${duration}` : ""}</span>);
+  else {
+    if (progress) parts.push(<span key="progress" title={source ? `Source: ${source[1]}` : undefined}>{progress}</span>);
+    if (s.progress && !s.progress.fresh) parts.push(<span key="fresh">not recently confirmed</span>);
+    if (waitingBgNote) parts.push(<span key="bg">{waitingBgNote[1]}</span>);
+  }
+  if (s.evidence !== "exact") {
+    parts.push(<span key="evidence">{s.evidence === "legacy" ? "limited evidence (legacy records)" : "no orchestrator turn recorded yet"}</span>);
+  }
+  if (view.collection === "stale") parts.push(<span key="stale">collection deferred; showing the last good view</span>);
   return (
-    <p className={`stage-line stage-${s.state}`}>
-      <strong className="stage-state">{STATE_LABEL[s.state]}</strong>
-      {stage.session_pending_stage && <span> · {stage.session_pending_stage}</span>}
-      {liveState ? <span> · {liveLine}{duration ? ` · ${duration}` : ""}</span> : (
-        <>
-          {progress && <span title={source ? `Source: ${source[1]}` : undefined}> · {progress}</span>}
-          {s.progress && !s.progress.fresh && <span> · not recently confirmed</span>}
-          {/* F-036: the match starts at "·" with no leading space; add the one "Waiting for you" needs. */}
-          {waitingBgNote && <span> {waitingBgNote[0]}</span>}
-        </>
+    <div className={`stage-line stage-${s.state}`}>
+      <p className="fi-stage">
+        <strong className="stage-state">{STATE_LABEL[s.state]}</strong>
+        {stage.session_pending_stage && <span className="fi-meta stage-pending">{stage.session_pending_stage}</span>}
+      </p>
+      {parts.length > 0 && (
+        <p className="fi-detail-copy stage-activity">
+          {parts.map((part, index) => <Fragment key={index}>{index > 0 && " · "}{part}</Fragment>)}
+        </p>
       )}
-      {s.evidence !== "exact" && (
-        <span> · {s.evidence === "legacy" ? "limited evidence (legacy records)" : "no orchestrator turn recorded yet"}</span>
-      )}
-      {view.collection === "stale" && <span> · collection deferred; showing the last good view</span>}
-    </p>
+    </div>
   );
 }
 

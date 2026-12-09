@@ -37,6 +37,11 @@ interface Props {
   receipt: OperationReceipt | null;
   problem: string | null;
   outcome?: Outcome | null;
+  /** The session's project name: the subtitle when there is no pipeline (the mock's fallback). */
+  projectName?: string | null;
+  /** D6: present only for an unassigned regular session with an eligible Git repository. */
+  onSaveAsProject?: () => void;
+  saveAsProjectDisabled?: boolean;
 }
 
 /** Outcomes of these open Details once per request id and render inside it. */
@@ -127,11 +132,18 @@ export default function SessionDetail(props: Props) {
       <header className="session-head">
         <div className="session-title">
           <h3 className="session-heading">{detail.identity.name}</h3>
-          {detail.stage.active_pipeline && <span className="session-pipeline">{detail.stage.active_pipeline}</span>}
+          {(detail.stage.active_pipeline || props.projectName) && (
+            <span className="session-pipeline">{detail.stage.active_pipeline ?? props.projectName}</span>
+          )}
+          {detail.identity.parent_session && (
+            <span className="session-parent">Test session started by {detail.identity.parent_session}</span>
+          )}
         </div>
         <div className="session-actions">
+          {props.onSaveAsProject && (
+            <button disabled={props.saveAsProjectDisabled} aria-haspopup="dialog" onClick={props.onSaveAsProject}>Save as project</button>
+          )}
           <button disabled={disabled} title={CAVEAT} onClick={() => props.onAction("pause", { control: "pause" })}>Pause</button>
-          <button disabled={disabled} title={CAVEAT} onClick={() => props.onAction("stop", { control: "stop" })}>Stop</button>
           {confirmClear ? (
             <span className="confirm" role="group" aria-label="Confirm clearing the orchestrator's context">
               <span className="confirm-text">The orchestrator will forget this conversation.</span>

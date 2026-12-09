@@ -16,7 +16,8 @@ test("empty fleet through spawn, answer, park/resolve, scoped ack, failures and 
   // A terminal-started session at the project root joins the project without being registered.
   fixtureCli("spawn","--root",resolve(FIXTURE,"fixture"),"--name","forge-e2e");
   await expect(page.getByRole("button",{name:/^forge-e2e.*alpha/})).toBeVisible({timeout:15_000});
-  await expect(page.getByRole("group",{name:"Project fixture"}).getByRole("button",{name:/^Open forge-e2e · fixture · project root/})).toBeVisible();
+  await expect(page.getByRole("button",{name:/^forge-e2e.*alpha/}).locator(".row-project")).toHaveText("fixture");
+  await expect(page.getByRole("button",{name:"Show only fixture"})).toHaveText(/fixture\s*1$/);
   await page.getByRole("button",{name:/^forge-e2e.*alpha/}).click();
   await expandDiagnostics(page);
   await expect(page.getByRole("heading",{name:"Stage facts"})).toBeVisible();
@@ -71,7 +72,7 @@ test("empty fleet through spawn, answer, park/resolve, scoped ack, failures and 
   alter({tmux_fail:true,board_busy:true});
   await expect(page.getByText(/tmux unavailable; retained fleet is stale/)).toBeVisible({timeout:15_000});
   await expect(page.getByRole("button",{name:/^forge-e2e.*alpha/})).toBeVisible();
-  await expect(page.getByText(/Board: busy/)).toBeVisible({timeout:20_000});
+  await expect(page.locator(".fi-board",{hasText:"Board busy"})).toBeVisible({timeout:20_000});
   alter({tmux_fail:false,board_busy:false});
   const state=JSON.parse(readFileSync(resolve(FIXTURE,"fixture-state.json"),"utf8"));
   state.sessions[0].id="$99";state.sessions[0].created=2000000000;alter({sessions:state.sessions});

@@ -4,8 +4,9 @@ import { resolve } from "node:path";
 import { FIXTURE, answerAsk, dispatchCalls, fixtureCli, removeAsk, resetFixture } from "./helpers";
 test.beforeEach(resetFixture);
 
-const needs = (page: import("@playwright/test").Page) => page.getByRole("region", { name: "Needs you" });
-const running = (page: import("@playwright/test").Page) => page.getByRole("region", { name: "Running without you" });
+// One canonical list: a row's group is its data-group (Needs-you rows carry the needs accent).
+const needs = (page: import("@playwright/test").Page) => page.locator('.fi-row[data-group="needs"]');
+const running = (page: import("@playwright/test").Page) => page.locator('.fi-row[data-group="running"]');
 
 function seedBeta() {
   const state = JSON.parse(readFileSync(resolve(FIXTURE, "fixture-state.json"), "utf8"));
@@ -58,7 +59,8 @@ test("with its ask gone the session runs without the owner, unconfirmed (C5)", a
   await page.goto("/");
   const row = running(page).getByRole("button", { name: /^forge-e2e/ });
   await expect(row).toBeVisible({ timeout: 15_000 });
-  await expect(row).toContainText("unconfirmed");
+  await expect(row).toContainText("Unconfirmed");
+  await page.getByRole("button", { name: /^Needs you/ }).click();
   await expect(page.getByText("Nothing needs you right now.")).toBeVisible();
 });
 
@@ -68,7 +70,7 @@ test("a BLOCKED callback with no open ask is not a reason to need the owner, and
   expect(callbacks.some((f) => f.startsWith("alpha-coding."))).toBe(true);     // the BLOCKED callback is still there
   await page.goto("/");
   await expect(running(page).getByRole("button", { name: /^forge-e2e/ })).toBeVisible({ timeout: 15_000 });
-  await expect(page.locator(".fleet").getByText(/Ready for PR|Blocked/)).toHaveCount(0);
+  await expect(page.locator(".fi-inbox").getByText(/Ready for PR|Blocked/)).toHaveCount(0);
 });
 
 test("brief out-of-scope items are absent: no Overview, palette, approve/quick-answer or stall (C1, C4, C5)", async ({ page }) => {

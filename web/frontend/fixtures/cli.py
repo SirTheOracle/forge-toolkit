@@ -139,6 +139,12 @@ if name == 'tmux':
     if args[:1] == ['capture-pane']:
         print('fixture pane\nctx: 10k (10%)')
         raise SystemExit
+    if args[:1] == ['show-environment']:          # D3 provenance, as a test producer stamps it
+        row = next((s for s in state['sessions'] if s['id'] == value('-t')), None)
+        for var, key in (('FORGE_PARENT_ROOT', 'parent_root'), ('FORGE_PARENT_SESSION', 'parent_session')):
+            if row and row.get(key):
+                print('%s=%s' % (var, row[key]))
+        raise SystemExit
     for row in state['sessions']:
         print('\t'.join([row['name'], row['root'], row['id'], str(row['created'])]))
     raise SystemExit
@@ -205,6 +211,8 @@ if args[:1] in (['spawn'], ['seed-session']):
         print('name collision', file=sys.stderr); raise SystemExit(1)
     slug = 'alpha' if not state['sessions'] else 'beta'
     s = {'name':chosen, 'root':root, 'id':state.pop('next_id', '$'+str(len(state['sessions'])+4)), 'created':1700000000, 'slug':slug}
+    for flag, key in (('--parent-root', 'parent_root'), ('--parent-session', 'parent_session')):
+        if value(flag): s[key] = value(flag)
     state['sessions'].append(s);save(state)
     dev=Path(root)/'.dev'
     (dev/f'forge-context.{chosen}.yml').write_text(yaml.safe_dump({'active_pipeline':slug, 'next_stage':'qa'}))

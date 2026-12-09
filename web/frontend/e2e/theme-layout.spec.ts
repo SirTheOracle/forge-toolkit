@@ -61,14 +61,59 @@ for (const scheme of ["light", "dark"] as const) {
   });
 }
 
-test("at 800px wide the inbox stacks above the session pane", async ({ page }) => {
+test("at 800px the three columns stay side by side; at 390px the session pane drops below the rails", async ({ page }) => {
   await page.setViewportSize({ width: 800, height: 900 });
   await openSession(page);
-  const inbox = (await page.locator(".fleet").boundingBox())!;
-  const pane = (await page.locator(".detail").boundingBox())!;
-  expect(inbox.y + inbox.height).toBeLessThanOrEqual(pane.y + 1);
+  const rail = (await page.locator(".fi-rail").boundingBox())!;
+  const inbox = (await page.locator(".fi-inbox").boundingBox())!;
+  const pane = (await page.locator(".fi-detail").boundingBox())!;
+  expect(rail.x + rail.width).toBeLessThanOrEqual(inbox.x + 1);
+  expect(inbox.x + inbox.width).toBeLessThanOrEqual(pane.x + 1);
+  await page.screenshot({ path: test.info().outputPath("desktop-800.png"), fullPage: true });
+  await page.setViewportSize({ width: 390, height: 844 });
+  const narrowInbox = (await page.locator(".fi-inbox").boundingBox())!;
+  const narrowPane = (await page.locator(".fi-detail").boundingBox())!;
+  expect(narrowInbox.y + narrowInbox.height).toBeLessThanOrEqual(narrowPane.y + 1);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
   await page.screenshot({ path: test.info().outputPath("narrow.png"), fullPage: true });
 });
+
+test("at 390px the page scrolls vertically and the composer stays reachable at the end (container on #root)", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openSession(page);
+  expect(await page.evaluate(() => document.scrollingElement!.scrollHeight > window.innerHeight)).toBe(true);
+  await page.evaluate(() => window.scrollTo(0, document.scrollingElement!.scrollHeight));
+  await expect(page.locator(".composer-dock")).toBeInViewport();
+  await expect(page.getByLabel("message")).toBeVisible();
+});
+
+for (const width of [1440, 390] as const) {
+  test(`each panel collapses and expands on its own by keyboard at ${width}px, keeping the session and the draft`, async ({ page }, info) => {
+    await page.setViewportSize({ width, height: 900 });
+    await openSession(page);
+    await page.getByLabel("message").fill("kept across layout toggles");
+    const press = async (name: string) => { await page.getByRole("button", { name }).focus(); await page.keyboard.press("Enter"); };
+    const paneWidth = async () => (await page.locator(".fi-detail").boundingBox())!.width;
+    const open = await paneWidth();
+    const states: [string, string][] = [["Collapse Projects panel", "Expand Projects panel"], ["Collapse Sessions panel", "Expand Sessions panel"],
+      ["Expand Projects panel", "Collapse Projects panel"], ["Expand Sessions panel", "Collapse Sessions panel"]];
+    for (const [now, next] of states) {
+      await press(now);
+      const toggle = page.getByRole("button", { name: next });
+      await expect(toggle).toBeFocused();
+      await expect(toggle).toHaveAttribute("aria-expanded", next.startsWith("Collapse") ? "true" : "false");
+      await expect(page.locator("#forge-project-panel")).toBeVisible({ visible: !(await page.locator("[data-panel=projects][data-collapsed]").count()) });
+      await expect(page.getByRole("heading", { name: /^forge-e2e/ })).toBeVisible();
+      await expect(page.getByLabel("message")).toHaveValue("kept across layout toggles");
+      if (width === 1440 && now === "Collapse Sessions panel") expect(await paneWidth()).toBeGreaterThan(open);
+      for (const scheme of ["light", "dark"] as const) {
+        await page.emulateMedia({ colorScheme: scheme });
+        await page.screenshot({ path: info.outputPath(`panels-${width}-${now.replace(/ /g, "-")}-${scheme}.png`) });
+      }
+    }
+    await expect(page.locator("#forge-project-panel button").first()).toBeVisible();
+  });
+}
 
 function longConversation(turns: number) {
   for (let n = 1; n <= turns; n++) {
