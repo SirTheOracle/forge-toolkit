@@ -294,7 +294,10 @@ export default function App() {
     const next = checked ? [...current, id] : current.filter((x) => x !== id);
     if (next.length > 0) changeScope(normalizeScope(next, projectItems));
   };
-  const onlyProject = (id: string | null) => changeScope(id === null ? null : normalizeScope([id], projectItems));
+  // "Show only X" is an explicit single-project scope, never the "every box checked" fold
+  // (normalizeScope) the multi-select picker uses — with exactly one saved project the two
+  // would otherwise collapse to the same thing and the scope chip would never appear.
+  const onlyProject = (id: string | null) => changeScope(id === null ? null : [id]);
   // Disclosing a parent's tests reveals only those, and brings the parent into scope.
   const toggleTests = (id: string) => {
     const opening = !shownTests.includes(id);
@@ -354,21 +357,24 @@ export default function App() {
           onAdd={(entry) => openManager(entry, { projectId: null })} />
       </div>
     </nav>
-    <section className="fi-inbox" aria-label="Sessions" data-panel="sessions" data-collapsed={panels.sessions || undefined}>
+    <section className="fi-inbox" aria-label="Sessions" data-panel="sessions" data-collapsed={panels.sessions || undefined}
+      onKeyDown={(event) => { if (event.key === "Escape" && spawnOpen) { setSpawnOpen(false); spawnButton.current?.focus(); } }}>
       <div className="fi-column-title">
         <h2>Sessions</h2>
         <div className="fi-column-actions">
           {!panels.sessions && (
-            <div className="fi-pick fi-spawn"
-              onKeyDown={(event) => { if (event.key === "Escape" && spawnOpen) { setSpawnOpen(false); spawnButton.current?.focus(); } }}>
-              <button ref={spawnButton} type="button" className="fi-btn" aria-expanded={spawnOpen} aria-controls="forge-spawn"
-                onClick={toggleSpawn}><Icon name="plus" /> New session</button>
-              {spawnOpen && <div className="fi-pop fi-pop-end" id="forge-spawn" role="dialog" aria-label="Start a new session">{spawnForm}</div>}
-            </div>
+            <button ref={spawnButton} type="button" className="fi-btn" aria-expanded={spawnOpen} aria-controls="forge-spawn"
+              onClick={toggleSpawn}><Icon name="plus" /> New session</button>
           )}
           {fold("sessions", "Sessions")}
         </div>
       </div>
+      {/* In flow, not a floating overlay (unlike .fi-pop-end): forced open on an empty fleet and
+          kept open once a session goes live (until closed), it must push the list down rather
+          than cover the very row it is being kept open over. */}
+      {!panels.sessions && spawnOpen && (
+        <div className="fi-pop fi-pop-inline" id="forge-spawn" role="dialog" aria-label="Start a new session">{spawnForm}</div>
+      )}
       <div id="forge-inbox-panel" hidden={panels.sessions}>
         <Inbox fleet={snapshot ?? null} rows={scoped} selected={selected} onSelect={select} filter={filter} onFilter={setFilter}
           members={members} projects={projectItems} onStop={stopRow}

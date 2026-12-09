@@ -63,6 +63,10 @@ code, pre { font-family: var(--font-mono); }
 .fi-pop { position: absolute; z-index: 5; inset: calc(100% + 7px) auto auto 0; width: max-content; max-width: calc(100cqw - 26px);
   padding: 6px; background: var(--raisedBg); border: 1px solid var(--line); border-radius: 8px; box-shadow: var(--shadowPop); }
 .fi-pop-end { inset: calc(100% + 7px) 0 auto auto; width: min(360px, calc(100cqw - 26px)); padding: 12px; }
+/* The New-session popover: in flow rather than floating, so it pushes the session list down
+   instead of covering it (it can stay open, by design, after the list below it goes from
+   empty to populated — see App.tsx). */
+.fi-pop-inline { position: static; z-index: auto; width: auto; max-width: none; margin: 0 0 10px; padding: 12px; }
 .fi-option, .fi-project { position: relative; display: flex; align-items: center; text-align: left; gap: 7px; width: 100%; min-height: 32px;
   padding: 5px 7px; border: 0; border-radius: 5px; background: transparent; font-size: var(--fs-12); color: var(--text); cursor: pointer; }
 .fi-option:hover, .fi-project:hover, .fi-project[aria-pressed="true"] { background: var(--accentBg); }

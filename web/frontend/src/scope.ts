@@ -56,13 +56,16 @@ export function normalizeScope(next: string[], items: ProjectView[]): Scope {
 }
 
 /** Drop ids of projects that no longer exist (D10). Only an OK store reconciles, so a transient
- * collection or store failure keeps the saved preference. Same reference when nothing changed. */
+ * collection or store failure keeps the saved preference. Same reference when nothing changed.
+ * Never re-folds a surviving scope into All projects: that fold is a picker-selection rule
+ * (normalizeScope), not an invariant of a saved scope — otherwise an explicit single-project
+ * scope would un-persist across a reload whenever it happens to be the only saved project. */
 export function reconcileScope(scope: Scope, fleet: FleetSnapshot | null | undefined): Scope {
   if (scope === null || !fleet || fleet.projects?.state !== "ok") return scope;
   const known = new Set(fleet.projects.items.map((p) => p.id));
   const kept = scope.filter((id) => id === NO_PROJECT || known.has(id));
-  const next = normalizeScope(kept, fleet.projects.items);
-  return next !== null && next.length === scope.length ? scope : next;
+  if (kept.length === scope.length) return scope;
+  return kept.length > 0 ? kept : null;
 }
 
 export function reconcileTests(tests: string[], fleet: FleetSnapshot | null | undefined): string[] {
