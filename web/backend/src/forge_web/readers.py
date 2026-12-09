@@ -573,3 +573,116 @@ def callback_binding(root: str, slug: str, entry: dict[str, Any], name: str, cre
     if len(matching_pending) != 1:
         return 'ambiguous', 'ambiguous'
     return str(c['callback_id']), str(c['_sha256'])
+
+# ── D4-private exact-path callback evidence (cc-idle-status-flicker v6) ──────────────────────
+#
+# Used ONLY to decide whether an old, quiet, owned log-only row is retained. It never returns a
+# callback ID, SHA, version or record, so it cannot feed `_pending_model`, `callback_binding`,
+# handle issuance, endpoint revalidation or bridge selection (MAJ-2). It reads exactly one path,
+# so directory overflow and unrelated or terminal siblings cannot keep proved residue (MAJ-1).
+
+D4_LIVE = "live"
+D4_NOT_LIVE = "not-live"
+D4_UNKNOWN = "unknown"
+
+_D4_KNOWN = frozenset({'slug', 'stage', 'status', 'worker', 'session', 'incarnation', 'origin',
+                       'callback_id', 'timestamp', 'selected_pending_timestamp', 'message',
+                       'parked_at', 'parked_reason', 'uncommitted', 'delivery_id',
+                       'physical_code_root', 'root_identity', 'prompt_sha256'})
+_D4_REQUIRED = frozenset({'slug', 'stage', 'status', 'worker', 'callback_id', 'timestamp', 'message'})
+_D4_ALIASES = {'inline': 'claude-opus', 'general': 'claude-opus', 'claude-general': 'claude-opus',
+               'opus': 'claude-opus', 'codex': 'codex-a', 'orchestrator': 'claude',
+               'claude-orchestrator': 'claude', 'sonnet': 'claude-sonnet'}
+
+
+def _d4_parse_callback(filename: str, text: str) -> dict[str, str] | None:
+    """A copy of `callbacks_for`'s per-file rules: strict unique-key YAML, schema, timestamp,
+    status and filename == parsed stem. Returns the scalar record, or None exactly where the
+    shared parser records `_invalid`. Pinned to the shared parser's verdicts by
+    test_d4_exact_reader_matches_shared_parser_validity_and_live_status_matrix."""
+    import yaml
+
+    class UniqueLoader(yaml.BaseLoader):
+        pass
+
+    def mapping(loader, node, deep=False):
+        value = {}
+        for key_node, value_node in node.value:
+            key = loader.construct_object(key_node, deep=deep)
+            if not isinstance(key, str) or key in value:
+                raise yaml.YAMLError("duplicate/non-scalar header")
+            value[key] = loader.construct_object(value_node, deep=deep)
+        return value
+
+    UniqueLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, mapping)
+    try:
+        parsed = yaml.load(text, Loader=UniqueLoader)
+    except (yaml.YAMLError, ValueError):
+        return None
+    if (not isinstance(parsed, dict) or set(parsed) - _D4_KNOWN or not _D4_REQUIRED.issubset(parsed)
+            or any(isinstance(value, (dict, list)) for value in parsed.values())
+            or any(parsed[key] is None for key in _D4_REQUIRED)
+            or any(not scalar_text(parsed[key]) for key in _D4_REQUIRED - {'message'})):
+        return None
+    record = {key: scalar_text(value) for key, value in parsed.items()}
+    try:
+        datetime.datetime.strptime(record['timestamp'], "%Y-%m-%dT%H:%M:%SZ")
+        if record.get('selected_pending_timestamp'):
+            datetime.datetime.strptime(record['selected_pending_timestamp'], "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return None
+    if record['status'] not in {'DONE', 'BLOCKED', 'ERROR', 'PARKED'}:
+        return None
+    stem = record['slug'] + '-' + record['stage']
+    if record.get('session'):
+        stem += '.' + record['session']
+        if record.get('incarnation'):
+            stem += '.' + record['incarnation']
+    elif record.get('incarnation'):
+        return None
+    if filename != stem + '.callback':
+        return None
+    return record
+
+
+def d4_exact_callback_evidence(root: str, slug: str, entry: dict[str, Any], name: str, created: str,
+                               pending_entries=None) -> str:
+    """D4_LIVE | D4_NOT_LIVE | D4_UNKNOWN for the sole exact path
+    `<slug>-<stage>.<session>.<incarnation>.callback`.
+
+    LIVE only for a fully matching BLOCKED/PARKED callback under `callback_binding`'s selection
+    rules. Absence, DONE, ERROR, malformed bytes or any mismatch is NOT_LIVE. A path that cannot
+    be built or contained safely, or bytes that changed while being read, is UNKNOWN.
+    """
+    stage = str(entry.get('stage') or '')
+    if (not valid_slug(slug) or not valid_slug(stage) or not name or not created
+            or _BAD_NAME.search(name) or _BAD_NAME.search(created)):
+        return D4_UNKNOWN
+    filename = "%s-%s.%s.%s.callback" % (slug, stage, name, created)
+    path = os.path.join(root, ".dev", "forge-tmp", "callbacks", filename)
+    if not safe_source(path):
+        return D4_UNKNOWN
+    result = read_text(path, cap=65536, _strict=True)
+    if result.state == "absent":
+        return D4_NOT_LIVE
+    if result.state == "stale":
+        return D4_UNKNOWN
+    if result.state != "ok":
+        return D4_NOT_LIVE
+    c = _d4_parse_callback(filename, result.text or "")
+    if c is None:
+        return D4_NOT_LIVE
+    worker = lambda value: _D4_ALIASES.get(str(value or ''), str(value or ''))
+    if (c.get('session') != name or c.get('incarnation') != created
+            or c.get('status') not in ('BLOCKED', 'PARKED')
+            or not c.get('selected_pending_timestamp')
+            or c['selected_pending_timestamp'] != scalar_text(entry.get('timestamp'))
+            or worker(c.get('worker')) != worker(entry.get('to'))
+            or str(c.get('delivery_id') or '') != str(entry.get('delivery_id') or '')):
+        return D4_NOT_LIVE
+    matching_pending = [e for e in (pending_entries if pending_entries is not None else [entry])
+        if e.get('response') is None and e.get('stage') == entry.get('stage')
+        and worker(e.get('to')) == worker(c.get('worker'))
+        and str(e.get('session') or name) == name and str(e.get('incarnation') or created) == created
+        and scalar_text(e.get('timestamp')) == c['selected_pending_timestamp']]
+    return D4_LIVE if len(matching_pending) == 1 else D4_NOT_LIVE

@@ -69,8 +69,6 @@ EPHEMERAL_PROJECTIONS_PER_TICK = 2
 EPHEMERAL_BUDGET_S = 0.05
 #: D2: consecutive budget deferrals before a NON-settled-idle cached view says collection "stale".
 NONIDLE_STALE_AFTER_MISSES = 3
-#: D4: an open, delivery-less, non-parked forge-log row older than this stops projecting as pending.
-LOG_ONLY_DISPLAY_MAX_S = 7200
 
 
 def _now_iso() -> str:
@@ -84,15 +82,6 @@ def _settled_idle(view: Any) -> bool:
     summary = view.summary
     return (summary.state == "idle" and summary.queued_count == 0 and not summary.awaiting_owner
             and (summary.progress is None or summary.progress.phase == "completed"))
-
-
-def _aged_log_only(entry: dict[str, Any], now: float) -> bool:
-    """D4: open, delivery-less, non-parked, validly past-stamped and strictly older than the limit."""
-    if entry.get("response") is not None or entry.get("delivery_id") or entry.get("parked_at"):
-        return False
-    stamp = entry.get("timestamp")
-    at = readers._emitted_epoch({"emitted_at": stamp}) if stamp else None
-    return at is not None and at <= now and now - at > LOG_ONLY_DISPLAY_MAX_S
 
 
 @dataclass
@@ -700,15 +689,11 @@ class Collector:
             victim = next(k for k in logs if k != active_slug)
             logs.pop(victim)
 
-        # D4: projection-only copy. The cache, the raw entry dicts and the YAML stay untouched.
-        logs_for_projection = {
-            slug: ([e for e in entries if not _aged_log_only(e, projection_now)], clean)
-            for slug, (entries, clean) in logs.items()
-        }
         facts = stage_facts(
-            session=session, session_key=key, handles=self.handles, logs=logs_for_projection,
+            session=session, session_key=key, handles=self.handles, logs=logs,
             context=context_data, board_rows=rows,
             status_excerpt=(status.text or "")[:2000] if status.text else None,
+            now=projection_now,
         )
 
         objective, objective_source = (None, None)

@@ -988,7 +988,7 @@ def test_queue_classifier_preserves_nonqueued_state_precedence_and_summary_contr
     assert _delivery(pub, "stale") == ["queued"]                      # history is never rewritten
 
 
-# ── DC3: projection-only demotion of callback-less forge-bridge log rows ─────────────────────────
+# ── DC3 (v6 D4): owner-first seven-day demotion of quiet, callback-less log rows ─────────────────────────
 
 def _log_ts(age_s):
     return datetime.datetime.fromtimestamp(time.time() - age_s, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -1010,24 +1010,84 @@ def _entry(stage, age_s, **extra):
     return rec
 
 
-def test_aged_log_only_predicate_boundaries():
-    from forge_web import collector as module
-    now = 2_000_000_000.0
+D7 = 604800
+
+
+def _session_d4(root):
+    return LiveSession("forge-a", str(root), SID, str(CREATED), True)
+
+
+def _cb_path(root, slug, stage):
+    return root / ".dev/forge-tmp/callbacks" / ("%s-%s.forge-a.%s.callback" % (slug, stage, CREATED))
+
+
+def _cb_text(slug, stage, ts, status="BLOCKED", callback_id="cb-live", worker="codex-a"):
+    """Bridge-format bytes: uppercase status, unquoted YAML timestamp, quoted incarnation."""
+    return ("slug: %s\nstage: %s\nstatus: %s\nworker: %s\ntimestamp: %s\nsession: forge-a\n"
+            "incarnation: \"%s\"\nselected_pending_timestamp: \"%s\"\ncallback_id: %s\n"
+            "delivery_id: \"\"\nmessage: callback\n" % (slug, stage, status, worker, ts, CREATED, ts, callback_id))
+
+
+def _evidence_bytes(root):
+    out = {}
+    for base in (root / ".dev/proposals", root / ".dev/forge-tmp/callbacks"):
+        for p in sorted(base.rglob("*")):
+            if p.is_file() and not p.is_symlink():
+                out[str(p.relative_to(root))] = p.read_bytes()
+    return out
+
+
+def _project_one(checkout, root):
+    (root / ".dev/forge-context.forge-a.yml").write_text("active_pipeline: alpha\n")
+    turn(root, 1, owner="hi", assistant="done")
+    c = collector(checkout)
+    c._publish(Inventory(sessions=[sess(root)]))
+    (detail,) = c.snapshot().details.values()
+    return c, detail
+
+
+def _assert_demoted_to_idle(detail):
+    facts = detail.stage
+    assert facts.current_pending is None and facts.concurrent_pending == []
+    assert facts.session_pending_stage is None
+    s = detail.orchestrator.summary
+    assert s.progress is None and s.state == "idle" and s.queued_count == 0
+
+
+def _overflow_callbacks(root, n=70):
+    cdir = root / ".dev/forge-tmp/callbacks"
+    for i in range(n):
+        (cdir / ("noise-%03d.txt" % i)).write_text("x")
+
+
+def test_d4_age_boundary_is_projection_scoped(root):
+    from forge_web.projection import stage_facts
+    now = float(int(time.time()))
     stamp = lambda age: datetime.datetime.fromtimestamp(now - age, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    base = {"stage": "s", "response": None}
-    assert module._aged_log_only({**base, "timestamp": stamp(7201)}, now)
-    assert not module._aged_log_only({**base, "timestamp": stamp(7200)}, now)       # exact boundary
-    assert not module._aged_log_only({**base, "timestamp": stamp(60)}, now)          # recent
-    assert not module._aged_log_only({**base, "timestamp": stamp(-60)}, now)         # future
-    assert not module._aged_log_only({**base, "timestamp": "not-a-time"}, now)
-    assert not module._aged_log_only({**base, "timestamp": "2026-01-01T00:00:00"}, now)  # no zone
-    assert not module._aged_log_only(base, now)                                      # missing
-    assert not module._aged_log_only({**base, "timestamp": stamp(9999), "delivery_id": "d-1"}, now)
-    assert not module._aged_log_only({**base, "timestamp": stamp(9999), "parked_at": stamp(9000)}, now)
-    assert not module._aged_log_only({**base, "timestamp": stamp(9999), "response": "done"}, now)
+    entries = [
+        _entry("three-hour", stamp(3 * 3600)),
+        _entry("seven-day", stamp(D7)),                               # exact boundary: retained
+        _entry("seven-day-plus", stamp(D7 + 1)),                      # strictly older: demoted
+        _entry("bad-time", "not-a-time"),
+        _entry("zoneless", "2026-01-01T00:00:00"),
+        _entry("future", stamp(-60)),
+        {k: v for k, v in _entry("missing", 0).items() if k != "timestamp"},
+        _entry("delivery", stamp(D7 + 1), delivery_id="delivery-abc"),
+        _entry("parked", stamp(D7 + 1), parked_at=stamp(D7), parked_reason="later"),
+        _entry("responded", stamp(D7 + 1), response="FORGE_DONE"),
+    ]
+    common = dict(session=_session_d4(root), session_key=KEY, handles=HandleTable(),
+                  logs={"alpha": (entries, True)}, context={}, board_rows=[], status_excerpt=None)
+    facts = stage_facts(now=now, **common)
+    live = {facts.current_pending.stage} | {p.stage for p in facts.concurrent_pending}
+    assert live == {"three-hour", "seven-day", "bad-time", "zoneless", "future", "missing", "delivery"}
+    assert [p.stage for p in facts.parked] == ["parked"]
+    # Without the caller's projection clock D4 does not run: direct callers keep their behaviour.
+    unclocked = stage_facts(**common)
+    assert "seven-day-plus" in {unclocked.current_pending.stage} | {p.stage for p in unclocked.concurrent_pending}
 
 
-def test_old_nonparked_deliveryless_log_is_projection_only_demoted(checkout, root):
+def test_three_hour_nonparked_deliveryless_log_remains_projected_under_v5(checkout, root):
     import copy
     entries = [
         _entry("old-logonly", 3 * 3600),
@@ -1046,7 +1106,7 @@ def test_old_nonparked_deliveryless_log_is_projection_only_demoted(checkout, roo
     (detail,) = c.snapshot().details.values()
     facts = detail.stage
     live = {facts.current_pending.stage} | {p.stage for p in facts.concurrent_pending}
-    assert live == {"recent-logonly", "old-delivery", "bad-time"}
+    assert live == {"old-logonly", "recent-logonly", "old-delivery", "bad-time"}
     assert [p.stage for p in facts.parked] == ["old-parked"]
     # Non-mutation: YAML bytes, the collector's log cache and its raw entry dicts are unchanged.
     assert path.read_bytes() == raw
@@ -1058,16 +1118,286 @@ def test_old_nonparked_deliveryless_log_is_projection_only_demoted(checkout, roo
     assert c._log_cache[next(iter(c._log_cache))]["alpha"][0] == snapshot
 
 
-def test_an_old_log_only_pending_alone_leaves_the_session_idle(checkout, root):
+def test_a_three_hour_log_only_pending_alone_remains_projected(checkout, root):
     _write_log(root, "alpha", [_entry("old-logonly", 3 * 3600)])
     (root / ".dev/forge-context.forge-a.yml").write_text("active_pipeline: alpha\n")
     turn(root, 1, owner="hi", assistant="done")
     c = collector(checkout)
     c._publish(Inventory(sessions=[sess(root)]))
     (detail,) = c.snapshot().details.values()
-    assert detail.stage.current_pending is None and detail.stage.concurrent_pending == []
+    assert detail.stage.current_pending.stage == "old-logonly" and detail.stage.concurrent_pending == []
     s = detail.orchestrator.summary
-    assert s.state == "idle" and s.queued_count == 0 and s.progress is None
+    assert s.state == "idle" and s.queued_count == 0
+    assert s.progress.phase == "pending"
+    assert s.progress.text == "old-logonly is pending · running status unconfirmed."
+
+
+@pytest.mark.parametrize("tree", ["log-only", "empty-subdir", "old-artifact"])
+def test_proved_zombie_log_only_residue_demotes_to_idle(checkout, root, tree):
+    _write_log(root, "alpha", [_entry("zombie", D7 + 1)])
+    if tree == "empty-subdir":
+        (root / ".dev/proposals/alpha/evidence").mkdir()
+    elif tree == "old-artifact":
+        artifact = root / ".dev/proposals/alpha/report.md"
+        artifact.write_text("old")
+        os.utime(artifact, (time.time() - 3600, time.time() - 3600))
+    before = _evidence_bytes(root)
+    c, detail = _project_one(checkout, root)
+    _assert_demoted_to_idle(detail)
+    assert _evidence_bytes(root) == before
+    (cache,) = c._log_cache.values()
+    assert [e["stage"] for e in cache["alpha"][0]] == ["zombie"]          # cache is unfiltered
+
+
+@pytest.mark.parametrize("status", ["BLOCKED", "PARKED"])
+def test_block_1_aged_blocked_log_only_pending_keeps_actionable_handle(checkout, root, status):
+    from forge_web import readers
+    entry = _entry("review", 3 * 3600)
+    _write_log(root, "alpha", [entry])
+    cb = _cb_path(root, "alpha", "review")
+    cb.write_text(_cb_text("alpha", "review", entry["timestamp"], status=status))
+    baseline = readers.callback_binding(str(root), "alpha", entry, "forge-a", str(CREATED))
+    assert baseline == ("cb-live", hashlib.sha256(cb.read_bytes()).hexdigest())
+    before = _evidence_bytes(root)
+    c, detail = _project_one(checkout, root)
+    facts = detail.stage
+    assert facts.current_pending.stage == "review" and facts.session_pending_stage == "review"
+    assert detail.orchestrator.summary.progress is not None
+    payload = c.handles.resolve(facts.current_pending.object_key).payload
+    assert (payload["callback_id"], payload["callback_sha"]) == baseline
+    assert _evidence_bytes(root) == before
+
+
+@pytest.mark.parametrize("age", [3 * 3600, D7 + 1], ids=["three-hour", "over-seven-days"])
+def test_block_2_aged_active_log_only_stage_remains_pending_not_idle(checkout, root, age):
+    _write_log(root, "alpha", [_entry("coding", age)])
+    artifact = root / ".dev/proposals/alpha/notes.md"
+    artifact.write_text("working")
+    fresh = time.time() - 599
+    os.utime(artifact, (fresh, fresh))
+    before = _evidence_bytes(root)
+    _c, detail = _project_one(checkout, root)
+    assert detail.stage.current_pending.stage == "coding" and detail.stage.session_pending_stage == "coding"
+    s = detail.orchestrator.summary
+    assert s.state == "idle" and s.queued_count == 0 and s.progress.phase == "pending"
+    assert _evidence_bytes(root) == before
+
+
+def test_zombie_old_unknown_owner_still_reports_ambiguity(checkout, root):
+    row = {k: v for k, v in _entry("legacy", D7 + 1).items() if k not in ("session", "incarnation")}
+    _write_log(root, "alpha", [row])
+    _c, detail = _project_one(checkout, root)
+    facts = detail.stage
+    assert facts.current_pending is None and facts.session_pending_stage is None
+    assert facts.ambiguous is True and facts.running is False
+    assert "no provable current session incarnation" in facts.ambiguity_detail
+
+
+def test_d4_real_root_callback_overflow_and_done_residue_demotes_to_idle(checkout, root):
+    from forge_web import readers
+    entry = _entry("coding", D7 + 1)
+    _write_log(root, "alpha", [entry])
+    _overflow_callbacks(root)
+    _cb_path(root, "alpha", "coding").write_text(_cb_text("alpha", "coding", entry["timestamp"], status="DONE"))
+    assert readers.callback_binding(str(root), "alpha", entry, "forge-a", str(CREATED)) == ("ambiguous", "ambiguous")
+    before = _evidence_bytes(root)
+    _c, detail = _project_one(checkout, root)
+    _assert_demoted_to_idle(detail)
+    assert _evidence_bytes(root) == before
+
+
+@pytest.mark.parametrize("leftover", ["ERROR", "malformed", "invalid_utf8"])
+def test_zombie_residue_demotes_with_error_or_invalid_callback_leftover(checkout, root, leftover):
+    from forge_web import readers
+    entry = _entry("coding", D7 + 1)
+    _write_log(root, "alpha", [entry])
+    cb = _cb_path(root, "alpha", "coding")
+    text = _cb_text("alpha", "coding", entry["timestamp"], status="BLOCKED")
+    if leftover == "ERROR":
+        cb.write_text(text.replace("BLOCKED", "ERROR"))
+    elif leftover == "malformed":
+        cb.write_text("unreadable: [")
+    else:
+        cb.write_bytes(text.encode() + b"\xff")
+    assert readers.callback_binding(str(root), "alpha", entry, "forge-a", str(CREATED)) == ("ambiguous", "ambiguous")
+    before = _evidence_bytes(root)
+    _c, detail = _project_one(checkout, root)
+    _assert_demoted_to_idle(detail)
+    assert _evidence_bytes(root) == before
+
+
+@pytest.mark.parametrize("status", ["BLOCKED", "PARKED"])
+def test_d4_overflow_exact_blocked_with_leftover_done_retains_fail_closed_pending(checkout, root, status):
+    entry = _entry("coding", D7 + 1)
+    _write_log(root, "alpha", [entry])
+    _overflow_callbacks(root)
+    _cb_path(root, "alpha", "coding").write_text(_cb_text("alpha", "coding", entry["timestamp"], status=status))
+    sibling = root / ".dev/forge-tmp/callbacks/alpha-coding.forge-a.callback"
+    sibling.write_text(_cb_text("alpha", "coding", entry["timestamp"], status="DONE").replace(
+        "incarnation: \"%s\"\n" % CREATED, ""))
+    before = _evidence_bytes(root)
+    c, detail = _project_one(checkout, root)
+    assert detail.stage.current_pending.stage == "coding"
+    payload = c.handles.resolve(detail.stage.current_pending.object_key).payload
+    assert (payload["callback_id"], payload["callback_sha"]) == ("ambiguous", "ambiguous")
+    assert _evidence_bytes(root) == before
+
+
+@pytest.mark.parametrize("status", ["BLOCKED", "PARKED"])
+def test_d4_clean_exact_blocked_retains_existing_actionable_handle(checkout, root, status):
+    from forge_web import readers
+    entry = _entry("coding", D7 + 1)
+    _write_log(root, "alpha", [entry])
+    cb = _cb_path(root, "alpha", "coding")
+    cb.write_text(_cb_text("alpha", "coding", entry["timestamp"], status=status))
+    baseline = readers.callback_binding(str(root), "alpha", entry, "forge-a", str(CREATED))
+    assert baseline == ("cb-live", hashlib.sha256(cb.read_bytes()).hexdigest())
+    c, detail = _project_one(checkout, root)
+    assert detail.stage.current_pending.stage == "coding"
+    payload = c.handles.resolve(detail.stage.current_pending.object_key).payload
+    assert (payload["callback_id"], payload["callback_sha"]) == baseline
+
+
+# MIN-5: the D4 exact reader's copied parser rules must give the shared parser's verdicts on the
+# same bytes. The edit table is the pinned test_callback_schema_and_selection_fail_closed data.
+_PINNED_EDITS = ['duplicate_id', 'duplicate_session', 'duplicate_status', 'nested', 'invalid_utf8',
+                 'missing_worker', 'missing_selected', 'delivery', 'worker']
+
+
+def _pinned_bytes(text, change):
+    edits = {'duplicate_id': text + 'callback_id: second\n', 'duplicate_session': text + 'session: forge-a\n',
+             'duplicate_status': text + 'status: PARKED\n', 'nested': text.replace('worker: codex', 'worker: [codex]'),
+             'missing_worker': text.replace('worker: codex\n', ''),
+             'missing_selected': text.replace('selected_pending_timestamp: "2026-09-14T10:00:00Z"\n', ''),
+             'delivery': text + 'delivery_id: wrong\n', 'worker': text.replace('worker: codex', 'worker: sonnet')}
+    return text.encode() + b'\xff' if change == 'invalid_utf8' else edits[change].encode()
+
+
+_PARITY = (
+    [("canonical", True, True), ("parked", True, True), ("bridge_real", True, True),
+     ("done", True, False), ("error", True, False)]
+    + [(c, False, False) for c in ('duplicate_id', 'duplicate_session', 'duplicate_status', 'nested',
+                                    'invalid_utf8', 'missing_worker')]
+    + [(c, True, False) for c in ('missing_selected', 'delivery', 'worker')]
+    + [("filename_mismatch", False, False), ("session_mismatch", False, False),
+       ("incarnation_mismatch", False, False), ("malformed_timestamp", False, False),
+       ("selected_differs", True, False)]
+)
+
+
+@pytest.mark.parametrize("case,shared_valid,live", _PARITY, ids=[p[0] for p in _PARITY])
+def test_d4_exact_reader_matches_shared_parser_validity_and_live_status_matrix(project_root, case, shared_valid, live):
+    from forge_web import readers
+    from test_synthesis import canonical_callback
+    from test_web_revision import CREATED as PINNED_CREATED
+    path, text, entry = canonical_callback(project_root)
+    if case in _PINNED_EDITS:
+        blob = _pinned_bytes(text, case)
+    else:
+        blob = {
+            "canonical": text, "parked": text.replace("BLOCKED", "PARKED"),
+            "bridge_real": ("slug: alpha\nstage: coding\nstatus: BLOCKED\nworker: codex-a\ntimestamp: 2026-09-14T10:00:00Z\n"
+                            "session: forge-a\nincarnation: '1700000000'\ncallback_id: cb-real\n"
+                            "selected_pending_timestamp: 2026-09-14T10:00:00Z\nmessage: |\n  original\n"),
+            "done": text.replace("BLOCKED", "DONE"), "error": text.replace("BLOCKED", "ERROR"),
+            "filename_mismatch": text.replace("stage: coding", "stage: review"),
+            "session_mismatch": text.replace("session: forge-a", "session: forge-b"),
+            "incarnation_mismatch": text.replace('incarnation: "1700000000"', 'incarnation: "1700000001"'),
+            "malformed_timestamp": text.replace("timestamp: 2026-09-14T10:00:00Z", "timestamp: not-a-time"),
+            "selected_differs": text.replace('selected_pending_timestamp: "2026-09-14T10:00:00Z"',
+                                             'selected_pending_timestamp: "2026-09-14T11:00:00Z"'),
+        }[case].encode()
+    path.write_bytes(blob)
+    (shared,) = [r for r in readers.callbacks_for(str(project_root), None) if r.get("_file") == path.name]
+    assert (not shared.get("_invalid")) is shared_valid
+    try:
+        decoded = blob.decode("utf-8")
+    except UnicodeDecodeError:
+        decoded = None
+    private = readers._d4_parse_callback(path.name, decoded) if decoded is not None else None
+    assert (private is not None) is shared_valid
+    if shared_valid:
+        assert {k: private.get(k) for k in ("status", "slug", "stage", "session", "incarnation", "worker")} == \
+               {k: shared.get(k) for k in ("status", "slug", "stage", "session", "incarnation", "worker")}
+    verdict = readers.d4_exact_callback_evidence(str(project_root), "alpha", entry, "forge-a", PINNED_CREATED)
+    assert verdict == (readers.D4_LIVE if live else readers.D4_NOT_LIVE)
+    binding = readers.callback_binding(str(project_root), "alpha", entry, "forge-a", PINNED_CREATED)
+    if live:
+        assert binding[0] == "cb-real"
+    else:
+        assert binding == ("ambiguous", "ambiguous")
+    assert path.read_bytes() == blob
+
+
+def test_d4_exact_reader_absence_is_not_live_and_unsafe_names_are_unknown(project_root):
+    from forge_web import readers
+    entry = {"stage": "coding", "to": "codex-a", "timestamp": "2026-09-14T10:00:00Z"}
+    assert readers.d4_exact_callback_evidence(str(project_root), "alpha", entry, "forge-a", "1700000000") == readers.D4_NOT_LIVE
+    assert readers.d4_exact_callback_evidence(str(project_root), "alpha", {**entry, "stage": "../x"}, "forge-a", "1700000000") == readers.D4_UNKNOWN
+    assert readers.d4_exact_callback_evidence(str(project_root), "../alpha", entry, "forge-a", "1700000000") == readers.D4_UNKNOWN
+
+
+def test_d4_activity_boundaries_quiet_trees_and_fail_visible_cases(root, monkeypatch):
+    from forge_web import projection
+    now = time.time()
+    base = root / ".dev/proposals/alpha"
+    budget = lambda: [projection.D4_PROJECTION_BUDGET_S]
+    act = lambda: projection._d4_activity(str(root), "alpha", now, budget())
+    assert act() == "quiet"                                              # absent tree
+    base.mkdir()
+    assert act() == "quiet"                                              # empty tree
+    (base / "forge-log.yml").write_text("entries: []\n")
+    assert act() == "quiet"                                              # log-only (fresh log ignored)
+    f = base / "artifact.md"
+    f.write_text("x")
+    os.utime(f, (now - 600, now - 600))
+    assert act() == "quiet"                                              # exactly 600 s: not fresh
+    os.utime(f, (now - 599, now - 599))
+    assert act() == "fresh"
+    os.utime(f, (now + 60, now + 60))
+    assert act() == "unknown"                                            # future mtime
+    os.utime(f, (now - 3600, now - 3600))
+    link = base / "link"
+    link.symlink_to(f)
+    assert act() == "unknown"                                            # symlink: unsafe node
+    link.unlink()
+    fifo = base / "pipe"
+    os.mkfifo(fifo)
+    assert act() == "unknown"                                            # non-regular node
+    fifo.unlink()
+    locked = base / "locked"
+    locked.mkdir()
+    locked.chmod(0)
+    try:
+        assert act() == "unknown"                                        # unreadable directory
+    finally:
+        locked.chmod(0o755)
+    locked.rmdir()
+    assert act() == "quiet"
+    assert projection._d4_activity(str(root), "alpha", now, [0.0]) == "unknown"   # aggregate budget spent
+    shared = [projection.D4_PROJECTION_BUDGET_S]
+    projection._d4_activity(str(root), "alpha", now, shared)
+    assert shared[0] < projection.D4_PROJECTION_BUDGET_S                 # each scan draws on the aggregate
+    for i in range(projection.D4_SCAN_ENTRY_CAP + 1):
+        (base / ("old-%03d" % i)).write_text("")
+        os.utime(base / ("old-%03d" % i), (now - 3600, now - 3600))
+    assert act() == "unknown"                                            # entry cap exhausted
+    for i in range(projection.D4_SCAN_ENTRY_CAP + 1):
+        (base / ("old-%03d" % i)).unlink()
+    monkeypatch.setattr(projection, "D4_SCAN_BUDGET_S", 0.0)
+    assert act() == "unknown"                                            # per-scan budget exhausted
+
+
+def test_d4_unknown_activity_retains_a_seven_day_plus_row(root):
+    from forge_web.projection import stage_facts
+    now = time.time()
+    base = root / ".dev/proposals/alpha"
+    base.mkdir()
+    (base / "link").symlink_to(root / ".dev")
+    entry = _entry("coding", D7 + 1)
+    facts = stage_facts(session=_session_d4(root), session_key=KEY, handles=HandleTable(),
+                        logs={"alpha": ([entry], True)}, context={}, board_rows=[], status_excerpt=None, now=now)
+    assert facts.current_pending.stage == "coding"
 
 
 # ── DC1: settled-idle collection status through deferral ─────────────────────────────────────────
