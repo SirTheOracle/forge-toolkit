@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import { mkdirSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
-import { FIXTURE, collapseDiagnostics, expandDiagnostics, fixtureCli, removeAsk, resetFixture } from "./helpers";
+import { FIXTURE, alterFixture, collapseDiagnostics, expandDiagnostics, fixtureCli, removeAsk, resetFixture } from "./helpers";
 
 // command-center-activity-banner through the real entry points, against the disposable fixture.
 // The fixture's panes print `ctx: 10k (10%)`, so the orchestrator (pane 0) reads 10%.
@@ -51,8 +51,12 @@ for (const scheme of ["dark", "light"] as const) {
       const dock = await box(page, ".composer-dock");
       expect(dock.y + dock.height).toBeLessThanOrEqual(700);
       // A3: at this viewport the question tray's single open question is never clipped by the
-      // banner's own footprint, collapsed or expanded (the conversation row gives way instead —
-      // it has no floor of its own, unlike the banner, the tray and the composer).
+      // banner's own footprint, collapsed or expanded. The conversation row has its own 60px
+      // floor (`.session-view`, styles.css) and still gives way before the composer's floor
+      // does — at 1024x700 there is room for both, so neither one has to (the B1 tests below
+      // prove the composer's own floor at the heights, down to 1024x560, where the two actually
+      // compete; qa-fix round 2 found this row's floor cannot be raised past 60px without
+      // costing this exact guarantee — see styles.css's own comment on `.session-view`).
       const notClipped = () => expect.poll(() => page.locator(".question-tray")
         .evaluate((el) => el.scrollHeight <= el.clientHeight + 1)).toBe(true);
       await notClipped();
@@ -255,3 +259,66 @@ for (const scheme of ["dark", "light"] as const) {
     });
   }
 }
+
+// qa-fix round 2 (B1): `.composer-dock`'s old `min-height: fit-content(250px)` was invalid CSS,
+// silently dropped, and gave no floor at all — below ~700px tall the reply box could be pushed
+// off-screen entirely. The structural fix (`.composer-dock` scrolls itself; `.composer` is
+// `position: sticky; bottom: 0` inside that scroll area; `.session-view`'s conversation row
+// yields under real pressure, see styles.css) must hold at every height/theme/Context
+// combination the fix targets, not just the one the original bug report happened to use.
+for (const scheme of ["dark", "light"] as const) {
+  for (const height of [700, 620, 560] as const) {
+    test(`B1: the reply box stays fully in view and the question tray stays reachable (${scheme}, 1024x${height})`,
+      async ({ page }) => {
+        await page.emulateMedia({ colorScheme: scheme });
+        await page.setViewportSize({ width: 1024, height });
+        await open(page);
+        await disclosure(page).waitFor({ state: "visible", timeout: 15_000 });
+        for (const expanded of [false, true]) {
+          if (expanded) await disclosure(page).locator("summary").click();
+          await page.waitForTimeout(150);
+          const reply = page.getByLabel("message");
+          const send = page.getByRole("button", { name: "Send" });
+          await expect(reply).toBeInViewport({ ratio: 1 });
+          await expect(send).toBeInViewport({ ratio: 1 });
+          const sendBox = (await send.boundingBox())!;
+          const sendHit = await page.evaluate(({ x, y }) => {
+            const el = document.elementFromPoint(x, y) as HTMLElement | null;
+            return el?.closest("button")?.textContent ?? null;
+          }, { x: sendBox.x + sendBox.width / 2, y: sendBox.y + sendBox.height / 2 });
+          expect(sendHit).toBe("Send");                                      // fully visible AND actually painted, not just in-bounds
+          // the tray's own Dismiss is reachable by scrolling inside the tray or the dock, even
+          // when it is not immediately visible (it need not be, only the reply box must be)
+          const dismiss = page.locator(".ask-block").filter({ hasText: "Choose a path for alpha" })
+            .getByRole("button", { name: "Dismiss" });
+          await dismiss.scrollIntoViewIfNeeded();
+          await expect(dismiss).toBeInViewport();
+          if (expanded) await disclosure(page).locator("summary").click();
+        }
+      });
+  }
+}
+
+// qa-fix round 2 (F3): the retry's own live attempt to reach `evidence: legacy` with an empty
+// owner queue was flaky (timing against the fixture's ask-removal), and wrongly reported as
+// reached when it had not been. Doing the setup BEFORE the page ever loads (not after, via a
+// later poll) makes this deterministic: no race is possible once the first fetch already sees
+// the final state. hold_turns means the dispatch below writes a Stop record but no turn (pub.stop
+// present, pub.turns empty) — evidence "legacy", never "exact" — and with the standing ask
+// removed, nothing is left in the owner queue either.
+test("F3: legacy evidence with nothing left in the owner queue reads Unconfirmed, not Waiting for you",
+  async ({ page }) => {
+    removeAsk("alpha");
+    alterFixture({ hold_turns: true });
+    await open(page);
+    await page.getByLabel("message").fill("status check");
+    await page.getByRole("button", { name: "Send" }).click();
+    await expect(page.getByText(/Delivered to pane 0/)).toBeVisible();
+    await expect(banner(page).locator(".activity-needs")).toContainText("Unconfirmed", { timeout: 15_000 });
+    await expect(banner(page).locator(".activity-label")).not.toContainText("Waiting for you");
+    const fleet = await (await page.request.get("/api/fleet")).json();
+    const key = fleet.sessions.find((s: { identity: { name: string } }) => s.identity.name === "forge-e2e").identity.key;
+    const summary = (await (await page.request.get(`/api/sessions/${encodeURIComponent(key)}`)).json()).orchestrator.summary;
+    expect(summary.evidence).toBe("legacy");                                 // the backend fact behind the claim, not inferred
+    expect(summary.awaiting_owner).toEqual([]);
+  });

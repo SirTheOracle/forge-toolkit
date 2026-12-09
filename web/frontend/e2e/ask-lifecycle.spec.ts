@@ -96,12 +96,16 @@ for (const [width, height] of [[1280, 720], [1024, 700], [1440, 900]] as const) 
       expect(paint.found).toBe(true);
       expect(paint.covered).toBe(false);
       // The real guarantee is the line above (the newest reply is actually painted, not
-      // covered) — this height floor is secondary. It was 110 before the Orchestrator activity
-      // banner (command-center-activity-banner) replaced the old, shorter stage line + summary
-      // strip; that approved banner is permanently taller, so at the two tighter viewports the
-      // conversation row's own guaranteed share of the pane is now smaller too (60, matching the
-      // CSS floor `.session-view`'s grid-template-rows gives it) — the dock still absorbs the
-      // rest of the squeeze, and "not covered" above confirms the reply itself stays visible.
+      // covered) — this height floor is secondary, and measured (not assumed) at exactly 60 in
+      // this scenario at both 1280x720 and 1024x700: with three open questions and a receipt,
+      // the dock's own auto-sized track already wants more room than it has (bounded by its
+      // `max-height: min(52vh, 30rem)`, styles.css `.composer-dock`), so it claims every byte
+      // above this row's CSS floor regardless of what that floor's own value is — qa-fix round 2
+      // (F2) tried restoring that floor from 60px to its original 120px and reverted it (it cost
+      // a DIFFERENT, unrelated guarantee: C3's single open question stays unclipped at 1024x700,
+      // which measurably breaks at 120px) — but confirmed, by re-measuring here, that the change
+      // either way leaves this exact scenario alone: the dock's own demand is what binds, not
+      // the row's floor. "Not covered" above is what the 60 is really standing in for.
       expect(paint.convHeight).toBeGreaterThanOrEqual(60);
 
       // the reply box and Send sit fully inside the viewport, with no scrolling

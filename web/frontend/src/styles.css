@@ -158,11 +158,36 @@ svg.lucide.fi-project-icon { color: var(--project, var(--muted)); }
  * `overflow-y: auto` — so without a real floor here, the docked composer below (row 4, which
  * has its own real floor to protect a single open question, A3) would win every byte of a
  * tight viewport and leave the newest reply painted over entirely (VQ-1/VQ-2's own scenario,
- * three open questions + a receipt, at 1024x700/1280x720). 60px is the smallest floor that
- * still keeps the reply visible there (verified: e2e/ask-lifecycle.spec.ts, VQ-1/VQ-2) while
- * leaving the docked composer's protected floor (below) enough room not to overflow the pane
- * when Context used is also expanded (A3's other required state). */
+ * three open questions + a receipt, at 1024x700/1280x720/1440x900). qa-fix round 2 (F2) tried
+ * restoring this to its original 120px (PR 114, before the activity banner shipped) and reverted
+ * it: measured, 120px leaves the dock too little room at 1024x700 for a DIFFERENT, already-green
+ * guarantee (A3/C3: a single open question is never clipped at that exact size) to keep holding —
+ * tray `scrollHeight` 106 vs `clientHeight` 84 at 120px, genuinely clipped where it was not at
+ * 60px. 60px is therefore the floor kept: the smallest reduction already proven (by VQ-1/VQ-2,
+ * unchanged by this round) to leave three-question VQ-1/VQ-2 holding, and the only one that also
+ * leaves one-question C3 holding at this same viewport. In VQ-1/VQ-2's own three-question
+ * scenario this row's floor isn't actually what binds either way: the dock's own auto-sized
+ * track already wants more room than it has there, bounded only by its own `max-height`, so it
+ * claims every byte above whatever this row's floor is set to — see
+ * e2e/ask-lifecycle.spec.ts's own VQ-1/VQ-2 assertion, measured at exactly 60 regardless. */
 .session-view { flex: 1; min-height: 0; display: grid; grid-template-rows: auto auto minmax(60px, 1fr) auto; }
+/* B1: below a genuinely short window, even 60px and the composer's own real floor cannot both
+ * fit — and unlike C3/VQ-1/VQ-2 (never this short), nothing here tests this row at a height where
+ * that would cost the reply box its guarantee. A `@container` query (on `.fi-detail`'s own
+ * rendered height, not the viewport's) was tried first and reverted: giving `.fi-detail`
+ * `container-type: size` to read it made the browser run an extra, deferred layout pass to
+ * resolve that container's size — and `useStickToBottom`'s `useLayoutEffect`
+ * (hooks/useStickToBottom.ts) reads `scrollHeight` and sets `scrollTop` in the pass BEFORE that
+ * one, so it followed the newest message to a position that was then stale once the deferred
+ * pass resolved, breaking VQ-1/VQ-2 with no other change. A viewport `@media` query doesn't add
+ * any containment or extra layout pass, so it leaves that hook's timing alone. It is a proxy for
+ * the pane's own height (keyed to the browser window instead of the exact rendered pane), not as
+ * precise as a container query, but the chrome above the pane (header + top bar, ~55px) is stable
+ * enough that 650px is comfortably between the 620px window this needs (pane ≈565px) and the
+ * 700px window C3/VQ-1/VQ-2 need left alone (pane ≈645px, still 60px, still green). */
+@media (max-height: 650px) {
+  .session-view { grid-template-rows: auto auto minmax(0, 1fr) auto; }
+}
 .session-head, .session-summary, .conversation-col, .details-col, .composer, .dock-outcome { width: 100%; }
 .session-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px 12px;
   padding: 15px 16px 0; }
@@ -182,7 +207,7 @@ svg.lucide.fi-project-icon { color: var(--project, var(--muted)); }
  * a lightly tinted card whose signal colour comes from the theme tokens only — blue for work,
  * violet for a queue, amber for an owner or terminal action, muted for idle, unconfirmed and
  * retained views, green for a recorded completion. Every colour is paired with a label and icon. */
-.session-summary { display: grid; gap: 8px; padding: 8px 16px 0; }
+.session-summary { display: grid; gap: 8px; padding: 8px 16px 2px; }
 .activity-banner { --signal: var(--muted); display: grid; gap: 8px; min-width: 0; padding: 8px 12px;
   border: 1px solid color-mix(in srgb, var(--signal) 38%, var(--line)); border-radius: var(--r-8);
   background: color-mix(in srgb, var(--signal) 6%, var(--panel)); overflow-wrap: anywhere; }
@@ -281,25 +306,36 @@ svg.lucide.fi-project-icon { color: var(--project, var(--muted)); }
 .rich-code { font-size: var(--fs-12); line-height: 1.45; white-space: pre; overflow-x: auto; max-height: 22rem;
   border-radius: var(--r-8); margin: 8px 0; }
 
-/* docked composer: the tray and the outcome card are allowed to shrink (and scroll inside
- * themselves); the composer (reply box + Send) never does, so it is always fully in view even
- * when several questions are open (VQ-1, VQ-2) — that heavier scenario is expected to need its
- * own internal scroll and keeps shrinking below this floor exactly as before (the conversation
- * row above claims its own floor first, see .session-view). min-height exists only to guard the
- * ONE-open-question case the activity banner's growth newly squeezed (A3): 250px is just above
- * one question's own natural height (tray + composer + padding, measured ~245px) so a single
- * question is never clipped, but well under the dock's many-questions budget (max-height,
- * 30rem/52vh) so it never binds in the VQ-1/VQ-2 scenario. fit-content (not max-content) still
- * respects that max-height cap instead of ignoring it. */
-.composer-dock { min-width: 0; min-height: fit-content(250px); max-height: min(52vh, 30rem);
-  padding: 11px 16px; background: var(--panel); display: flex; flex-direction: column; overflow: hidden; }
+/* docked composer (qa-fix round 2, B1): `.composer-dock` used to rely on
+ * `min-height: fit-content(250px)` to guard the ONE-open-question case (A3) — that value is
+ * invalid outside a grid/flex track-sizing context, is silently dropped by every engine tested
+ * (`CSS.supports` false, computed value "auto"), and so gave no floor at all: below ~700px tall
+ * the dock was squeezed by the grid row above it until its LAST flex child (the composer: reply
+ * box + Send) ran past the dock's own `overflow: hidden` edge and was cut off-screen, not merely
+ * scrolled out of reach. Structural fix: the dock scrolls itself (`overflow-y: auto`) instead of
+ * clipping, and the composer is `position: sticky; bottom: 0` within that scroll area (see
+ * `.composer` below) — a sticky last child with `bottom: 0` inside a shorter-than-content
+ * scroll parent renders pinned to that parent's visible bottom edge even at `scrollTop: 0`, so
+ * the reply box needs no scrolling to reach, ever. `min-height` only has to cover the composer's
+ * own worst-case natural height (with a target line, e.g. "Answering ask-x…": measured ~117px)
+ * plus the dock's own padding (22px): it does NOT also need the tray's floor added in, because
+ * the tray sits ABOVE the sticky composer and is free to be scrolled under it. The tray keeps its
+ * own `min-height` (below) as a flex item floor; when the dock's assigned height is shorter than
+ * tray-floor + composer, that excess becomes the dock's own scroll range instead of being
+ * clipped. The many-questions case (VQ-1, VQ-2) is unaffected: `max-height` still caps the dock
+ * so it never eats the conversation row's share when there IS room. */
+.composer-dock { min-width: 0; min-height: 9.5rem; max-height: min(52vh, 30rem);
+  padding: 11px 16px; background: var(--panel); display: flex; flex-direction: column;
+  overflow-y: auto; overflow-x: hidden; }
 /* a real floor, not 0: enough for one Dismiss button to be scrolled fully into view even when
  * the dock's own budget is squeezed (VQ-1, VQ-2). The outcome card has no such floor — it is
  * the one piece here that is allowed to disappear under pressure. */
 .question-tray { min-width: 0; flex: 0 1 auto; min-height: 3.25rem; max-height: min(30vh, 18rem); overflow-y: auto; }
 .dock-outcome { flex: 0 1 auto; min-height: 0; max-height: 11rem; overflow-y: auto; margin-bottom: 10px; }
 .dock-outcome .card { margin-bottom: 0; }
-.composer { flex: none; display: flex; flex-direction: column; gap: 8px; }
+/* pinned to the bottom of the dock's own scroll area (see .composer-dock above): never the piece
+ * that is squeezed out, whatever the tray above it needs to do. */
+.composer { position: sticky; bottom: 0; flex: none; display: flex; flex-direction: column; gap: 8px; background: var(--panel); }
 .target-line { margin: 0; font-size: var(--fs-12); color: var(--muted); display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .target-ask { color: var(--warn); }
 .text-button { min-height: var(--tap); padding: 0 4px; border: 0; background: none; color: var(--accent);
