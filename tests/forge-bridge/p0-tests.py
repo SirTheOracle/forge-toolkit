@@ -467,7 +467,10 @@ h.capture(str(work),str(evidence),'%fixture','forced',h.utc(),ident,'cd %s && ru
             root = Path(directory); work = root / 'work'; evidence = root / 'retained'
             work.mkdir(); evidence.mkdir()
             fixture = work / 'project'; fixture.mkdir()
-            subprocess.run([real, 'new-session', '-d', '-s', session, '-c', str(fixture), '/bin/bash --noprofile --norc'], check=True)
+            parent = subprocess.run([real, 'display-message', '-p', '#S'], capture_output=True, text=True).stdout.strip() if os.environ.get('TMUX') else ''
+            subprocess.run([real, 'new-session', '-d', '-s', session, '-c', str(fixture),
+                            '-e', 'FORGE_PARENT_ROOT=' + str(ROOT), '-e', 'FORGE_PARENT_SESSION=' + parent,
+                            '/bin/bash --noprofile --norc'], check=True)
             try:
                 pane = subprocess.check_output([real, 'display-message', '-p', '-t', session + ':0.0', '#{pane_id}']).decode().strip()
                 env = dict(os.environ, P0_REAL_TMUX=real, FORGE_BROKER_BIN='/usr/bin/true', FORGE_BROKER_CAPTURE=str(work/'broker'), FORGE_BRIDGE_TEST_MARKER_TIMEOUT_S='0.25')

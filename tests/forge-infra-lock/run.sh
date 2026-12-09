@@ -28,6 +28,9 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+# D3 (command-center-project-inbox): every real-server tmux session this suite starts names the
+# checkout and tmux session that launched it, so the Command Center files it under its project.
+FORGE_PARENT_ENV=(-e "FORGE_PARENT_ROOT=$ROOT" -e "FORGE_PARENT_SESSION=$( [ -n "${TMUX:-}" ] && tmux display-message -p '#S' 2>/dev/null )")
 BRIDGE="$ROOT/bin/forge-bridge"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/fil.XXXXXX")"
 TSESS="filtest-$$-$RANDOM"                       # throwaway tmux session for liveness
@@ -566,7 +569,7 @@ HOST="testhost"
 
 # The one REAL throwaway tmux session — its (session_id, session_created) is the
 # only identity `tmux list-sessions` will report as live.
-tmux new-session -d -s "$TSESS" 2>/dev/null
+tmux new-session -d -s "$TSESS" "${FORGE_PARENT_ENV[@]}" 2>/dev/null
 A_SID=$(tmux display-message -t "$TSESS" -p '#{session_id}')
 A_CREATED=$(tmux display-message -t "$TSESS" -p '#{session_created}')
 [ -n "$A_SID" ] && [ -n "$A_CREATED" ] && ok "created a real throwaway tmux session for liveness ($A_SID)" \
@@ -760,7 +763,7 @@ OWNA="$WORK/ownlock"; mkdir -p "$OWNA"
 # unaffected: FREE, another stage, another slug and another session are all not-owned
 # regardless of whose identity is live.
 OWNSESS="ilown-$$"
-tmux new-session -d -s "$OWNSESS" -x 80 -y 24 2>/dev/null
+tmux new-session -d -s "$OWNSESS" -x 80 -y 24 "${FORGE_PARENT_ENV[@]}" 2>/dev/null
 OWN_HOST="$(hostname 2>/dev/null)"
 OWN_SID="$(tmux display-message -p -t "$OWNSESS" '#{session_id}' 2>/dev/null)"
 OWN_CREATED="$(tmux display-message -p -t "$OWNSESS" '#{session_created}' 2>/dev/null)"
@@ -872,7 +875,7 @@ echo "── recover ∘ infra-lock composition (final-plan Divergence 3 / R-6) 
 # parser in one process chain (no isolated stubs — the R-6 coupling test).
 FORGE_CLI="$ROOT/bin/forge"
 CR="$WORK/comp-root"; mkdir -p "$CR/.dev/attention"
-tmux has-session -t "$TSESS" 2>/dev/null || tmux new-session -d -s "$TSESS" -c "$WORK" 2>/dev/null
+tmux has-session -t "$TSESS" 2>/dev/null || tmux new-session -d -s "$TSESS" -c "$WORK" "${FORGE_PARENT_ENV[@]}" 2>/dev/null
 CID=$(tmux list-sessions -F '#{session_name}|#{session_id}|#{session_created}' 2>/dev/null | awk -F'|' -v s="$TSESS" '$1==s{print $2"|"$3}')
 if [ -n "$CID" ]; then
     CSID="${CID%%|*}"; CSCREATED="${CID##*|}"

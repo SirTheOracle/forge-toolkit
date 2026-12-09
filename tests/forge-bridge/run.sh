@@ -11,6 +11,9 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+# D3 (command-center-project-inbox): every real-server tmux session this suite starts names the
+# checkout and tmux session that launched it, so the Command Center files it under its project.
+FORGE_PARENT_ENV=(-e "FORGE_PARENT_ROOT=$ROOT" -e "FORGE_PARENT_SESSION=$( [ -n "${TMUX:-}" ] && tmux display-message -p '#S' 2>/dev/null )")
 BRIDGE="$ROOT/bin/forge-bridge"
 PASS=0; FAIL=0; NOT_RUN=0
 ok(){ PASS=$((PASS+1)); printf '  ok: %s\n' "$1"; }
@@ -956,7 +959,7 @@ echo "== real-tmux identity core =="
 # **without** the stamps.
 mk_session() {
   local s="$1" x="$2" y="$3" root="$4"
-  tmux new-session -d -s "$s" -x "$x" -y "$y" -c "$root" -e FORGE_LAYOUT=2
+  tmux new-session -d -s "$s" -x "$x" -y "$y" -c "$root" -e FORGE_LAYOUT=2 "${FORGE_PARENT_ENV[@]}"
   local i=0
   while [ "$i" -lt 4 ]; do
     tmux split-window -d -t "$s:0" -c "$root"
@@ -5123,7 +5126,7 @@ layout_send_refused() {
 }
 
 US="forge-unstamped-$$"
-tmux new-session -d -s "$US" -x 200 -y 50 -c "$rootA"
+tmux new-session -d -s "$US" -x 200 -y 50 -c "$rootA" "${FORGE_PARENT_ENV[@]}"
 i=0; while [ "$i" -lt 4 ]; do tmux split-window -d -t "$US:0" -c "$rootA"; i=$((i+1)); done
 layout_send_refused "$US" "layout generation"
 tmux kill-session -t "$US" 2>/dev/null
@@ -5863,7 +5866,7 @@ if command -v tmux >/dev/null 2>&1; then
   # unknown-session rows above still need their recovery behavior, but this
   # producer must no longer create one even while the H9 identity gap remains.
   UNKBAD="fbunk+bad-$$"
-  tmux new-session -d -s "$UNKBAD" -x 200 -y 50 -c "$UNKR" -e FORGE_LAYOUT=2 2>/dev/null
+  tmux new-session -d -s "$UNKBAD" -x 200 -y 50 -c "$UNKR" -e FORGE_LAYOUT=2 "${FORGE_PARENT_ENV[@]}" 2>/dev/null
   if tmux has-session -t "$UNKBAD" 2>/dev/null; then
     run_in_pane "$UNKBAD:0.0" unkprod "( cd $UNKR && $UNKENV $BRIDGE log --slug unkprod --stage adhoc --from claude --to codex-a --prompt p )"
     { [ "$(rc_of unkprod)" != 0 ] \
