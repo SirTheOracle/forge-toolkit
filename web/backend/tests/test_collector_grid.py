@@ -41,6 +41,42 @@ def _counts(c):
     return {card.identity.name: card.open_ask_count for card in c.snapshot().fleet.sessions}
 
 
+@pytest.mark.asyncio
+async def test_real_fast_loop_drops_needs_you_within_five_seconds(checkout, root, monkeypatch):
+    import asyncio, contextlib, importlib.util, sys, time
+    from forge_web import collector as module
+    live=sess(root,name="forge-x",sid="$9"); inv=Inventory(sessions=[live]); c=collector(checkout)
+    monkeypatch.setattr(module,"collect",lambda _cfg:inv); monkeypatch.setattr(module,"FAST_TICK_S",.02)
+    ask=Path(root)/".dev/attention/ask-poll.json"
+    write_json(ask,{"schema":"cc-attention/1","event":"ask","ask_id":"ask-poll","session":"forge-x",
+      "root":str(root),"role":"orchestrator","pane_index":"0","emitted_at":iso(0),"mode":"session-scope",
+      "question_sha256":"abc","question_text":"Reply?","question_snippet":"Reply?"})
+    task=asyncio.create_task(c._fast_loop())
+    try:
+        for _ in range(100):
+            cards={card.identity.name:card for card in c.snapshot().fleet.sessions}
+            if _counts(c).get("forge-x")==1 and cards["forge-x"].status=="waiting_owner": break
+            await asyncio.sleep(.02)
+        assert cards["forge-x"].status=="waiting_owner"
+        revision=c.snapshot().revision
+        spec=importlib.util.spec_from_file_location("poll_forge_ask",Path(__file__).resolve().parents[3]/"lib/forge_ask.py")
+        lifecycle=importlib.util.module_from_spec(spec); sys.modules[spec.name]=lifecycle; spec.loader.exec_module(lifecycle)
+        result=lifecycle.close(root,"ask-poll",kind="answered_in_terminal",via="terminal_reply",
+          actor={"who":"owner","tool":"test"},reason="owner replied")
+        assert result.status=="CLOSED"; started=time.monotonic()
+        for _ in range(150):
+            cards={card.identity.name:card for card in c.snapshot().fleet.sessions}
+            if (_counts(c).get("forge-x")==0 and cards["forge-x"].status!="waiting_owner"
+                    and c.snapshot().revision>revision): break
+            await asyncio.sleep(.02)
+        assert time.monotonic()-started <= module.FAST_TICK_S+1
+        assert _counts(c)["forge-x"]==0 and cards["forge-x"].status!="waiting_owner"
+        assert c.snapshot().revision>revision
+    finally:
+        c._stopping.set(); task.cancel()
+        with contextlib.suppress(asyncio.CancelledError): await task
+
+
 @pytest.mark.parametrize("busy_n,quiet_n", SHAPES)
 def test_every_session_is_refreshed_within_the_base_bound(checkout, root, busy_n, quiet_n):
     rng = random.Random(busy_n * 100 + quiet_n)

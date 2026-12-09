@@ -4,8 +4,13 @@ import ActionCards, { AskCards, ReadOnlyAsks } from "../ActionCards";
 import type { AckScope, BoardItem, OperationReceipt, SessionDetailView } from "../../types";
 
 /** Open asks render as blocks (OpenItems); the rest fold away in Details. */
-function Asks({ detail }: { detail: SessionDetailView }) {
-  return <><AskCards asks={detail.asks.filter((ask) => ask.actionable)} /><ReadOnlyAsks detail={detail} /></>;
+function Asks({ detail, onAction = vi.fn(), busy = false, mutationsEnabled = true }: {
+  detail: SessionDetailView; onAction?: Parameters<typeof AskCards>[0]["onDismiss"];
+  busy?: boolean; mutationsEnabled?: boolean;
+}) {
+  return <><AskCards asks={detail.asks.filter((ask) => ask.actionable)} onDismiss={onAction}
+    onAnswer={vi.fn()} busy={busy} mutationsEnabled={mutationsEnabled} />
+    <ReadOnlyAsks detail={detail} onAction={onAction} busy={busy} mutationsEnabled={mutationsEnabled} /></>;
 }
 const showAsks = (detail: Partial<SessionDetailView>) =>
   render(<Asks detail={{ ...base, ...detail } as SessionDetailView} />);
@@ -72,12 +77,12 @@ describe("asks", () => {
     full_redacted_bytes: 20, actionable: true, ownership_note: "",
   };
 
-  it("shows an actionable ask with no answer control (the composer answers it)", () => {
+  it("shows an actionable ask with compact actions and no answer textbox", () => {
     showAsks({ asks: [ask] });
     expect(screen.getByText("Question from codex-a")).toBeInTheDocument();
     expect(screen.queryByLabelText("answer ask-1")).toBeNull();
     expect(screen.queryByRole("textbox")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Answer" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Answer" })).toBeInTheDocument();
   });
 
   it("shows a wrong-session ask as evidence with no answer control", () => {
@@ -108,6 +113,29 @@ describe("asks", () => {
                     text_label: "Saved question truncated (65536 of 90000 redacted bytes saved)" }] });
     expect(screen.getByText(/Saved question truncated/)).toBeInTheDocument();
     expect(screen.getByText(/never retained and is not/)).toBeInTheDocument();
+  });
+});
+
+describe("ask actions", () => {
+  const ask = { object_key: "o-" + "d".repeat(32), ask_id: "ask-dismiss", mode: "stage",
+    emitted_at: "2026-09-14T10:00:00Z", slug: "s", stage: "coding", worker: "codex-a",
+    snippet: "Which option?", question_text: "Which option?\n1. a", text_state: "full" as const,
+    text_label: "Saved question", saved_bytes: 10, full_redacted_bytes: 10,
+    actionable: true, ownership_note: "" };
+
+  it("posts dismiss with the server ask handle and starts collapsed", () => {
+    const onAction = vi.fn();
+    const { container } = render(<Asks detail={{ ...base, asks: [ask] } as SessionDetailView} onAction={onAction} />);
+    expect(container.querySelector("details")!.hasAttribute("open")).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(onAction).toHaveBeenCalledWith("dismiss", { ask_key: ask.object_key });
+  });
+
+  it("disables dismiss while busy or mutations are disabled", () => {
+    const { rerender } = render(<Asks detail={{ ...base, asks: [ask] } as SessionDetailView} busy />);
+    expect(screen.getByRole("button", { name: "Dismiss" })).toBeDisabled();
+    rerender(<Asks detail={{ ...base, asks: [ask] } as SessionDetailView} mutationsEnabled={false} />);
+    expect(screen.getByRole("button", { name: "Dismiss" })).toBeDisabled();
   });
 });
 

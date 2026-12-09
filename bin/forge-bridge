@@ -3979,7 +3979,7 @@ EOF
 # calling update_context. Used by `dispatch --supersede` and the orphan
 # migration to close pendings as sentinels — routing those through the public
 # cmd_log_response would corrupt forge-context.yml (status=unknown) and spam a
-# STAGE heartbeat. Real worker callbacks must still use cmd_log_response.
+# STAGE heartbeat. Terminal worker callbacks use this primitive directly and reconcile asks after unlocking.
 #   _patch_response_by_ts <slug> <timestamp> <response>
 _patch_response_by_ts() {
     local slug="$1" target_ts="$2" response="$3"
@@ -5061,7 +5061,7 @@ PY
     if [ "$status" = "done" ] || [ "$status" = "error" ]; then
         local _ar_root; _ar_root=$(_resolve_project_root "" 2>/dev/null || true)
         [ -n "$_ar_root" ] || _ar_root="$PWD"
-        _archive_resolved_asks "$_ar_root" "$slug" "$target_stage_resolved"
+        _archive_resolved_asks "$_ar_root" "$slug" "$target_stage_resolved" log_response
     fi
 
     # Hook 2: auto-update forge-context.yml using the resolved entry.
@@ -6836,8 +6836,8 @@ PYEOF
             fi
             # stale-alert-lifecycle D1: archive a resolved ask for the superseded stage
             # (the FORGE_SUPERSEDED close path; mirrors --answers archival). Non-fatal.
-            _archive_resolved_asks "$project_root" "$slug" "$_sup_stage"
             _lifecycle_unlock
+            _archive_resolved_asks "$project_root" "$slug" "$_sup_stage" supersede
             _sup_n=$((_sup_n + 1))
         done <<< "$_sup_pendings"
         [ "$_sup_n" -gt 0 ] && _emit_event SUPERSEDE "$slug" "stage=$stage closed_pending=$_sup_n worker=$worker_canonical partial_fail=0"
@@ -7364,6 +7364,7 @@ EOF
             ;;
     esac
     _lifecycle_unlock
+    case "$status" in DONE|ERROR) _archive_resolved_asks "$project_root" "$slug" "$stage" callback ;; esac
 
     # Terminalize only after the log close and callback publication succeed.
     # This preserves retryability if either lifecycle write fails.
@@ -7612,50 +7613,11 @@ _resolve_callback_file() {   # <cb_dir> <slug> <stage> <session>
 # _callback_ask_origin). Gate: refuse while ANY open pending for (slug, stage) remains
 # under any identity. Unparseable log => do not archive. Idempotent, NON-FATAL: never
 # changes the caller's exit code.
-_archive_resolved_asks() {   # <project_root> <slug> <stage>
-    local pr="$1" slug="$2" stage="$3"
+_archive_resolved_asks() {   # <project_root> <slug> <stage> [trigger]
+    local pr="$1" slug="$2" stage="$3" trigger="${4:-reconcile}"
     [ -n "$pr" ] && [ -n "$slug" ] && [ -n "$stage" ] || return 0
-    FORGE_AR_ROOT="$pr" FORGE_AR_SLUG="$slug" FORGE_AR_STAGE="$stage" python3 - <<'PY' 2>/dev/null || true
-import os, glob, json, sys
-try:
-    import yaml
-except Exception:
-    yaml = None
-root=os.environ["FORGE_AR_ROOT"]; slug=os.environ["FORGE_AR_SLUG"]; stage=os.environ["FORGE_AR_STAGE"]
-logp=os.path.join(root, ".dev", "proposals", slug, "forge-log.yml")
-try:
-    with open(logp) as f:
-        raw=f.read()
-except OSError:
-    sys.exit(0)
-entries=None
-if yaml is not None:
-    try:
-        entries=(yaml.safe_load(raw) or {}).get("entries", []) or []
-    except Exception:
-        entries=None
-if entries is None:
-    sys.exit(0)   # unparseable => keep the ask hot (fail-safe)
-for e in entries:
-    if isinstance(e, dict) and e.get("stage")==stage and e.get("response") is None:
-        sys.exit(0)   # an open pending for this stage remains => gate holds
-adir=os.path.join(root, ".dev", "attention")
-arch=os.path.join(adir, "archive")
-for fp in glob.glob(os.path.join(adir, "ask-*.json")):
-    try:
-        r=json.load(open(fp))
-    except Exception:
-        continue
-    if (r.get("event")=="ask" and r.get("slug")==slug and r.get("stage")==stage
-            and r.get("mode")=="stage"):
-        try:
-            os.makedirs(arch, exist_ok=True)
-            os.replace(fp, os.path.join(arch, os.path.basename(fp)))
-            sys.stderr.write("forge-bridge: archived resolved ask %s (%s/%s)\n"
-                             % (os.path.basename(fp), slug, stage))
-        except OSError:
-            pass
-PY
+    local lib; lib="$(cd "$(dirname "$(_forge_sibling_bin)")/../lib" && pwd -P)/forge_ask.py"
+    python3 "$lib" reconcile --root "$pr" --slug "$slug" --trigger "$trigger" 2>/dev/null || true
 }
 
 # Legacy ask carve-out: a pre-origin BLOCKED callback is ask-origin iff its explicit
@@ -8471,6 +8433,7 @@ cmd_park_resolve() {   # <slug> <stage> <note> [exp-pending-ts] [exp-cb-id] [exp
         _lifecycle_unlock; echo "ERROR: park --resolve: pending closed but selected callback archive failed" >&2; return 1
     fi
     _lifecycle_unlock
+    _archive_resolved_asks "$project_root" "$slug" "$stage" park_resolve
     _emit_event PARK "$slug" "stage=$stage action=resolved note=$(_sanitize_event_value "$note")"
     _render_status_file
     # After releasing the lifecycle lock, consult the stored clean verify decision. NEVER
@@ -8739,6 +8702,11 @@ for r in rows:
                     % (r.get("id"), ref, ex))
         continue
     answer = rec.get("answer")
+    if not answer and isinstance(rec.get("closed"), dict):
+        via = rec["closed"].get("via") or "unknown"
+        print("constraint-check: NOTE: %s cites %s, closed via %s without an operator answer bound to it — cite payload-<did> or chat for the owner's words"
+              % (r.get("id"), ref, via))
+        continue
     if not answer:
         # MIGRATION, and it is answered the way this plan answers R4 everywhere else:
         # UNKNOWN never refuses. Every ask archived BEFORE answer persistence shipped has
@@ -9024,12 +8992,14 @@ PY
                 || { _lifecycle_unlock; echo "ERROR: verify-decision: terminal-cleanup write failed — retry." >&2; return 1; }
             _lifecycle_unlock
             _emit_event STAGE "$slug" "result_stage=verify status=decided next=terminal-cleanup"
+            _archive_resolved_asks "$pr" "$slug" verify verify_decision
             echo "FINALIZE_READY slug=$slug state=terminal-cleanup" ;;
         *)
             _hygiene_write "$pr" terminal "" "state=verified-incomplete" \
                 || { _lifecycle_unlock; echo "ERROR: verify-decision: verified-incomplete write failed — retry." >&2; return 1; }
             _lifecycle_unlock
             _emit_event COMPLETE "$slug" "last_stage=verify qualifier=incomplete $_cu"
+            _archive_resolved_asks "$pr" "$slug" verify verify_decision
             echo "VERIFIED_INCOMPLETE slug=$slug $_cu" ;;
     esac
 }

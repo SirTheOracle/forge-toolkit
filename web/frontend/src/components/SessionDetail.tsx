@@ -5,7 +5,7 @@ import type { ActionBody } from "../api";
 import { Receipt, useActionDrafts } from "./ActionCards";
 import Composer from "./Composer";
 import SessionDetailsPanel from "./SessionDetailsPanel";
-import { StageLine, SummaryStrip, TranscriptPanel } from "./OrchestratorView";
+import { QuestionTray, StageLine, SummaryStrip, TranscriptPanel } from "./OrchestratorView";
 import { useReplyTarget } from "../hooks/useReplyTarget";
 
 /** The latest outcome for THIS session's intent, rendered beside the control that produced it. */
@@ -170,6 +170,8 @@ export default function SessionDetail(props: Props) {
           outcome={outcome && inDetails ? <OutcomeView outcome={outcome} /> : null} />
       )}
       <footer className="composer-dock">
+        {!open && <QuestionTray detail={detail} onAnswer={reply.choose} onDismiss={props.onAction}
+          busy={props.busy} mutationsEnabled={props.mutationsEnabled} />}
         {outcome && !inDetails && (
           <div className="dock-outcome"><OutcomeView outcome={outcome} /></div>
         )}

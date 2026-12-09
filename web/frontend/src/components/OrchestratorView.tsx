@@ -144,7 +144,6 @@ export function OpenItems({ detail, matched }: { detail: SessionDetailView; matc
   const dialogs = items ? items.filter(isPaneZeroDialog) : boardTerminal(detail);
   const questions = (items ?? []).filter((item) => item.kind === "message" && !matched.has(item));
   const notices = workerNotices(detail);
-  const asks = detail.asks.filter((ask) => ask.actionable);
   return (
     <div className="open-items">
       {dialogs.map((item, n) => <TerminalBlock key={`t${n}${item.text}`} item={item} name={detail.identity.name} />)}
@@ -154,19 +153,29 @@ export function OpenItems({ detail, matched }: { detail: SessionDetailView; matc
           <div className="open-text"><RichText text={item.question ?? item.text} /></div>
         </div>
       ))}
-      <AskCards asks={asks} />
       {notices.map((item, n) => {
         const heading = `A worker (${item.pane_label ?? "another pane"}) is waiting for terminal permission.`;
-        return (
-          <div className="open-item worker-notice" key={`w${n}${item.text}`}>
-            <p className="open-meta">{heading}</p>
-            {item.text && item.text !== heading && <p>{item.text}</p>}
-            <p className="provenance">It never means the orchestrator is waiting. {item.detail}</p>
-          </div>
-        );
+        return <div className="open-item worker-notice" key={`w${n}${item.text}`}>
+          <p className="open-meta">{heading}</p>
+          {item.text && item.text !== heading && <p>{item.text}</p>}
+          <p className="provenance">It never means the orchestrator is waiting. {item.detail}</p>
+        </div>;
       })}
     </div>
   );
+}
+
+export function QuestionTray({ detail, onAnswer, onDismiss, busy, mutationsEnabled }: {
+  detail: SessionDetailView;
+  onAnswer: (key: string | undefined) => void;
+  onDismiss: Parameters<typeof AskCards>[0]["onDismiss"];
+  busy: boolean;
+  mutationsEnabled: boolean;
+}) {
+  const asks = detail.asks.filter((ask) => ask.actionable);
+  if (asks.length === 0) return null;
+  return <div className="question-tray"><AskCards asks={asks} onAnswer={onAnswer}
+    onDismiss={onDismiss} busy={busy} mutationsEnabled={mutationsEnabled} /></div>;
 }
 
 function speaker(m: TranscriptMessage): string {

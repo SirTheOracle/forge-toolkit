@@ -106,7 +106,8 @@ export default function SessionDetailsPanel({ detail, drafts, onInsertResume, ou
         </div>
 
         <ActionCards detail={detail} {...props} receipt={null} problem={null} drafts={drafts} onInsertResume={onInsertResume} />
-        <ReadOnlyAsks detail={detail} />
+        <ReadOnlyAsks detail={detail} onAction={props.onAction} busy={props.busy}
+          mutationsEnabled={props.mutationsEnabled} />
         <Feed entries={detail.feed} backlog={detail.feed_backlog} backlogDetail={detail.feed_backlog_detail} responses={detail.responses} />
         <SourceDrawer sessionKey={detail.identity.key} sources={detail.sources} />
       </div>

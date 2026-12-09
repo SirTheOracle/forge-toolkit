@@ -942,6 +942,28 @@ else
     bad "T-CTX-NOTE-ROUNDTRIP special characters survive both context writers"
 fi
 
+python3 - "$BRIDGE" <<'PY' && ok "T-D1-CALLSITE-LOCKSTEP and recorded-close wording" || bad "T-D1-CALLSITE-LOCKSTEP"
+import pathlib,re,sys
+t=pathlib.Path(sys.argv[1]).read_text()
+assert '_archive_resolved_asks "$project_root" "$slug" "$stage" callback' in t
+assert '_archive_resolved_asks "$project_root" "$slug" "$stage" park_resolve' in t
+assert t.count('verify verify_decision')==2
+assert 'closed via %s without an operator answer bound to it' in t
+wrapper=t[t.index('_archive_resolved_asks()'):t.index('# Legacy ask carve-out')]
+assert 'reconcile --root "$pr"' in wrapper and 'os.replace' not in wrapper
+callback=t[t.index('cmd_callback()'):t.index('_scan_callback_candidates()')]
+assert '_lifecycle_unlock\n    case "$status" in DONE|ERROR) _archive_resolved_asks "$project_root" "$slug" "$stage" callback' in callback
+park=t[t.index('cmd_park_resolve()'):t.index('cmd_constraints()')]
+assert '_lifecycle_unlock\n    _archive_resolved_asks "$project_root" "$slug" "$stage" park_resolve' in park
+sup=t[t.index('cmd_dispatch()'):t.index('cmd_callback()')]
+assert '_lifecycle_unlock\n            _archive_resolved_asks "$project_root" "$slug" "$_sup_stage" supersede' in sup
+log=t[t.index('cmd_log_response()'):t.index('cmd_context()')]
+assert '_archive_resolved_asks "$_ar_root" "$slug" "$target_stage_resolved" log_response' in log
+for name,body in [('cmd_dispatch',sup),('cmd_callback',callback)]:
+    assert '_patch_response_by_ts' in body and '_archive_resolved_asks' in body,name
+assert 'response: null' in log and '_archive_resolved_asks' in log
+assert 'orphan migration' in t
+PY
 # ---- Real-tmux section ----
 if ! command -v tmux >/dev/null 2>&1; then
     not_run "tmux unavailable: real-tmux identity and mandatory ACM cells"
@@ -1494,7 +1516,7 @@ guard_require_clean "T-GUARD-FIXTURE-HYGIENE-B15-SUCCESS" || exit 1
 mkdir -p "$GROOT/.dev/attention/archive"
 guard_block d1sup coding codex-a 3 d1sup || bad "D1-SUP setup"
 cat > "$GROOT/.dev/attention/ask-d1sup.json" <<JSON
-{"schema":"cc-attention/1","event":"ask","variant":"ask","session":"forge-1","root":"$GROOT","emitted_at":"2026-07-19T13:24:52Z","ask_id":"ask-d1sup","mode":"stage","slug":"d1sup","stage":"coding","worker":"codex-a","question_snippet":"drop or keep?"}
+{"schema":"cc-attention/1","event":"ask","variant":"ask","session":"$GS","root":"$GROOT","emitted_at":"$(date -u +"%Y-%m-%dT%H:%M:%SZ")","ask_id":"ask-d1sup","mode":"stage","slug":"d1sup","stage":"coding","worker":"codex-a","question_snippet":"drop or keep?"}
 JSON
 run_in_pane "$GS:0.0" d1sup-dispatch "( cd $GROOT && FORGE_WATCH_TRIGGER=0 FORGE_PROMPTS_DIR=$GPROMPTS FORGE_WORKER_HYGIENE_MODE=observe $BRIDGE dispatch --slug d1sup --stage adhoc --worker codex-b --supersede )"
 if [ "$(rc_of d1sup-dispatch)" = 0 ] \
@@ -1870,13 +1892,96 @@ if [ "$(rc_of dup-1)" = 0 ] && [ "$(rc_of dup-2)" != 0 ] && out_of dup-2 | grep 
 else bad "T-SEND-DUPLICATE-REFUSED (rc $(rc_of dup-1)/$(rc_of dup-2)/$(rc_of dup-3)/$(rc_of dup-4) one=$(guard_count 3 DUP_PROBE_ONE) two=$(guard_count 3 DUP_PROBE_TWO))"; fi
 tmux send-keys -t "$GS:0.3" C-c 2>/dev/null; sleep 0.2
 
+guard_require_clean "T-GUARD-FIXTURE-HYGIENE-PRE-ASK-CLOSE" || exit 1
+mkdir -p "$GROOT/.dev/attention/archive"
+for d1_status in DONE ERROR; do
+    d1_tag="d1-$(printf '%s' "$d1_status" | tr '[:upper:]' '[:lower:]')"
+    guard_log "$d1_tag" coding codex-a "$d1_tag" || { bad "T-D1-CALLBACK-$d1_status setup"; continue; }
+    d1_ts=$(python3 - "$GROOT/.dev/proposals/$d1_tag/forge-log.yml" <<'PY'
+import sys,yaml
+rows=(yaml.safe_load(open(sys.argv[1])) or {}).get('entries') or []
+print(rows[-1]['timestamp'])
+PY
+)
+    d1_ask="ask-20260101T000000Z-$d1_tag"
+    python3 - "$GROOT" "$d1_ask" "$d1_tag" "$d1_ts" "$GS" <<'PY'
+import json,pathlib,sys
+root,ask_id,slug,ts,session=sys.argv[1:]
+record={'schema':'cc-attention/1','event':'ask','variant':'ask','ask_id':ask_id,
+ 'root':root,'session':session,'role':'worker','pane_index':'3','emitted_at':'2026-01-01T00:01:00Z',
+ 'mode':'stage','slug':slug,'stage':'coding','worker':'codex-a',
+ 'stage_binding':{'binding':'unique','pending_timestamp':ts}}
+path=pathlib.Path(root)/'.dev/attention'/(ask_id+'.json'); path.write_text(json.dumps(record))
+PY
+    tmux send-keys -t "$GS:0.3" C-c 2>/dev/null || true
+    sleep 0.2
+    run_in_pane "$GS:0.3" "$d1_tag-callback" "( cd $GROOT && FORGE_WATCH_TRIGGER=0 $BRIDGE callback --slug $d1_tag --stage coding --status $d1_status --worker codex-a --message d1-$d1_status --quiet )"
+    python3 - "$GROOT/.dev/attention/archive/$d1_ask.json" "$d1_ts" <<'PY' \
+      && ok "T-D1-CALLBACK-$d1_status" || bad "T-D1-CALLBACK-$d1_status"
+import json,sys
+record=json.load(open(sys.argv[1])); evidence=record['closed']['stage_evidence']
+assert record['closed']['via']=='stage_reconcile'
+assert evidence['trigger']=='callback' and evidence['pending_timestamp']==sys.argv[2]
+PY
+done
+
+echo "== T-ASK-STAGE-BINDING-XSESSION real callback order =="
+XSB="fbxsession-$$"; mk_session "$XSB" 220 50 "$GROOT"
+XAINC="$(tmux display-message -p -t "$GS:0.0" '#{session_created}')"
+XBINC="$(tmux display-message -p -t "$XSB:0.0" '#{session_created}')"
+mkdir -p "$GROOT/.dev/proposals/xsession" "$GROOT/.dev/attention/archive"
+cat > "$GROOT/.dev/proposals/xsession/forge-log.yml" <<YML
+entries:
+  - timestamp: "2026-01-01T00:00:00Z"
+    stage: coding
+    session: "$GS"
+    incarnation: "$XAINC"
+    to: codex-a
+    response: null
+  - timestamp: "2026-01-01T00:01:00Z"
+    stage: coding
+    session: "$XSB"
+    incarnation: "$XBINC"
+    to: codex-a
+    response: null
+YML
+python3 - "$GROOT" "$GS" "$XSB" <<'PY'
+import json,pathlib,sys
+root=pathlib.Path(sys.argv[1]); a=root/'.dev/attention'; session_a,session_b=sys.argv[2:]
+base={'schema':'cc-attention/1','event':'ask','variant':'ask','root':str(root),'role':'worker',
+ 'pane_index':'3','emitted_at':'2026-01-01T00:02:00Z','mode':'stage','slug':'xsession',
+ 'stage':'coding','worker':'codex-a'}
+rows=[
+ ('ask-20260101T000000Z-xs-a',{**base,'session':session_a,
+   'stage_binding':{'binding':'unique','pending_timestamp':'2026-01-01T00:00:00Z','session':session_a,'to':'codex-a'}}),
+ ('ask-20260101T000000Z-xs-amb',{**base,'session':None,
+   'stage_binding':{'binding':'ambiguous','candidates':['2026-01-01T00:00:00Z','2026-01-01T00:01:00Z']}})]
+for aid,record in rows: (a/(aid+'.json')).write_text(json.dumps({**record,'ask_id':aid}))
+PY
+run_in_pane "$XSB:0.3" xs-b-callback "( cd $GROOT && FORGE_WATCH_TRIGGER=0 $BRIDGE callback --slug xsession --stage coding --status DONE --worker codex-a --message B-done --quiet )"
+{ test -f "$GROOT/.dev/attention/ask-20260101T000000Z-xs-a.json" \
+  && test -f "$GROOT/.dev/attention/ask-20260101T000000Z-xs-amb.json"; } \
+  && ok "T-ASK-STAGE-BINDING-XSESSION B leaves A and ambiguous open" \
+  || bad "T-ASK-STAGE-BINDING-XSESSION closed too early"
+run_in_pane "$GS:0.3" xs-a-callback "( cd $GROOT && FORGE_WATCH_TRIGGER=0 $BRIDGE callback --slug xsession --stage coding --status DONE --worker codex-a --message A-done --quiet )"
+python3 - "$GROOT" <<'PY' && ok "T-ASK-STAGE-BINDING-XSESSION A then ambiguous close" || bad "T-ASK-STAGE-BINDING-XSESSION final"
+import json,pathlib,sys
+a=pathlib.Path(sys.argv[1])/'.dev/attention/archive'
+unique=json.loads((a/'ask-20260101T000000Z-xs-a.json').read_text())['closed']['stage_evidence']
+amb=json.loads((a/'ask-20260101T000000Z-xs-amb.json').read_text())['closed']['stage_evidence']
+assert unique['pending_timestamp']=='2026-01-01T00:00:00Z'
+assert amb['candidate_timestamps']==['2026-01-01T00:00:00Z','2026-01-01T00:01:00Z']
+assert set(amb['response_prefixes'])==set(amb['candidate_timestamps'])
+assert all(amb['response_prefixes'].values())
+PY
+tmux kill-session -t "$XSB" 2>/dev/null || true
 guard_require_clean "T-GUARD-FIXTURE-HYGIENE-FINAL" || exit 1
 tmux kill-session -t "$GS" 2>/dev/null
 
 # ---- stale-alert-lifecycle D1/D2 (headless log-response close) ----
 echo "== stale-alert D1 ask-archival / D2 orphan-audit =="
 mkS(){ local d="$WORK/$1"; mkdir -p "$d/.claude" "$d/.dev/proposals/$2" "$d/.dev/forge-tmp/callbacks" "$d/.dev/attention/archive"; printf 'name: %s\nforge:\n  expected_root: %s\n' "$1" "$d" > "$d/.claude/forge-project.yml"; printf '%s' "$d"; }
-seed_ask(){ printf '{"schema":"cc-attention/1","event":"ask","variant":"ask","session":"forge-1","root":"%s","emitted_at":"2026-07-20T00:00:00Z","ask_id":"%s","mode":"stage","slug":"%s","stage":"%s","worker":"codex-a","question_snippet":"q"}\n' "$1" "$2" "$3" "$4" > "$1/.dev/attention/$2.json"; }
+seed_ask(){ printf '{"schema":"cc-attention/1","event":"ask","variant":"ask","session":null,"root":"%s","emitted_at":"2026-07-20T00:00:00Z","ask_id":"%s","mode":"stage","slug":"%s","stage":"%s","worker":"codex-a","question_snippet":"q"}\n' "$1" "$2" "$3" "$4" > "$1/.dev/attention/$2.json"; }
 
 # These closes are headless by design. Run from inside an operator's tmux pane, the
 # inherited TMUX/TMUX_PANE made the bridge refuse them (identity MISMATCH against the
@@ -3892,7 +3997,22 @@ mk_session "$VS" 220 50 "$VC"
   vpt5="$(grep '^selected_pending_timestamp:' "$VCB5" | sed 's/^selected_pending_timestamp:[[:space:]]*//; s/^\"//; s/\"$//')"
   mkdir -p "$VC/.dev/qa/v5"
   printf 'verdict: CLEAR\n' > "$VC/.dev/qa/v5/verification-report.yaml"
+  mkdir -p "$VC/.dev/attention/archive"
+  python3 - "$VC" "$vpt5" <<'PY'
+import json,pathlib,sys
+root=pathlib.Path(sys.argv[1]); aid='ask-20260101T000000Z-verify-backstop'
+record={'schema':'cc-attention/1','event':'ask','variant':'ask','ask_id':aid,'root':str(root),
+ 'session':None,'emitted_at':'2026-01-01T00:01:00Z','mode':'stage','slug':'v5','stage':'verify',
+ 'stage_binding':{'binding':'unique','pending_timestamp':sys.argv[2]}}
+(root/'.dev/attention'/(aid+'.json')).write_text(json.dumps(record))
+PY
   run_in_pane "$VS:0.1" hygv5-vd "( cd $VC && $VENF $BRIDGE verify-decision --slug v5 --callback-id $vcbid5 --pending-timestamp \"$vpt5\" )"
+  python3 - "$VC/.dev/attention/archive/ask-20260101T000000Z-verify-backstop.json" <<'PY' \
+    && ok "T-D1-VERIFY-BACKSTOP" || bad "T-D1-VERIFY-BACKSTOP"
+import json,sys
+record=json.load(open(sys.argv[1])); evidence=record['closed']['stage_evidence']
+assert evidence['trigger']=='verify_decision' and evidence['pending_timestamp']
+PY
   if [ "$(rc_of hygv5-vd)" = 0 ] && out_of hygv5-vd | grep -q '^VERIFIED_INCOMPLETE slug=v5' \
      && [ "$(vterm)" = verified-incomplete ] \
      && grep -q '^COMPLETE: pipeline=v5 .*qualifier=incomplete' "$VEV"; then
@@ -3900,7 +4020,27 @@ mk_session "$VS" 220 50 "$VC"
   else
     bad "T-HYG-V vd-incomplete: rc=$(rc_of hygv5-vd) state=$(vterm)"
   fi
+  vppt=$(python3 - "$VC/.dev/proposals/vp/forge-log.yml" <<'PY'
+import sys,yaml
+rows=(yaml.safe_load(open(sys.argv[1])) or {}).get('entries') or []
+print(next(r['timestamp'] for r in rows if r.get('stage')=='coding'))
+PY
+)
+  python3 - "$VC" "$vppt" <<'PY'
+import json,pathlib,sys
+root=pathlib.Path(sys.argv[1]); aid='ask-20260101T000000Z-park-resolve'
+record={'schema':'cc-attention/1','event':'ask','variant':'ask','ask_id':aid,'root':str(root),
+ 'session':None,'emitted_at':'2026-01-01T00:01:00Z','mode':'stage','slug':'vp','stage':'coding',
+ 'stage_binding':{'binding':'unique','pending_timestamp':sys.argv[2]}}
+(root/'.dev/attention'/(aid+'.json')).write_text(json.dumps(record))
+PY
   run_in_pane "$VS:0.1" hygv5-res "( cd $VC && $VENF $BRIDGE park --resolve --slug vp --stage coding --note done )"
+  python3 - "$VC/.dev/attention/archive/ask-20260101T000000Z-park-resolve.json" <<'PY' \
+    && ok "T-D1-PARK-RESOLVE" || bad "T-D1-PARK-RESOLVE"
+import json,sys
+record=json.load(open(sys.argv[1])); evidence=record['closed']['stage_evidence']
+assert evidence['trigger']=='park_resolve' and evidence['pending_timestamp']
+PY
   if [ "$(rc_of hygv5-res)" = 0 ] && out_of hygv5-res | grep -q '^PARK_RESOLVED FINALIZE_READY slug=vp' \
      && ! out_of hygv5-res | grep -q '^PARK RESOLVED ' \
      && [ "$(vterm)" = terminal-cleanup ]; then

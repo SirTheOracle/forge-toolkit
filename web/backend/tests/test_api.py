@@ -48,6 +48,72 @@ def test_fleet_renders_the_session_with_its_physical_identity(client):
     assert fleet["server_instance"]
 
 
+# T-WEB-DISMISS-API
+def test_web_dismiss_api_subprocess_archives_and_refresh_drops_card(client, checkout):
+    import time
+    root = client.forge_root
+    ask = {"schema":"cc-attention/1","event":"ask","ask_id":"ask-readonly","session":None,
+           "root":str(root),"emitted_at":"2026-09-14T10:00:00Z","mode":"session-scope",
+           "question_sha256":"a"*64,"question_text":"settled","question_snippet":"settled"}
+    (root/".dev/attention/ask-readonly.json").write_text(json.dumps(ask))
+    client.post("/api/refresh")
+    fleet = wait_for_session(client); key=fleet["sessions"][0]["identity"]["key"]
+    import time
+    for _ in range(40):
+        detail=client.get("/api/sessions/%s"%key).json()
+        if detail["asks"]: break
+        time.sleep(.05)
+    import shutil
+    from pathlib import Path
+    repository=Path(__file__).resolve().parents[3]
+    forge=checkout.root/"bin/forge"; shutil.copyfile(repository/"bin/forge",forge); forge.chmod(0o755)
+    (checkout.root/"lib").mkdir(exist_ok=True)
+    shutil.copyfile(repository/"lib/forge_ask.py",checkout.root/"lib/forge_ask.py")
+    response=client.post("/api/sessions/%s/actions/dismiss"%key,json={
+        "revision":detail["revision"],"request_id":RID,"ask_key":detail["asks"][0]["object_key"]})
+    assert response.status_code==200
+    for _ in range(40):
+        receipt=client.get("/api/operations/%s"%response.json()["operation_id"]).json()
+        if receipt["state"]=="exited": break
+        time.sleep(.05)
+    archived=json.loads((root/".dev/attention/archive/ask-readonly.json").read_text())
+    assert archived["closed"]["via"]=="app_dismiss" and archived["closed"]["request_id"]==RID
+    assert archived["closed"]["ask_session"] is None and archived["closed"]["actor"]["session"]=="forge-x"
+    client.post("/api/refresh")
+    for _ in range(40):
+        refreshed=client.get("/api/sessions/%s"%key).json()
+        if not any(row["ask_id"]=="ask-readonly" for row in refreshed["asks"]): break
+        time.sleep(.05)
+    assert not any(row["ask_id"]=="ask-readonly" for row in refreshed["asks"])
+
+
+# T-WEB-DISMISS-RACE
+def test_web_dismiss_race_refuses_a_moved_ask_before_launch(client, checkout):
+    import time
+    root=client.forge_root; attention=root/".dev/attention"
+    ask={"schema":"cc-attention/1","event":"ask","ask_id":"ask-race","session":"forge-x",
+         "root":str(root),"emitted_at":"2026-09-14T10:00:00Z","mode":"session-scope",
+         "question_sha256":"b"*64,"question_text":"race","question_snippet":"race"}
+    path=attention/"ask-race.json"; path.write_text(json.dumps(ask)); client.post("/api/refresh")
+    fleet=wait_for_session(client); key=fleet["sessions"][0]["identity"]["key"]
+    for _ in range(40):
+        detail=client.get("/api/sessions/%s"%key).json()
+        rows=[row for row in detail["asks"] if row["ask_id"]=="ask-race"]
+        if rows: break
+        time.sleep(.05)
+    archive=attention/"archive"/path.name; archive.parent.mkdir(exist_ok=True); path.replace(archive)
+    before=len(checkout.calls())
+    response=client.post("/api/sessions/%s/actions/dismiss"%key,json={
+      "revision":detail["revision"],"request_id":RID,"ask_key":rows[0]["object_key"]})
+    assert response.status_code==200; operation=response.json()["operation_id"]
+    for _ in range(40):
+        receipt=client.get("/api/operations/%s"%operation).json()
+        if receipt["state"]=="refused": break
+        time.sleep(.05)
+    assert receipt["state"]=="refused" and "changed between display and launch" in receipt["summary"]
+    assert not any(call[1:3]==["asks","dismiss"] for call in checkout.calls()[before:])
+
+
 def test_the_session_detail_route_resolves_by_handle_only(client):
     fleet = wait_for_session(client)
     key = fleet["sessions"][0]["identity"]["key"]

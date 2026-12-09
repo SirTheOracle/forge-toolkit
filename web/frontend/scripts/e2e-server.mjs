@@ -13,7 +13,10 @@ for(const dir of ["bin","tools","web/backend","web/frontend","fixture/.dev/atten
 cpSync(resolve(original,"bin/forge-web"),resolve(base,"bin/forge-web"));chmodSync(resolve(base,"bin/forge-web"),0o755);
 cpSync(resolve(original,"web/backend/src"),resolve(base,"web/backend/src"),{recursive:true});
 cpSync(resolve(original,"web/backend/pyproject.toml"),resolve(base,"web/backend/pyproject.toml"));
-cpSync(resolve(frontend,"dist"),resolve(base,"web/frontend/dist"),{recursive:true});
+// FORGE_WEB_E2E_DIST lets a build made into a scratch --outDir stand in for ./dist, so a
+// worktree whose own dist/ must stay untouched can still run the e2e suite against its changes.
+const distSrc=process.env.FORGE_WEB_E2E_DIST?resolve(process.env.FORGE_WEB_E2E_DIST):resolve(frontend,"dist");
+cpSync(distSrc,resolve(base,"web/frontend/dist"),{recursive:true});
 cpSync(resolve(frontend,"fixtures/cli.py"),resolve(base,"bin/cli.py"));chmodSync(resolve(base,"bin/cli.py"),0o755);
 for(const name of ["forge","forge-bridge","forge-watch","forge-start","forge-broker"]) symlinkSync("cli.py",resolve(base,"bin",name));
 cpSync(resolve(base,"bin/cli.py"),resolve(base,"tools/tmux")); chmodSync(resolve(base,"tools/tmux"),0o755);
