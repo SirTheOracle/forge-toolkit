@@ -13,8 +13,20 @@ const PATHS: Record<string, string[]> = {
   settings: ["M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"],
   "panel-left-close": ["M9 3v18", "m16 15-3-3 3-3"],
   "panel-left-open": ["M9 3v18", "m14 9 3 3-3 3"],
+  // command-center-activity-banner: the approved Status banner's state and footer icons.
+  "list-ordered": ["M10 12h11", "M10 18h11", "M10 6h11", "M4 10h2", "M4 6h1v4", "M6 18H4c0-1 2-2 2-3s-1-1.5-2-1"],
+  activity: ["M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"],
+  terminal: ["m4 17 6-6-6-6", "M12 19h8"],
+  "message-square": ["M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"],
+  minus: ["M5 12h14"],
+  "clock-3": ["M12 6v6h4.5"],
+  "circle-help": ["M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3", "M12 17h.01"],
+  "circle-check": ["m9 12 2 2 4-4"],
+  "circle-pause": ["M10 15V9", "M14 15V9"],
 };
 const FRAMED = new Set(["square", "panel-left-close", "panel-left-open"]);
+/** Icons drawn inside the Lucide circle (r=10). */
+const CIRCLED = new Set(["clock-3", "circle-help", "circle-check", "circle-pause"]);
 
 export type IconName = keyof typeof PATHS | "square";
 
@@ -24,6 +36,7 @@ export default function Icon({ name, className }: { name: IconName; className?: 
       stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
       {FRAMED.has(name) && <rect width="18" height="18" x="3" y="3" rx="2" />}
       {name === "settings" && <circle cx="12" cy="12" r="3" />}
+      {CIRCLED.has(name) && <circle cx="12" cy="12" r="10" />}
       {(PATHS[name] ?? []).map((d) => <path key={d} d={d} />)}
     </svg>
   );
