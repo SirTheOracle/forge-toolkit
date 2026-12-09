@@ -68,6 +68,10 @@ export default function App() {
   const [shownTests, setShownTests] = useState<string[]>(loadTests);
   const [panels, setPanels] = useState<Panels>(loadPanels);
   const [filter, setFilter] = useState<InboxFilter>("all");
+  // The session pane's "Context used" disclosure (command-center-activity-banner, C7): held here,
+  // above the keyed SessionDetail, so a session switch, polling and rail toggles keep the choice.
+  // In memory only: a full reload opens collapsed again, as in the approved preview.
+  const [contextOpen, setContextOpen] = useState(false);
   const [announce, setAnnounce] = useState("");
   const [manager, setManager] = useState<ManagerOpen | null>(null);
   const managerEntry = useRef<HTMLElement | null>(null);
@@ -418,6 +422,7 @@ export default function App() {
                                 setDraftRevs(old => ({ ...old, [draftKey]: (old[draftKey] ?? 0) + 1 })); }}
           onAction={act} onSend={send} sendLabel={sendLabel}
           chosenAsk={targets[draftKey]} onChooseAsk={chooseAsk} onDetailsOpen={() => setAdvance(null)}
+          contextOpen={contextOpen} onContextOpenChange={setContextOpen} now={snapshot.generated_at}
           busy={Boolean(selectedIntent && pending(selectedIntent))}
           receipt={null} problem={null} draftTick={0}
           outcome={selectedIntent && selectedIntent.owner === selected ? {

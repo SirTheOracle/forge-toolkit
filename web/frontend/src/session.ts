@@ -92,35 +92,19 @@ export function itemLine(item: AwaitingOwner, detail: SessionDetailView): string
   return oneLine(item.question) || oneLine(item.text);
 }
 
-export interface SummaryCells {
-  working: { text: string; title?: string };
-  latest: { text: string; age: string | null; note: string | null };
-  waiting: { text: string; more: number; active: boolean };
-}
+export interface LatestReply { text: string; age: string | null; note: string | null }
 
-export function summaryCells(detail: SessionDetailView): SummaryCells {
-  const summary = detail.orchestrator?.summary;
-  const latest = summary?.latest_update ?? null;
-  const excerpt = oneLine(detail.objective_excerpt);
-  const items = ownerItems(detail);
-  const note = !latest ? null
-    : latest.predates_open_turn ? "Sent before the work now in progress."
+/** The latest captured reply excerpt and its provenance, for Details (the banner reports
+ * operational activity only; the reply itself stays in the transcript). Null when none. */
+export function latestReply(detail: SessionDetailView): LatestReply | null {
+  const latest = detail.orchestrator?.summary.latest_update ?? null;
+  const text = latest?.text.trim() ?? "";
+  if (!latest || !text) return null;
+  const note = latest.predates_open_turn ? "Sent before the work now in progress."
     : latest.legacy ? "Recovered from a legacy reply record."
     : latest.text_state !== "full" ? "Excerpt; the full message is in the conversation."
     : null;
-  return {
-    working: excerpt
-      ? { text: excerpt, title: detail.objective_source ?? undefined }
-      : { text: detail.stage.active_pipeline ?? "No pipeline running" },
-    latest: {
-      text: oneLine(latest?.text) || oneLine(summary?.activity) || "Status unavailable",
-      age: oneLine(latest?.text) ? latest?.age ?? null : null,
-      note: oneLine(latest?.text) ? note : null,
-    },
-    waiting: items[0]
-      ? { text: itemLine(items[0], detail), more: items.length - 1, active: true }
-      : { text: "Nothing right now", more: 0, active: false },
-  };
+  return { text, age: latest.age, note };
 }
 
 const normalised = (value: string) => value.replace(/\s+/g, " ").trim();

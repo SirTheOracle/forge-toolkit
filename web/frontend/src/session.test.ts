@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  findAskingMessage, itemLine, itemSince, ownerItems, resolveTarget, shouldFollow, summaryCells, workerNotices,
+  findAskingMessage, itemLine, itemSince, latestReply, ownerItems, resolveTarget, shouldFollow, workerNotices,
 } from "./session";
 import { awaiting, makeAsk, makeDetail, makeMessage, orchestrator, stageFacts } from "./test-fixtures";
 
@@ -61,7 +61,7 @@ describe("resolveTarget (C13)", () => {
   });
 });
 
-describe("itemLine and summaryCells", () => {
+describe("itemLine and latestReply", () => {
   it("describes each kind in one line", () => {
     const d = makeDetail("a", { asks: [makeAsk("k", { snippet: "", question_text: "First line\nsecond" })] });
     expect(itemLine(awaiting("ask", { ask_key: "k" }), d)).toBe("First line");
@@ -69,29 +69,22 @@ describe("itemLine and summaryCells", () => {
     expect(itemLine(awaiting("terminal", { question: "Allow Bash?" }), d)).toBe("Answer in the terminal: Allow Bash?");
   });
 
-  it("falls back for each missing input and never drops the third cell", () => {
-    const bare = makeDetail("a", { orchestrator: null, stage: stageFacts({ active_pipeline: null }) });
-    expect(summaryCells(bare)).toEqual({
-      working: { text: "No pipeline running" },
-      latest: { text: "Status unavailable", age: null, note: null },
-      waiting: { text: "Nothing right now", more: 0, active: false },
-    });
-    const slugOnly = makeDetail("a", { stage: stageFacts({ active_pipeline: "alpha" }), orchestrator: orchestrator({ activity: "Idle." }) });
-    expect(summaryCells(slugOnly).working.text).toBe("alpha");
-    expect(summaryCells(slugOnly).latest.text).toBe("Idle.");
+  it("has no latest reply without a view or without reply text", () => {
+    expect(latestReply(makeDetail("a", { orchestrator: null, stage: stageFacts({ active_pipeline: null }) }))).toBeNull();
+    expect(latestReply(makeDetail("a", { orchestrator: orchestrator({ activity: "Idle." }) }))).toBeNull();
+    expect(latestReply(makeDetail("a", { orchestrator: orchestrator({ latest_update: { text: "   ", occurred_at: null, age: "1m ago",
+      text_state: "full", predates_open_turn: false, association: "proved", legacy: false } }) }))).toBeNull();
   });
 
-  it("uses the objective excerpt, the latest reply with its note, and the headline plus count", () => {
-    const d = makeDetail("a", {
-      objective_excerpt: "# Objective\n\nBuild it", objective_source: "Source excerpt",
-      orchestrator: orchestrator({ awaiting_owner: [awaiting("message"), awaiting("terminal", { question: "Allow?" })],
-        latest_update: { text: "Done **X**", occurred_at: null, age: "1m ago", text_state: "truncated",
-          predates_open_turn: true, association: "proved", legacy: false } }),
-    });
-    const cells = summaryCells(d);
-    expect(cells.working).toEqual({ text: "Objective", title: "Source excerpt" });
-    expect(cells.latest).toEqual({ text: "Done X", age: "1m ago", note: "Sent before the work now in progress." });
-    expect(cells.waiting).toEqual({ text: "Answer in the terminal: Allow?", more: 1, active: true });
+  it("keeps the latest reply's full excerpt, its age and its provenance note (moved from the summary strip)", () => {
+    const reply = (over: Partial<NonNullable<ReturnType<typeof orchestrator>["summary"]["latest_update"]>>) =>
+      latestReply(makeDetail("a", { orchestrator: orchestrator({ latest_update: { text: "Done **X**\nsecond line", occurred_at: null,
+        age: "1m ago", text_state: "full", predates_open_turn: false, association: "proved", legacy: false, ...over } }) }));
+    expect(reply({})).toEqual({ text: "Done **X**\nsecond line", age: "1m ago", note: null });
+    expect(reply({ text_state: "truncated", predates_open_turn: true })!.note).toBe("Sent before the work now in progress.");
+    expect(reply({ legacy: true })!.note).toBe("Recovered from a legacy reply record.");
+    expect(reply({ text_state: "snippet" })!.note).toBe("Excerpt; the full message is in the conversation.");
+    expect(reply({ age: null })!.age).toBeNull();
   });
 });
 

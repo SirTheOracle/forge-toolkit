@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactElement } from "react";
 import * as api from "../../api";
-import { OpenItems, QuestionTray, StageLine, SummaryStrip, TranscriptPanel } from "../OrchestratorView";
+import { ActivityBanner, OpenItems, QuestionTray, TranscriptPanel } from "../OrchestratorView";
 import SessionDetail from "../SessionDetail";
 import type {
   AwaitingOwner, BoardItem, OperationReceipt, OrchestratorView, SessionDetailView, TranscriptMessage, TranscriptPage,
@@ -78,8 +78,15 @@ const openItems = (d: SessionDetailView) => render(<OpenItems detail={d} matched
 
 beforeEach(() => { vi.resetAllMocks(); window.sessionStorage.clear(); });
 
-describe("StageLine and SummaryStrip", () => {
-  it("renders state, stage, live activity and the latest update as TEXT, never HTML", () => {
+const banner = (d: SessionDetailView) => render(<ActivityBanner detail={d} />);
+const q = (container: HTMLElement, selector: string) => container.querySelector(selector) as HTMLElement;
+
+// command-center-activity-banner: the former StageLine/SummaryStrip cases, run against the adapted
+// derivation that now feeds the banner (C5). Each keeps its original inputs and qualifiers; only
+// the place a fact is shown moved (state line -> .activity-state, activity -> .activity-now,
+// evidence and collection limits -> .activity-evidence, the latest reply -> Details).
+describe("ActivityBanner (the StageLine rules)", () => {
+  it("renders state, stage and live activity as TEXT, never HTML, and leaves the latest reply out", () => {
     const d = detail({ generated_at: "2026-09-14T10:00:40Z", stage: { ...stage, session_pending_stage: "coding" },
       orchestrator: orch({ state: "working", activity: "Running a command: pytest -q",
       live: { ...orch().summary.live, state: "working", line: "Running a command: pytest -q",
@@ -88,11 +95,12 @@ describe("StageLine and SummaryStrip", () => {
                   stage: "coding", worker: "codex-a", started_at: null, source_at: null, fresh: false },
       latest_update: { text: "<b>bold</b> result", occurred_at: null, age: "1m ago", text_state: "full",
                        predates_open_turn: false, association: "proved", legacy: false } }) });
-    const { container } = render(<><StageLine view={d.orchestrator} stage={d.stage} generatedAt={d.generated_at} /><SummaryStrip detail={d} /></>);
+    const { container } = banner(d);
+    expect(screen.getByRole("region", { name: "Orchestrator activity" })).toBeInTheDocument();
     expect(screen.getByText("Working")).toBeInTheDocument();
     expect(screen.getByText(/Running a command: pytest -q · 40s$/)).toBeInTheDocument();
     expect(screen.queryByText(/coding is running/)).toBeNull();
-    expect(screen.getByText("<b>bold</b> result")).toBeInTheDocument();
+    expect(container.textContent).not.toContain("bold");                  // the reply is in the transcript and Details
     expect(container.querySelector("b")).toBeNull();
   });
 
@@ -103,7 +111,7 @@ describe("StageLine and SummaryStrip", () => {
               kind: "none", observed_by: "none" },
       progress: { phase: "pending", text: "coding is pending · running status unconfirmed.", slug: "alpha",
                   stage: "coding", worker: null, started_at: null, source_at: null, fresh: false } }) });
-    const { container } = render(<StageLine view={d.orchestrator} stage={d.stage} />);
+    const { container } = banner(d);
     expect(screen.getByText("Working")).toBeInTheDocument();
     expect(container.textContent).toContain("coding is pending");
     expect(container.textContent).not.toContain("Working on your request.");
@@ -116,23 +124,23 @@ describe("StageLine and SummaryStrip", () => {
               kind: "model", observed_by: "hook" },
       progress: { phase: "pending", text: "coding is pending · running status unconfirmed.", slug: "alpha",
                   stage: "coding", worker: null, started_at: null, source_at: null, fresh: false } }) });
-    const { container } = render(<StageLine view={d.orchestrator} stage={d.stage} />);
+    const { container } = banner(d);
     expect(container.textContent).toContain("Thinking or writing");
     expect(container.textContent).not.toContain("coding is pending");
   });
 
-  it("notes a reply that predates the open turn, an excerpt, and limited evidence", () => {
+  it("states limited evidence as a qualifier (the reply's own notes moved to Details)", () => {
     const d = detail({ orchestrator: orch({ evidence: "legacy", latest_update: { text: "old", occurred_at: null, age: null,
       text_state: "truncated", predates_open_turn: true, association: "proved", legacy: false } }) });
-    render(<><StageLine view={d.orchestrator} stage={d.stage} /><SummaryStrip detail={d} /></>);
-    expect(screen.getByText("Sent before the work now in progress.")).toBeInTheDocument();
-    expect(screen.getByText(/limited evidence/)).toBeInTheDocument();
+    const { container } = banner(d);
+    expect(q(container, ".activity-evidence")).toHaveTextContent("limited evidence (legacy records)");
+    expect(screen.queryByText("Sent before the work now in progress.")).toBeNull();
   });
 
   it("F-009: a waiting-for-you line keeps the background-task note the fleet card already carries", () => {
     const d = detail({ orchestrator: orch({ state: "waiting_owner", activity: "Which path? · 2 background tasks still running.",
       live: { ...orch().summary.live, state: "waiting_owner", line: "Which path? · 2 background tasks still running." } }) });
-    render(<StageLine view={d.orchestrator} stage={d.stage} />);
+    banner(d);
     expect(screen.getByText("Waiting for you")).toBeInTheDocument();
     expect(screen.getByText(/2 background tasks still running/)).toBeInTheDocument();
   });
@@ -142,20 +150,25 @@ describe("StageLine and SummaryStrip", () => {
       state: "waiting_owner", activity: "Waiting for your reply · 1 background task still running.",
       live: { ...orch().summary.live, state: "waiting_owner",
               line: "Waiting for your reply · 1 background task still running." } }) });
-    const { container } = render(<StageLine view={d.orchestrator} stage={d.stage} />);
-    expect(container.querySelector(".fi-stage")).toHaveTextContent(/^Waiting for you$/);
-    expect(container.querySelector(".stage-activity")).toHaveTextContent(/^1 background task still running$/);
+    const { container } = banner(d);
+    expect(q(container, ".activity-state")).toHaveTextContent(/^Waiting for you$/);
+    expect(q(container, ".activity-now")).toHaveTextContent(/^1 background task still running$/);
   });
 
-  it("puts the state and pending stage above the fully wrapping activity, keeping every qualifier", () => {
+  it("puts the state and pending stage above the wrapping activity, keeping every qualifier", () => {
+    // Before: one line ending "… · limited evidence (legacy records) · collection deferred; showing
+    // the last good view". The banner keeps every qualifier but splits activity from evidence, and
+    // a retained (stale) view is now labelled Last known (Required behavior, freshness row).
     const d = detail({ stage: { ...stage, session_pending_stage: "coding" }, orchestrator: orch({ state: "queued",
       evidence: "legacy", progress: { phase: "running", text: "coding is running for alpha on claude-sonnet · started 3m ago (context file)",
         slug: "alpha", stage: "coding", worker: "claude-sonnet", started_at: null, source_at: null, fresh: false } }, { collection: "stale" }) });
-    const { container } = render(<StageLine view={d.orchestrator} stage={d.stage} />);
-    expect(container.querySelector(".fi-stage")).toHaveTextContent(/^Queuedcoding$/);
-    expect(container.querySelector(".stage-pending")).toHaveTextContent("coding");
-    expect(container.querySelector(".stage-activity")).toHaveTextContent(
-      "coding is running for alpha on claude-sonnet · started 3m ago · not recently confirmed · limited evidence (legacy records) · collection deferred; showing the last good view");
+    const { container } = banner(d);
+    expect(q(container, ".activity-state")).toHaveTextContent(/^Last known · Queuedcoding$/);
+    expect(q(container, ".activity-pending")).toHaveTextContent("coding");
+    expect(q(container, ".activity-now")).toHaveTextContent(
+      /^A message is waiting to be picked up · coding is running for alpha on claude-sonnet · started 3m ago · not recently confirmed$/);
+    expect(q(container, ".activity-evidence")).toHaveTextContent(
+      /^limited evidence \(legacy records\) · collection deferred; showing the last good view$/);
     expect(screen.getByText(/^coding is running for alpha/)).toHaveAttribute("title", "Source: context file");
   });
 
@@ -167,7 +180,7 @@ describe("StageLine and SummaryStrip", () => {
       live: { ...orch().summary.live, state: "idle", line: limit, kind: "none", observed_by: "records" },
       progress: { phase: "returned", text: "coding returned · stage result pending", slug: "alpha",
                   stage: "coding", worker: "codex-a", started_at: null, source_at: null, fresh: true } }) });
-    const { container } = render(<StageLine view={d.orchestrator} stage={d.stage} />);
+    const { container } = banner(d);
     expect(container.textContent).toContain("a background command is not tracked");
   });
 
@@ -175,26 +188,202 @@ describe("StageLine and SummaryStrip", () => {
     const limit = "Idle · last turn complete · a background command is not tracked · implementation returned, not yet picked up.";
     const d = detail({ orchestrator: orch({ state: "idle", activity: limit,
       live: { ...orch().summary.live, state: "idle", line: limit, kind: "none", observed_by: "records" } }) });
-    const { container } = render(<StageLine view={d.orchestrator} stage={d.stage} />);
+    const { container } = banner(d);
     expect(container.textContent).toContain("a background command is not tracked");
   });
 
   it("shows the unconfirmed wording and falls back to the activity sentence", () => {
     const d = detail({ orchestrator: orch({ state: "unknown", activity: "Turn started at 10:04 · current activity unconfirmed." }) });
-    render(<><StageLine view={d.orchestrator} stage={d.stage} /><SummaryStrip detail={d} /></>);
+    const { container } = banner(d);
     expect(screen.getByText("Status unconfirmed")).toBeInTheDocument();
     expect(screen.getByText(/Turn started at 10:04 · current activity unconfirmed\./)).toBeInTheDocument();
+    expect(q(container, ".activity-needs")).toHaveTextContent("Unconfirmed");
   });
 
-  it("never drops the third cell, and builds no stage bar", () => {
-    const d = detail();
-    const { container } = render(<><StageLine view={d.orchestrator} stage={d.stage} /><SummaryStrip detail={d} /></>);
-    expect(screen.getByText("Waiting on you")).toBeInTheDocument();
-    expect(screen.getByText("Nothing right now")).toBeInTheDocument();
+  it("always shows Last completed and Needs you, and builds no stage bar", () => {
+    const { container } = banner(detail());
+    expect(q(container, ".activity-completed")).toHaveTextContent("Last completedNo completed stage recorded");
+    expect(q(container, ".activity-needs")).toHaveTextContent("Needs youNo action needed");
     expect(container.querySelector('[role="img"]')).toBeNull();
     expect(container.textContent).not.toMatch(/\d+ of \d+/);
   });
+
+  it("says when the orchestrator view is absent, and still reads the recorded completion", () => {
+    const { container } = banner(detail({ orchestrator: null, stage: { ...stage, last_stage_completed: "qa" } }));
+    expect(q(container, ".activity-label")).toHaveTextContent(/^Status unconfirmed$/);
+    expect(q(container, ".activity-now")).toHaveTextContent("Orchestrator status unavailable for this session.");
+    expect(q(container, ".activity-completed")).toHaveTextContent("qa");
+    expect(q(container, ".activity-needs")).toHaveTextContent("Unconfirmed");
+  });
 });
+
+describe("ActivityBanner: current status, completion and owner attention", () => {
+  const verified = { ...stage, last_stage_completed: "verify", last_stage_status: "done", last_worker: "claude-sonnet",
+    context_updated_at: "2026-09-14T09:00:00Z" };
+  const completedProgress = { phase: "completed" as const, text: "verify completed for alpha (context file)", slug: "alpha",
+    stage: "verify", worker: "claude-sonnet", started_at: null, source_at: "2026-09-14T09:00:00Z", fresh: false };
+
+  it("acceptance 1: a queued message and a completed verify stage are separate facts", () => {
+    const d = detail({ generated_at: "2026-09-14T10:00:00Z", stage: verified, orchestrator: orch({
+      state: "queued", activity: "1 message(s) queued for the orchestrator.", queued_count: 1, progress: completedProgress,
+      live: { ...orch().summary.live, state: "queued", line: "1 message(s) queued for the orchestrator.", observed_by: "records" } }) });
+    const { container } = banner(d);
+    expect(q(container, ".activity-banner")).toHaveClass("activity-queued");
+    expect(q(container, ".activity-label")).toHaveTextContent(/^Queued$/);
+    expect(q(container, ".activity-now")).toHaveTextContent(/^1 message is waiting to be picked up$/);
+    expect(q(container, ".activity-now")).not.toHaveTextContent(/completed/);    // never the current activity
+    expect(q(container, ".activity-completed")).toHaveTextContent("Last completedverify");
+    expect(q(container, ".activity-completed")).toHaveClass("is-complete");
+    expect(q(container, ".activity-completed")).not.toHaveTextContent(/ago|09:00/);  // the context file's time dates the file
+    expect(q(container, ".activity-needs")).toHaveTextContent("Needs youNo action needed");
+  });
+
+  it("counts several queued messages", () => {
+    const d = detail({ orchestrator: orch({ state: "queued", queued_count: 3,
+      live: { ...orch().summary.live, state: "queued", line: "3 message(s) queued for the orchestrator." } }) });
+    const { container } = banner(d);
+    expect(q(container, ".activity-now")).toHaveTextContent(/^3 messages are waiting to be picked up$/);
+  });
+
+  it("a returned worker result and the last reply are never a completion", () => {
+    const d = detail({ orchestrator: orch({ state: "idle",
+      progress: { phase: "returned", text: "verify returned · stage result pending", slug: "alpha", stage: "verify",
+                  worker: "codex-a", started_at: null, source_at: null, fresh: true },
+      latest_update: { text: "I finished verify.", occurred_at: null, age: "1m ago", text_state: "full",
+                       predates_open_turn: false, association: "proved", legacy: false } }) });
+    const { container } = banner(d);
+    expect(q(container, ".activity-completed")).toHaveTextContent("No completed stage recorded");
+    expect(q(container, ".activity-completed")).not.toHaveClass("is-complete");
+    expect(q(container, ".activity-now")).toHaveTextContent("verify returned · stage result pending");
+    expect(container.textContent).not.toContain("I finished verify.");
+  });
+
+  it("shows an outcome that qualifies the completion, and reads a completed progress projection", () => {
+    const blocked = banner(detail({ stage: { ...verified, last_stage_status: "BLOCKED" } }));
+    expect(q(blocked.container, ".activity-completed")).toHaveTextContent("verify · BLOCKED");
+    expect(q(blocked.container, ".activity-completed")).not.toHaveClass("is-complete");
+    blocked.unmount();
+    const projected = banner(detail({ orchestrator: orch({ progress: { ...completedProgress, stage: "review" } }) }));
+    expect(q(projected.container, ".activity-completed")).toHaveTextContent("Last completedreview");
+  });
+
+  it("acceptance 3: a pane-0 prompt leads Needs you, directs to the terminal, and counts the rest", () => {
+    const question: AwaitingOwner = { ...terminal(), kind: "message", pane_label: null, text: "May be waiting.", question: "Which table?" };
+    const d = detail({ orchestrator: orch({ state: "waiting_terminal", activity: "Waiting for you in the terminal.",
+      live: { ...orch().summary.live, state: "waiting_terminal", line: "Waiting for you in the terminal." },
+      awaiting_owner: [question, terminal()] }) });
+    const { container } = banner(d);
+    expect(q(container, ".activity-banner")).toHaveClass("activity-attention");
+    expect(q(container, ".activity-label")).toHaveTextContent(/^Waiting for you in the terminal$/);
+    const needs = q(container, ".activity-needs");
+    expect(needs).toHaveClass("is-needed");
+    expect(needs).toHaveTextContent("Answer in the terminal: Pick?");
+    expect(needs).toHaveTextContent("+1 more");
+    expect(needs.querySelector(".activity-route")).toBeNull();                   // the line already says where
+    expect(screen.queryByRole("button")).toBeNull();                             // no answer control in the banner
+  });
+
+  it("a conversational question points to the conversation and a Forge ask to the question tray", () => {
+    const question: AwaitingOwner = { ...terminal(), kind: "message", pane_label: null, text: "May be waiting.", question: "Which table?" };
+    const first = banner(detail({ orchestrator: orch({ state: "waiting_owner", awaiting_owner: [question] }) }));
+    expect(q(first.container, ".activity-needs")).toHaveTextContent("Which table?Reply in the conversation");
+    first.unmount();
+    const askItem: AwaitingOwner = { ...terminal(), kind: "ask", pane_label: null, question: null, ask_key: ask.object_key, evidence: "record" };
+    const second = banner(detail({ asks: [ask], orchestrator: orch({ state: "waiting_owner", awaiting_owner: [askItem] }) }));
+    expect(q(second.container, ".activity-needs")).toHaveTextContent("Which option?Answer it in the question tray");
+  });
+
+  it("a worker's permission notice is never Needs you", () => {
+    const worker = terminal({ pane_label: "pane 2", question: null, options: [], evidence: "board", detail: "" });
+    const { container } = banner(detail({ orchestrator: orch({ awaiting_owner: [worker] }) }));
+    expect(q(container, ".activity-needs")).toHaveTextContent("Needs youNo action needed");
+    expect(container.textContent).not.toContain("pane 2");
+  });
+
+  it("working alongside an open owner obligation shows both signals", () => {
+    const question: AwaitingOwner = { ...terminal(), kind: "message", pane_label: null, text: "May be waiting.", question: "Which table?" };
+    const d = detail({ orchestrator: orch({ state: "working", awaiting_owner: [question],
+      live: { ...orch().summary.live, state: "working", line: "Running a command: npm test · also waiting for your reply", kind: "tool", observed_by: "hook" } }) });
+    const { container } = banner(d);
+    expect(q(container, ".activity-banner")).toHaveClass("activity-working");
+    expect(q(container, ".activity-label")).toHaveTextContent(/^Working$/);
+    expect(q(container, ".activity-now")).toHaveTextContent("Running a command: npm test · also waiting for your reply");
+    expect(q(container, ".activity-needs")).toHaveClass("is-needed");
+    expect(q(container, ".activity-needs")).toHaveTextContent("Which table?");
+  });
+
+  it("takes freshness from the observation source, with the poll time only as the clock", () => {
+    const at = (observed_at: string | null, collection: "ok" | "stale" = "ok") => detail({ generated_at: "2026-09-14T10:04:30Z",
+      orchestrator: orch({ state: "waiting_work", live: { ...orch().summary.live, state: "waiting_work", line: "1 background agent running",
+        kind: "agent", observed_by: "hook", observed_at } }, { collection }) });
+    const fresh = banner(at("2026-09-14T10:04:18Z"));
+    expect(q(fresh.container, ".activity-evidence")).toHaveTextContent(/^Observed just now$/);
+    fresh.unmount();
+    const none = banner(at(null));
+    expect(none.container.querySelector(".activity-evidence")).toBeNull();     // no source time, no age
+    none.unmount();
+    const stale = banner(at("2026-09-14T10:00:30Z", "stale"));
+    expect(q(stale.container, ".activity-label")).toHaveTextContent(/^Last known · Waiting on background work$/);
+    expect(q(stale.container, ".activity-banner")).toHaveClass("activity-neutral");
+    expect(q(stale.container, ".activity-evidence")).toHaveTextContent(
+      /^collection deferred; showing the last good view · Last observed 4m ago$/);
+    expect(q(stale.container, ".activity-needs")).toHaveTextContent("Needs youNone in the last view");
+  });
+
+  it("a retained obligation in a stale view is identified as last known", () => {
+    const askItem: AwaitingOwner = { ...terminal(), kind: "ask", pane_label: null, question: null, ask_key: ask.object_key, evidence: "record" };
+    const { container } = banner(detail({ asks: [ask], orchestrator: orch({ state: "waiting_owner", awaiting_owner: [askItem] }, { collection: "stale" }) }));
+    expect(q(container, ".activity-needs")).toHaveTextContent("Last known: Which option?");
+  });
+
+  it("Unconfirmed when the evidence cannot characterize the owner queue; the board's terminal rows when the view is absent", () => {
+    const none = banner(detail({ orchestrator: orch({ state: "idle", evidence: "none" }) }));
+    expect(q(none.container, ".activity-needs")).toHaveTextContent("Needs youUnconfirmed");
+    expect(q(none.container, ".activity-evidence")).toHaveTextContent("no orchestrator turn recorded yet");
+    none.unmount();
+    const row: BoardItem = { condition: "NEEDS-PERMISSION", row_class: "hot", state: "needs-input", msg: "allow Bash(rm)?",
+      slug: null, stage: null, acked: false, session: "forge-x", root: "/p/a", label: "a" };
+    const board = banner(detail({ orchestrator: null, board_items: [row] }));
+    expect(q(board.container, ".activity-needs")).toHaveTextContent("Answer in the terminal: allow Bash(rm)?");
+  });
+
+  it("long unbroken status, stage and reason text stays in the banner as wrapping text", () => {
+    const long = "x".repeat(300);
+    const d = detail({ stage: { ...stage, session_pending_stage: long }, orchestrator: orch({ state: "working",
+      live: { ...orch().summary.live, state: "working", line: `Running a command: ${long}`, kind: "tool", observed_by: "hook" } }) });
+    const { container } = banner(d);
+    expect(q(container, ".activity-pending")).toHaveTextContent(long);
+    expect(q(container, ".activity-now")).toHaveTextContent(long);
+  });
+
+  it("announces only the state and the owner obligation, so age-only polls stay quiet", () => {
+    const view = (generated_at: string, line: string, awaiting_owner: AwaitingOwner[] = []) => detail({ generated_at,
+      orchestrator: orch({ state: "working", awaiting_owner, live: { ...orch().summary.live, state: "working", line, kind: "tool",
+        observed_by: "hook", since: "2026-09-14T10:00:00Z", observed_at: "2026-09-14T10:00:00Z" } }) });
+    const ui = render(<ActivityBanner detail={view("2026-09-14T10:00:10Z", "Running a command: a")} />);
+    const status = screen.getByRole("status");
+    expect(status).toHaveTextContent("Orchestrator Working. Needs you: No action needed.");
+    ui.rerender(<ActivityBanner detail={view("2026-09-14T10:09:10Z", "Running a command: b")} />);
+    expect(screen.getByText(/Running a command: b · 9m$/)).toBeInTheDocument();
+    expect(status).toHaveTextContent("Orchestrator Working. Needs you: No action needed.");   // unchanged
+    const question: AwaitingOwner = { ...terminal(), kind: "message", pane_label: null, text: "May be waiting.", question: "Which table?" };
+    ui.rerender(<ActivityBanner detail={view("2026-09-14T10:09:12Z", "Running a command: b", [question])} />);
+    expect(status).toHaveTextContent(/^Orchestrator Working\. Needs you: Which table\?$/);
+  });
+
+  it.each([
+    ["queued", "activity-queued", "Queued"], ["working", "activity-working", "Working"],
+    ["waiting_work", "activity-working", "Waiting on background work"], ["waiting_owner", "activity-attention", "Waiting for you"],
+    ["waiting_terminal", "activity-attention", "Waiting for you in the terminal"], ["idle", "activity-neutral", "Idle"],
+    ["unknown", "activity-neutral", "Status unconfirmed"],
+  ] as const)("state %s uses the %s tone and its plain-language label", (state, tone, label) => {
+    const { container } = banner(detail({ orchestrator: orch({ state, live: { ...orch().summary.live, state } }) }));
+    expect(q(container, ".activity-banner")).toHaveClass(tone);
+    expect(q(container, ".activity-label")).toHaveTextContent(new RegExp(`^${label}$`));
+    expect(q(container, ".activity-orb svg")).toHaveAttribute("aria-hidden", "true");
+  });
+});
+
 
 describe("OpenItems", () => {
   it("renders a pane-0 dialog with its question and options and NO button", () => {
@@ -340,7 +529,7 @@ describe("Live activity and interim messages", () => {
       const view = orch({ state, live: { ...orch().summary.live, state, line,
         since: "2026-09-14T10:00:00Z", kind: state === "waiting_work" ? "worker_stage" : "tool",
         unknown_reason } });
-      const ui = render(<StageLine view={view} stage={stage} generatedAt="2026-09-14T10:00:40Z" />);
+      const ui = render(<ActivityBanner detail={detail({ orchestrator: view, generated_at: "2026-09-14T10:00:40Z" })} />);
       expect(screen.getByText(new RegExp(`${line} · 40s`))).toBeInTheDocument();
       ui.unmount();
     }

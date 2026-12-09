@@ -2,8 +2,9 @@ import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import * as api from "../../api";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
-import SessionDetail, { ContextMeters } from "../SessionDetail";
-import { makeAsk, makeDetail, makeMessage, orchestrator } from "../../test-fixtures";
+import SessionDetail, { ContextDisclosure, ContextMeters } from "../SessionDetail";
+import { makeAsk, makeDetail, makeMessage, orchestrator, stageFacts } from "../../test-fixtures";
+import type { PaneContext, SessionDetailView } from "../../types";
 
 vi.mock("../../api", async () => {
   const actual = await vi.importActual<typeof import("../../api")>("../../api");
@@ -107,5 +108,192 @@ describe("ContextMeters", () => {
   it("renders nothing when no pane was read", () => {
     const { container } = render(<ContextMeters panes={[]} />);
     expect(container).toBeEmptyDOMElement();
+  });
+
+  it("keeps a measured zero as 0%, and names an unreadable value for assistive technology", () => {
+    render(<ContextMeters panes={[
+      { pane: 3, label: "codex-a", used_pct: 0, tokens: null },
+      { pane: 4, label: "codex-b", used_pct: null, tokens: null },
+    ]} />);
+    const zero = screen.getByTitle("codex-a: 0% of its context used");
+    expect(zero).toHaveTextContent("0%");
+    expect(zero).toHaveClass("context-ok");
+    expect(zero.querySelector(".context-fill")).toHaveStyle({ width: "0%" });
+    const unread = screen.getByTitle("codex-b: context usage could not be read from this pane");
+    expect(unread).toHaveClass("context-unknown");
+    expect(unread).not.toHaveTextContent("0%");
+    expect(unread.querySelector(".fi-sr-only")).toHaveTextContent("unavailable");
+  });
+});
+
+const PANES: PaneContext[] = [
+  { pane: 0, label: "orchestrator", used_pct: 17, tokens: "170k" },
+  { pane: 2, label: "claude-sonnet", used_pct: 85, tokens: "850k" },
+  { pane: 3, label: "codex-a", used_pct: 0, tokens: null },
+  { pane: 4, label: "codex-b", used_pct: null, tokens: null },
+];
+
+describe("ContextDisclosure (C7)", () => {
+  it("is collapsed by default, names the orchestrator's reading, and keeps the meters behind it", () => {
+    const { container } = render(<ContextDisclosure panes={PANES} open={false} onOpenChange={vi.fn()} />);
+    const details = container.querySelector("details.context-disclosure")!;
+    expect(details).not.toHaveAttribute("open");
+    expect(screen.getByText("Context used").closest("summary")).not.toBeNull();
+    expect(screen.getByText("Orchestrator · 17%")).toBeInTheDocument();
+    expect(screen.getByLabelText("Context used per pane")).not.toBeVisible();
+  });
+
+  it("expanded, shows every pane's label, percent, high and missing markers and token detail", () => {
+    render(<ContextDisclosure panes={PANES} open onOpenChange={vi.fn()} />);
+    expect(screen.getByLabelText("Context used per pane")).toBeVisible();
+    expect(screen.getByTitle("orchestrator: 17% of its context used (170k tokens)")).toHaveTextContent("17%");
+    expect(screen.getByTitle("claude-sonnet: 85% of its context used (850k tokens)")).toHaveClass("context-high");
+    expect(screen.getByTitle("codex-a: 0% of its context used")).toHaveTextContent("0%");
+    expect(screen.getByTitle("codex-b: context usage could not be read from this pane")).toHaveTextContent("–");
+  });
+
+  it("uses an unavailable label for an unreadable orchestrator, and no line without a pane-0 reading", () => {
+    const unread = render(<ContextDisclosure panes={[{ ...PANES[0]!, used_pct: null, tokens: null }]} open={false} onOpenChange={vi.fn()} />);
+    expect(screen.getByText("Orchestrator · unavailable")).toBeInTheDocument();
+    unread.unmount();
+    const { container } = render(<ContextDisclosure panes={PANES.slice(1)} open={false} onOpenChange={vi.fn()} />);
+    expect(container.querySelector(".context-line")).toBeNull();
+    expect(screen.getByText("Context used")).toBeInTheDocument();
+  });
+
+  it("measured zero for the orchestrator stays 0%", () => {
+    render(<ContextDisclosure panes={[{ ...PANES[0]!, used_pct: 0 }]} open={false} onOpenChange={vi.fn()} />);
+    expect(screen.getByText("Orchestrator · 0%")).toBeInTheDocument();
+  });
+
+  it("is absent when the session has no pane readings", () => {
+    const { container } = render(<ContextDisclosure panes={[]} open onOpenChange={vi.fn()} />);
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it("reports a pointer toggle to its owner", async () => {
+    const onOpenChange = vi.fn();
+    render(<ContextDisclosure panes={PANES} open={false} onOpenChange={onOpenChange} />);
+    fireEvent.click(screen.getByText("Context used"));
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(true));
+  });
+});
+
+const props = { mutationsEnabled: true, onAction: vi.fn(), busy: false, draft: "", onDraftChange: () => undefined,
+  outcome: null, draftTick: 0, receipt: null, problem: null };
+function pane(detail: SessionDetailView, client = new QueryClient({ defaultOptions: { queries: { retry: false } } }), extra = {}) {
+  return <QueryClientProvider client={client}><SessionDetail detail={detail} {...props} {...extra} /></QueryClientProvider>;
+}
+
+describe("Session pane layout (command-center-activity-banner)", () => {
+  it("orders header, banner, a collapsed Context used, the conversation and the composer, with the banner outside the transcript", async () => {
+    const { container } = render(pane(makeDetail("a", { pane_context: PANES })));
+    const order = [".session-head", ".activity-banner", ".context-disclosure", ".conversation", ".composer-dock"]
+      .map((selector) => container.querySelector(selector)!);
+    for (const el of order) expect(el).not.toBeNull();
+    for (let i = 1; i < order.length; i += 1) {
+      expect(order[i - 1]!.compareDocumentPosition(order[i]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
+    expect(container.querySelector(".conversation")!.contains(order[1]!)).toBe(false);
+    expect(container.querySelector(".context-disclosure")).not.toHaveAttribute("open");
+    expect(container.querySelector(".summary-strip, .stage-line")).toBeNull();     // replaced, not duplicated
+    await waitFor(() => expect(api.getTranscript).toHaveBeenCalled());
+  });
+
+  it("omits Context used when the session has no pane readings", () => {
+    render(pane(makeDetail("a", { pane_context: [] })));
+    expect(screen.queryByText("Context used")).toBeNull();
+    expect(screen.getByRole("region", { name: "Orchestrator activity" })).toBeInTheDocument();
+  });
+
+  it("without an owner, keeps its own disclosure choice across a poll", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const ui = render(pane(makeDetail("a", { pane_context: PANES }), client));
+    fireEvent.click(screen.getByText("Context used"));
+    await waitFor(() => expect(ui.container.querySelector(".context-disclosure")).toHaveAttribute("open"));
+    ui.rerender(pane(makeDetail("a", { revision: 2, pane_context: PANES.map((p) => ({ ...p, used_pct: p.used_pct === null ? null : p.used_pct + 1 })) }), client));
+    expect(ui.container.querySelector(".context-disclosure")).toHaveAttribute("open");
+    expect(screen.getByText("Orchestrator · 18%")).toBeInTheDocument();
+  });
+
+  it("follows the owner's choice when App holds it (the keyed remount of a session switch)", async () => {
+    const onContextOpenChange = vi.fn();
+    const first = render(pane(makeDetail("a", { pane_context: PANES }), undefined, { contextOpen: true, onContextOpenChange }));
+    expect(first.container.querySelector(".context-disclosure")).toHaveAttribute("open");
+    first.unmount();
+    const second = render(pane(makeDetail("b", { pane_context: PANES }), undefined, { contextOpen: true, onContextOpenChange }));
+    expect(second.container.querySelector(".context-disclosure")).toHaveAttribute("open");
+    fireEvent.click(screen.getByText("Context used"));
+    await waitFor(() => expect(onContextOpenChange).toHaveBeenCalledWith(false));
+  });
+
+  it("acceptance 5: a banner-only update adds no rows, fetches no transcript and keeps the reader's place", async () => {
+    vi.mocked(api.getTranscript).mockReset().mockResolvedValue({ messages: [makeMessage("m1", "owner", "First"),
+      makeMessage("m2", "orchestrator", "Second")], has_older: false, older_cursor: null, coverage: "complete",
+      coverage_note: "Beginning of this session.", transcript_revision: "r1" });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const before = makeDetail("a", { orchestrator: orchestrator({ state: "idle" }) });
+    const ui = render(pane(before, client));
+    await waitFor(() => expect(ui.container.querySelectorAll(".transcript-list > li")).toHaveLength(2));
+    const box = ui.container.querySelector(".conversation") as HTMLElement;
+    const geo = { top: 0 };
+    Object.defineProperty(box, "scrollHeight", { configurable: true, get: () => 2000 });
+    Object.defineProperty(box, "clientHeight", { configurable: true, get: () => 300 });
+    Object.defineProperty(box, "scrollTop", { configurable: true, get: () => geo.top, set: (v: number) => { geo.top = v; } });
+    geo.top = 250;                                                              // the owner scrolled up to read
+    box.dispatchEvent(new Event("scroll"));
+    ui.rerender(pane({ ...before, revision: 2, orchestrator: orchestrator({ state: "working",
+      live: { ...orchestrator().summary.live, state: "working", line: "Running a command: pytest -q", kind: "tool", observed_by: "hook" } }) }, client));
+    expect(screen.getByText("Running a command: pytest -q")).toBeInTheDocument();
+    expect(ui.container.querySelectorAll(".transcript-list > li")).toHaveLength(2);
+    expect(api.getTranscript).toHaveBeenCalledTimes(1);
+    expect(ui.container.querySelector(".conversation")).toBe(box);               // not remounted
+    expect(geo.top).toBe(250);
+  });
+
+  it("dates a retained view's last observation with the poll clock App passes", () => {
+    const stale = makeDetail("a", { generated_at: "2026-12-04T11:50:00Z", orchestrator: orchestrator({ state: "idle",
+      live: { ...orchestrator().summary.live, state: "idle", line: "Idle · last turn complete.", observed_by: "hook",
+        observed_at: "2026-12-04T11:49:00Z" } }, { collection: "stale" }) });
+    render(pane(stale, undefined, { now: "2026-12-04T12:00:00Z" }));
+    expect(screen.getByRole("region", { name: "Orchestrator activity" })).toHaveTextContent("Last observed 11m ago");
+  });
+
+  it("acceptance 5: fresh and stale banners leave Transcript / Retained transcript and the exact note to the history data", async () => {
+    vi.mocked(api.getTranscript).mockReset().mockResolvedValue({ messages: [], has_older: false, older_cursor: null,
+      coverage: "retained", coverage_note: "Retained transcript: 1 malformed turn record was skipped.", transcript_revision: "r1" });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const fresh = makeDetail("a", { orchestrator: orchestrator({ state: "idle" }) });
+    const ui = render(pane(fresh, client));
+    expect(await screen.findByRole("heading", { name: "Retained transcript" })).toBeInTheDocument();
+    expect(screen.getByText("1 malformed turn record was skipped.")).toBeInTheDocument();
+    ui.rerender(pane({ ...fresh, orchestrator: orchestrator({ state: "idle" }, { collection: "stale" }) }, client));
+    expect(screen.getByText(/^Last known · Idle$/)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Retained transcript" })).toBeInTheDocument();
+    expect(screen.getByText("1 malformed turn record was skipped.")).toBeInTheDocument();
+    expect(api.getTranscript).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Details keeps what the summary strip used to show", () => {
+  it("shows the objective, and the full latest captured reply as text with its age and note", () => {
+    const reply = `<b>bold</b> result\n${"and a long second line ".repeat(10)}end`;          // multi-line, > 160 chars
+    const d = makeDetail("a", { objective_excerpt: "Build the banner", objective_source: "Source excerpt: problem-statement.md",
+      orchestrator: orchestrator({ latest_update: { text: reply, occurred_at: null, age: "1m ago", text_state: "truncated",
+        predates_open_turn: true, association: "proved", legacy: false } }) });
+    const { container } = render(pane(d));
+    expect(screen.getByRole("region", { name: "Orchestrator activity" })).not.toHaveTextContent("bold");
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    const details = screen.getByRole("region", { name: "Details" });
+    expect(details).toHaveTextContent("Build the banner");
+    expect(container.querySelector(".latest-reply")!.textContent).toBe(reply);         // not clipped to one line
+    expect(container.querySelector(".details-panel b")).toBeNull();
+    expect(details).toHaveTextContent("Captured 1m ago · Sent before the work now in progress.");
+  });
+
+  it("says when no reply has been captured", () => {
+    render(pane(makeDetail("a", { stage: stageFacts({ active_pipeline: "alpha" }) })));
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    expect(screen.getByText("No reply captured yet.")).toBeInTheDocument();
   });
 });
