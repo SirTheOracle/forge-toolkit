@@ -7,9 +7,10 @@ Two rules govern this file:
    projection that cannot prove something says so; it never guesses a False.
 2. No client-supplied path, cwd, pane, callback filename, executable or session name exists
    anywhere in a request model. Every target is an opaque server-issued handle (R9).
-   One exception: `ProjectCreateRequest.directory` is user-nominated DATA (the folder a project
-   is saved for), never an action target, and it is the only path in any request model. The
-   server re-validates it (realpath, is a directory, is inside a git repository) before saving.
+   One exception: `ProjectCreateRequest.directory` / `ProjectUpdateRequest.directory` are
+   user-nominated DATA (the folder a project is saved for), never an action target, and they are
+   the only paths in any request model. The server re-validates them (realpath, is a directory,
+   is inside a git repository) before saving.
 """
 
 from __future__ import annotations
@@ -86,6 +87,10 @@ class SessionIdentity(Strict):
     has_dev: bool = True
     #: Rooted in a system temp location (a test fixture); hidden from the fleet by default.
     ephemeral: bool = False
+    #: Test provenance (D3): the launching checkout and tmux session a test producer stamped into
+    #: this session's tmux environment (FORGE_PARENT_ROOT / FORGE_PARENT_SESSION). None = unstamped.
+    parent_root: str | None = None
+    parent_session: str | None = None
 
 
 # ── stage projection ─────────────────────────────────────────────────────────
@@ -308,15 +313,6 @@ class SessionCard(Strict):
     pane_context: list[PaneContext] = Field(default_factory=list)
 
 
-class RootNotice(Strict):
-    """A project-scoped observation with no owning live session. Never a session action."""
-
-    root: str
-    label: str
-    detail: str
-    board_items: list[BoardItem] = Field(default_factory=list)
-
-
 # ── projects (command-center-project-sessions) ─────────────────────────────────
 
 #: A saved Command Center project. `p-` + 12 hex, never reused; NOT a HandleTable handle.
@@ -330,6 +326,9 @@ SESSION_NAME_RE = r"^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$"
 class ProjectMember(Strict):
     session_key: Handle
     location: Literal["root", "worktree", "other"]
+    #: "manual": an operator assignment for this live incarnation (Manage projects);
+    #: "repo": matched by Git repository (for a test session, possibly via its parent checkout).
+    source: Literal["manual", "repo"] = "repo"
 
 
 class ProjectView(Strict):
@@ -356,6 +355,8 @@ class ProjectsView(Strict):
     detail: str = ""
     items: list[ProjectView] = Field(default_factory=list)
     unassigned: list[UnassignedSession] = Field(default_factory=list)
+    #: Test sessions with no proven parent project (legacy, unstamped). Never offered as a project.
+    unassigned_tests: list[Handle] = Field(default_factory=list)
 
 
 class DirectoryEntry(Strict):
@@ -394,7 +395,6 @@ class FleetSnapshot(Strict):
     tmux_detail: str = ""
     board: BoardFreshness
     sessions: list[SessionCard] = Field(default_factory=list)
-    root_notices: list[RootNotice] = Field(default_factory=list)
     projects: ProjectsView = Field(default_factory=_projects_not_loaded)
 
 
@@ -658,6 +658,19 @@ class ProjectCreateRequest(Strict):
 
     name: str = Field(min_length=1, max_length=80)
     directory: str = Field(min_length=1, max_length=4096)
+
+
+class ProjectUpdateRequest(Strict):
+    """Rename and/or re-point a saved project. The id never changes (module docstring, rule 2)."""
+
+    name: str = Field(min_length=1, max_length=80)
+    directory: str = Field(min_length=1, max_length=4096)
+
+
+class AssignmentRequest(Strict):
+    """Assign a live session (the handle is in the URL) to a saved project."""
+
+    project_id: ProjectId
 
 
 # ── operations ───────────────────────────────────────────────────────────────

@@ -3,6 +3,9 @@
 # provisioning/broker atomicity, populate validation/trap/roles, and live proofs.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+# D3 (command-center-project-inbox): every real-server tmux session this suite starts names the
+# checkout and tmux session that launched it, so the Command Center files it under its project.
+FORGE_PARENT_ENV=(-e "FORGE_PARENT_ROOT=$ROOT" -e "FORGE_PARENT_SESSION=$( [ -n "${TMUX:-}" ] && tmux display-message -p '#S' 2>/dev/null )")
 START="$ROOT/bin/forge-start"
 GOLD="$ROOT/tests/forge-start/golden-plain.log"
 # Physicalize immediately: macOS $TMPDIR is /var/folders/... symlinked to
@@ -251,7 +254,7 @@ if command -v tmux >/dev/null 2>&1; then
   echo "── T-START-POP-TRAP-LIVE: real tmux, injected failure, session survives ──"
   DL="$WORK/livetrap"; mkdir -p "$DL/.dev"; git -C "$DL" init -q
   echo "prior-session" > "$DL/.dev/.forge-session"
-  tmux new-session -d -s "$RSESS" -c "$DL"
+  tmux new-session -d -s "$RSESS" -c "$DL" "${FORGE_PARENT_ENV[@]}"
   out=$( cd "$DL" && FORGE_BRIDGE_BIN="$FB" FORGE_BIN="$ROOT/bin/forge" FORGE_START_FAIL_AFTER=3 bash "$START" --populate-existing "$RSESS" 2>&1 ); rc=$?
   [ "$rc" -ne 0 ] && ok "live injected failure exits nonzero" || bad "live failure exited 0"
   tmux has-session -t "$RSESS" 2>/dev/null && ok "session still ALIVE after failure" || bad "session was killed"
@@ -280,7 +283,7 @@ SH
   FH2="$WORK/panehome"; mkdir -p "$FH2"
   printf 'export PATH="%s:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"\n' "$WORK/rolebin" > "$FH2/.zprofile"
   cp "$FH2/.zprofile" "$FH2/.zshrc"
-  ( cd "$DR" && tmux new-session -d -s "$ROLESESS" -c "$DR" -e "HOME=$FH2" -e "PATH=$WORK/rolebin:$PATH" -e "TMUX_SESSION=$ROLESESS" )
+  ( cd "$DR" && tmux new-session -d -s "$ROLESESS" -c "$DR" -e "HOME=$FH2" -e "PATH=$WORK/rolebin:$PATH" -e "TMUX_SESSION=$ROLESESS" "${FORGE_PARENT_ENV[@]}" )
   ( cd "$DR" && FORGE_BRIDGE_BIN="$FB" FORGE_BIN="$ROOT/bin/forge" bash "$START" --populate-existing "$ROLESESS" >/dev/null 2>&1 ) || true
   for _i in $(seq 1 15); do
     [ -f "$WORK/roles/0" ] && [ -f "$WORK/roles/1" ] && [ -f "$WORK/roles/2" ] && break
@@ -300,7 +303,7 @@ SH
   # (new-session … -e TMUX_SESSION=<name> -e FORGE_ROOT=<dir>) and proves a real
   # child shell inherits the stamp — tmux show-environment alone is insufficient.
   DS="$WORK/livestamp"; mkdir -p "$DS"
-  tmux new-session -d -s "$SSTAMP" -c "$DS" -e "TMUX_SESSION=$SSTAMP" -e "FORGE_ROOT=$DS"
+  tmux new-session -d -s "$SSTAMP" -c "$DS" -e "TMUX_SESSION=$SSTAMP" -e "FORGE_ROOT=$DS" "${FORGE_PARENT_ENV[@]}"
   tmux send-keys -t "$SSTAMP:0.0" "printf '%s' \"\$TMUX_SESSION\" > $WORK/stamp-probe" Enter
   for _i in $(seq 1 10); do [ -s "$WORK/stamp-probe" ] && break; sleep 1; done
   [ "$(cat "$WORK/stamp-probe" 2>/dev/null)" = "$SSTAMP" ] \
@@ -310,7 +313,7 @@ SH
 
   echo "── T-START-POP-RELAUNCH-LIVE: unstamped populate stamps + relaunches pane 0 ──"
   DP="$WORK/liverelaunch"; mkdir -p "$DP/.dev"; git -C "$DP" init -q
-  ( cd "$DP" && tmux new-session -d -s "$PRELSESS" -c "$DP" -e "HOME=$FH2" -e "PATH=$WORK/rolebin:$PATH" )
+  ( cd "$DP" && tmux new-session -d -s "$PRELSESS" -c "$DP" -e "HOME=$FH2" -e "PATH=$WORK/rolebin:$PATH" "${FORGE_PARENT_ENV[@]}" )
   ( cd "$DP" && FORGE_BRIDGE_BIN="$FB" FORGE_BIN="$ROOT/bin/forge" bash "$START" --populate-existing "$PRELSESS" >/dev/null 2>&1 ) || true
   _stamp_live="$(tmux show-environment -t "$PRELSESS" TMUX_SESSION 2>/dev/null | sed -n 's/^TMUX_SESSION=//p')"
   [ "$_stamp_live" = "$PRELSESS" ] && ok "unstamped populate installed the session env stamp" || bad "populate stamp missing: '$_stamp_live'"

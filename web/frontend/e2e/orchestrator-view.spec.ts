@@ -57,14 +57,14 @@ test("a terminal turn reports Working, then its reply becomes the latest update"
   fixtureCli("turn-start", "--name", "forge-e2e", "--text", "typed directly in pane 0");
   await expect(page.locator(".stage-line").getByText("Working", { exact: true })).toBeVisible({ timeout: 15_000 });
   // The standing ask keeps the row under "Needs you" whatever the turn state.
-  await expect(page.getByRole("region", { name: "Needs you" }).getByRole("button", { name: /^forge-e2e/ })).toBeVisible();
+  await expect(page.locator('.fi-row[data-group="needs"]').getByRole("button", { name: /^forge-e2e/ })).toBeVisible();
   await expect(page.locator(".ask-block").filter({ hasText: "Choose a path for alpha" })).toBeVisible();  // the ask stays listed
   await expect(page.getByText(/Plain message/)).toBeVisible();
   await expect(page.getByRole("button", { name: "Answer ask-alpha instead" })).toBeVisible();
   fixtureCli("turn-complete", "--name", "forge-e2e", "--text", "Here is the finished summary.");
   await expect(page.locator(".summary-strip").getByText("Here is the finished summary.")).toBeVisible({ timeout: 15_000 });
   await expect(page.locator(".stage-line").getByText("Waiting for you", { exact: true })).toBeVisible();
-  await expect(page.getByRole("region", { name: "Needs you" }).getByRole("button", { name: /^forge-e2e/ })).toBeVisible();
+  await expect(page.locator('.fi-row[data-group="needs"]').getByRole("button", { name: /^forge-e2e/ })).toBeVisible();
   await expect(page.getByText("typed directly in pane 0")).toBeVisible({ timeout: 15_000 });
 });
 
@@ -72,7 +72,7 @@ test("a pane-0 dialog is terminal required with its question and options, and ha
   await open(page);
   fixtureCli("perm", "--name", "forge-e2e", "--question", "Which branch should I use?", "--options", "main,release");
   await expect(page.getByText("Answer in the terminal · pane 0")).toBeVisible({ timeout: 15_000 });
-  await expect(page.getByRole("region", { name: "Needs you" }).getByRole("button", { name: /^forge-e2e.*Answer in the terminal: Which branch/ })).toBeVisible();
+  await expect(page.locator('.fi-row[data-group="needs"]').getByRole("button", { name: /^forge-e2e.*Answer in the terminal: Which branch/ })).toBeVisible();
   await expect(page.locator(".stage-line").getByText("Waiting for you in the terminal", { exact: true })).toBeVisible();
   await expect(page.getByText("Which branch should I use?").first()).toBeVisible();
   await expect(page.getByText("release", { exact: true })).toBeVisible();
@@ -85,7 +85,7 @@ test("a worker permission notice is labelled by pane and never means the orchest
   removeAsk("alpha");                                                // so nothing else holds the row in "Needs you"
   await open(page);
   await expect(page.locator(".open-items").getByText("A worker (pane 2) is waiting for terminal permission.")).toBeVisible({ timeout: 15_000 });
-  await expect(page.getByRole("region", { name: "Running without you" }).getByRole("button", { name: /^forge-e2e/ })).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator('.fi-row[data-group="running"]').getByRole("button", { name: /^forge-e2e/ })).toBeVisible({ timeout: 15_000 });
   await expect(page.locator(".stage-line").getByText("Waiting for you in the terminal", { exact: true })).toHaveCount(0);
 });
 
@@ -105,9 +105,11 @@ test("the transcript route never runs a subprocess", async ({ page }) => {
   expect(stubLines().filter((p) => p[1] !== "board").length).toBe(before);
 });
 
-test("Pause and Stop are in the header, and Details holds the diagnostics", async ({ page }) => {
+test("Pause is in the header, Stop on the selected row, and Details holds the diagnostics", async ({ page }) => {
   await open(page);
-  for (const name of ["Pause", "Stop"]) await expect(page.getByRole("button", { name, exact: true })).toBeVisible();
+  await expect(page.locator(".session-head").getByRole("button", { name: "Pause", exact: true })).toBeVisible();
+  await expect(page.getByRole("listitem").filter({ has: page.getByRole("button", { name: /^forge-e2e/ }) })
+    .getByRole("button", { name: "Request stop for forge-e2e" })).toBeVisible();
   await expandDiagnostics(page);
   await expect(page.getByRole("heading", { name: "Stage facts" })).toBeVisible();
 });
@@ -178,7 +180,7 @@ test("session view, fleet card and inbox agree on background work", async ({ pag
   await page.getByRole("button", { name: /^forge-e2e/ }).click();
   fixtureCli("agent-start", "--name", "forge-e2e", "--label", "digest agent");
   await expect(page.locator(".stage-line")).toContainText("Waiting on background work", { timeout: 5000 });
-  await expect(page.getByRole("region", { name: "Running without you" }).getByRole("button", { name: /waiting on background work/i })).toBeVisible();
+  await expect(page.locator('.fi-row[data-group="running"]').getByRole("button", { name: /waiting on background work/i })).toBeVisible();
   const fleet = await (await page.request.get("/api/fleet")).json();
   expect(fleet.sessions[0].status).toBe("waiting_work");
 });

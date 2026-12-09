@@ -89,17 +89,37 @@ then a first commit). Projects live in
 forge-web (it is not the repository registry, which `forge spawn` rewrites). A project stays
 listed with zero live sessions and across restarts.
 
-- **Adding.** *Add project* opens a folder browser (`GET /api/directories`). It lists directory
-  **names only** — never files, contents, sizes or times — anywhere the server's own account can
-  read, hidden folders on request, and it answers only requests addressed to `127.0.0.1` or
-  `localhost` (a DNS-rebinding guard shared with `POST`/`DELETE /api/projects`). A folder is
-  chosen by clicking; *Go to folder* is a typed shortcut to the same listing. The server
-  re-validates the folder when it is saved.
+- **Where.** The toolbar's **Projects** picker and the **Projects** rail scope the single
+  session inbox to one project, a subset or **All projects** (every saved project, plus the
+  regular sessions under **No project**). Scope, per-project test disclosures and the two panel
+  collapse states are remembered in the browser (`localStorage`, by project id).
+- **Adding and editing.** *Add project* (rail or **Manage projects**) opens the shared editor with
+  a folder browser (`GET /api/directories`). It lists directory **names only** — never files,
+  contents, sizes or times — anywhere the server's own account can read, hidden folders on
+  request, and it answers only requests addressed to `127.0.0.1` or `localhost` (a DNS-rebinding
+  guard shared with every `/api/projects` route). A folder is chosen by clicking; *Go to folder*
+  is a typed shortcut to the same listing. The server re-validates the folder when it is saved.
+  *Save changes* (`PATCH /api/projects/{id}`) renames or re-points a project with the same checks
+  and keeps its id; a start queued before a folder change that moved the project to another
+  repository is refused ("Refresh and start it again").
 - **Membership.** Every live session whose root is in the project's repository — the project
-  directory or any of its linked worktrees, terminal-started sessions included — is shown under
-  it, tagged `project root`, `worktree` or `subfolder`. Membership is computed on every poll from
-  the git common directory and never stored. Sessions in no saved project are listed under
+  directory or any of its linked worktrees, terminal-started sessions included — belongs to it
+  ("Matched by repository"). Membership is computed on every poll from the git common directory.
+  The one stored exception is a **manual assignment** from *Manage projects*
+  (`PUT`/`DELETE /api/projects/assignments/{session}`): it is kept in a sibling file,
+  `<projects file stem>.assignments.json` (`cc-assignments/1`), keyed by the session's server
+  handle, so it survives a reload and a forge-web restart but never a new incarnation (a reused
+  name or tmux id starts over); it is pruned only after a successful tmux inventory. *Use repo
+  match* removes it. The projects file itself is unchanged, so an older forge-web build that
+  rewrites it cannot drop assignments; a malformed assignments file is ignored (repository
+  matching applies) and never written over. Sessions in no saved project are listed under
   **No project**; one in a Git repository offers *Save as project*.
+- **Test sessions.** Sessions rooted in a system temp location are hidden until their project's
+  **Test sessions (N)** is opened. A test belongs to the project of its own repository, or — for
+  a fresh `git init` fixture — of the checkout its producer stamped as tmux session environment
+  `FORGE_PARENT_ROOT` (and `FORGE_PARENT_SESSION`, shown in its detail); the repository test
+  harnesses stamp both. Unstamped legacy tests are counted under **Unassigned test sessions
+  (N)** and are never seeded or offered *Save as project*.
 - **Seeding, once.** The first successful poll that finds the file **absent** (tmux answered,
   the launcher enabled mutations) creates one project per repository of the live sessions,
   named after its main checkout, skipping sessions that are not in Git, and writes the file even
@@ -114,8 +134,10 @@ listed with zero live sessions and across restarts.
   "Resumed existing worktree"), or a running session's name to be told it is already running.
   A launch needs `.claude/forge-project.yml` in the repository; *Start session* is disabled with
   that reason when it is missing.
-- **Deleting** removes the saved entry only. Its folder, worktrees and running sessions are left
-  as they are; the sessions move to **No project**.
+- **Removing** (*Remove project*, confirmed) removes the saved entry and the manual assignments
+  to it only. Its folder, worktrees and running sessions are left as they are; the sessions it
+  matched by repository move to **No project**, and sessions assigned to it manually go back to
+  repository matching.
 
 **Every non-production run of this build — dev server, QA stage, manual check — must set
 `FORGE_WEB_PROJECTS_FILE` to a scratch path**, or it consumes the one-time seed of the real
@@ -197,7 +219,8 @@ Refresh `.dev/` before acting again.
 ## Collection and action recovery
 
 The fleet shows each active slug and objective. Board findings join exact session/root
-and recorded incarnation; sessionless notices remain project evidence. Collection failures
+and recorded incarnation; a board row with no session is a data defect and is withheld from
+every session's feed rather than shown as a notice. Collection failures
 retain successful observations with stale labels. Board read age advances independently of
 board scans. File work rotates across sessions and proposal/attention directories; large
 inventories take multiple ticks, and missing owner/time proof is omitted from session feeds.

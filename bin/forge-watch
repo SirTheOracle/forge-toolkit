@@ -1206,12 +1206,12 @@ def scan_root(root):
             msg = (f"{label} · {slug} — worker stalled at {stage} "
                    f"(pending {a}, to {p.get('to')})")
             add_finding('WORKER-STALLED', root, f"{slug}\t{stage}", msg,
-                        slug=slug, stage=stage)
+                        slug=slug, stage=stage, session=p.get('session'))
         else:
             msg = (f"{label} · {slug} — abandoned open pending at {stage} "
                    f"(pending {a}, to {p.get('to')}); never-closed log residue")
             add_finding('STALE-PENDING', root, f"{slug}\t{stage}", msg,
-                        policy='never', slug=slug, stage=stage)
+                        policy='never', slug=slug, stage=stage, session=p.get('session'))
 
     # --- event log (per-root; offset baselined to EOF on first sight) ---
     evlog = os.path.join(tmp, 'orchestrator-events.log')

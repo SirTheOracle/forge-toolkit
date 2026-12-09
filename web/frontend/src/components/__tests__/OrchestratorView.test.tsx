@@ -137,13 +137,26 @@ describe("StageLine and SummaryStrip", () => {
     expect(screen.getByText(/2 background tasks still running/)).toBeInTheDocument();
   });
 
-  it("F-036: the waiting-for-you background note has a space before its leading dot", () => {
+  it("F-036: the waiting-for-you background note is its own readable activity line, with no dangling dot", () => {
     const d = detail({ stage: { ...stage, session_pending_stage: null }, orchestrator: orch({
       state: "waiting_owner", activity: "Waiting for your reply · 1 background task still running.",
       live: { ...orch().summary.live, state: "waiting_owner",
               line: "Waiting for your reply · 1 background task still running." } }) });
     const { container } = render(<StageLine view={d.orchestrator} stage={d.stage} />);
-    expect(container.textContent).toContain("Waiting for you · 1 background task still running");
+    expect(container.querySelector(".fi-stage")).toHaveTextContent(/^Waiting for you$/);
+    expect(container.querySelector(".stage-activity")).toHaveTextContent(/^1 background task still running$/);
+  });
+
+  it("puts the state and pending stage above the fully wrapping activity, keeping every qualifier", () => {
+    const d = detail({ stage: { ...stage, session_pending_stage: "coding" }, orchestrator: orch({ state: "queued",
+      evidence: "legacy", progress: { phase: "running", text: "coding is running for alpha on claude-sonnet · started 3m ago (context file)",
+        slug: "alpha", stage: "coding", worker: "claude-sonnet", started_at: null, source_at: null, fresh: false } }, { collection: "stale" }) });
+    const { container } = render(<StageLine view={d.orchestrator} stage={d.stage} />);
+    expect(container.querySelector(".fi-stage")).toHaveTextContent(/^Queuedcoding$/);
+    expect(container.querySelector(".stage-pending")).toHaveTextContent("coding");
+    expect(container.querySelector(".stage-activity")).toHaveTextContent(
+      "coding is running for alpha on claude-sonnet · started 3m ago · not recently confirmed · limited evidence (legacy records) · collection deferred; showing the last good view");
+    expect(screen.getByText(/^coding is running for alpha/)).toHaveAttribute("title", "Source: context file");
   });
 
   it("F-034 (retry pass): the untracked-background limit stays visible even when a stage progress text exists (C6)", () => {
@@ -390,7 +403,7 @@ describe("SessionDetail layout", () => {
   const base = { mutationsEnabled: true, draft: "", draftTick: 0, onDraftChange: vi.fn(), onAction: vi.fn(),
                  busy: false, receipt: null, problem: null };
 
-  it("has no tabs, shows the conversation, keeps Details closed, and has Pause and Stop in the header", async () => {
+  it("has no tabs, shows the conversation, keeps Details closed, and has Pause but not Stop in the header", async () => {
     vi.mocked(api.getTranscript).mockResolvedValue(pageOf([]));
     wrap(<SessionDetail {...base} detail={detail()} />);
     expect(screen.queryByRole("tab")).toBeNull();
@@ -398,7 +411,8 @@ describe("SessionDetail layout", () => {
     expect(screen.getByLabelText("message")).toBeInTheDocument();
     expect(screen.queryByText("Stage facts")).toBeNull();
     expect(screen.getByRole("button", { name: "Pause" })).toHaveAttribute("title", expect.stringMatching(/does not kill tmux/));
-    expect(screen.getByRole("button", { name: "Stop" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();               // on the selected inbox row instead
+    expect(screen.getByRole("button", { name: "Clear context" })).toBeInTheDocument();
     const toggle = screen.getByRole("button", { name: "Details" });
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(toggle);
@@ -407,17 +421,38 @@ describe("SessionDetail layout", () => {
     expect(screen.getByLabelText("message")).toBeInTheDocument();          // the composer stays
   });
 
-  it("sends Pause and Stop from the header and shows their outcome above the composer without opening Details", () => {
+  it("sends Pause from the header and shows its outcome above the composer without opening Details", () => {
     const onAction = vi.fn();
     const ui = wrap(<SessionDetail {...base} onAction={onAction} detail={detail()} />);
     fireEvent.click(screen.getByRole("button", { name: "Pause" }));
-    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
-    expect(onAction).toHaveBeenNthCalledWith(1, "pause", { control: "pause" });
-    expect(onAction).toHaveBeenNthCalledWith(2, "stop", { control: "stop" });
+    expect(onAction).toHaveBeenCalledTimes(1);
+    expect(onAction).toHaveBeenCalledWith("pause", { control: "pause" });
     ui.unmount();
     const { container } = wrap(<SessionDetail {...base} detail={detail()} outcome={{ action: "pause", requestId: "p1", receipt: receipt("pause", "p1") }} />);
     expect(container.querySelector(".composer-dock")?.textContent).toContain("pause outcome");
     expect(screen.getByRole("button", { name: "Details" })).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("falls back to the project name under the session name when there is no pipeline", () => {
+    const none = detail({ stage: { ...stage, active_pipeline: null } });
+    const ui = wrap(<SessionDetail {...base} detail={none} projectName="forge-toolkit" />);
+    expect(screen.getByText("forge-toolkit")).toHaveClass("session-pipeline");
+    ui.unmount();
+    wrap(<SessionDetail {...base} detail={detail({ stage: { ...stage, active_pipeline: "command-center-project-sessions" } })} projectName="forge-toolkit" />);
+    expect(screen.getByText("command-center-project-sessions")).toHaveClass("session-pipeline");
+    expect(screen.queryByText("forge-toolkit")).toBeNull();
+  });
+
+  it("offers Save as project only when the app passes it (D6), and names a test session's parent (D3)", () => {
+    const onSave = vi.fn();
+    const ui = wrap(<SessionDetail {...base} detail={detail()} onSaveAsProject={onSave} />);
+    fireEvent.click(screen.getByRole("button", { name: "Save as project" }));
+    expect(onSave).toHaveBeenCalledTimes(1);
+    ui.unmount();
+    const test = detail();
+    wrap(<SessionDetail {...base} detail={{ ...test, identity: { ...test.identity, ephemeral: true, parent_session: "forgetoolkit" } }} />);
+    expect(screen.queryByRole("button", { name: "Save as project" })).toBeNull();
+    expect(screen.getByText("Test session started by forgetoolkit")).toBeInTheDocument();
   });
 
   it("opens Details ONCE per park/resolve/ack outcome and shows it there", () => {

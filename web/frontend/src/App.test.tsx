@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, it, expect, vi } from "vitest";
 import App from "./App";
@@ -15,12 +15,14 @@ function detail(key: string): SessionDetailView {
   return {revision:1,generated_at:"t",identity:{key,name:key,root:"/project",session_id:"$1",created:"1700000000",label:"project",label_source:"root_basename",repo_alias:null,repo_id:null,has_dev:true},objective_excerpt:"Build "+key,objective_source:"Source excerpt",stage,asks:[],board_items:[],feed:[],feed_backlog:false,feed_backlog_detail:"",responses:[],sources:[],callbacks:[],ack_scope:null};
 }
 function fleet():FleetSnapshot {
-  return {revision:1,generated_at:"t",server_instance:"instance",mutations_enabled:true,mutations_detail:"",tmux_state:"ok",tmux_detail:"",board:{schema_name:null,generated_at:null,heartbeat:null,heartbeat_age_s:null,stale:false,busy:false,unavailable_reason:null,exit_code:0,last_success_at:"t",last_success_age_s:8,last_attempt_at:"t",collection_state:"ok",next_attempt_in_s:5},sessions:["a","b"].map(key=>({...detail(key),attention_count:0,open_ask_count:0,partial_startup:false,pane_count:5})),root_notices:[],projects:{state:"ok",detail:"",items:[{id:PID,name:"demo",directory:"/project",origin:"seed",members:[{session_key:"a",location:"root"},{session_key:"b",location:"root"}],launchable:true,launch_blocker:""}],unassigned:[]}};
+  return {revision:1,generated_at:"t",server_instance:"instance",mutations_enabled:true,mutations_detail:"",tmux_state:"ok",tmux_detail:"",board:{schema_name:null,generated_at:null,heartbeat:null,heartbeat_age_s:null,stale:false,busy:false,unavailable_reason:null,exit_code:0,last_success_at:"t",last_success_age_s:8,last_attempt_at:"t",collection_state:"ok",next_attempt_in_s:5},sessions:["a","b"].map(key=>({...detail(key),attention_count:0,open_ask_count:0,partial_startup:false,pane_count:5})),projects:{state:"ok",detail:"",items:[{id:PID,name:"demo",directory:"/project",origin:"seed",members:[{session_key:"a",location:"root"},{session_key:"b",location:"root"}],launchable:true,launch_blocker:""}],unassigned:[]}};
 }
 function receipt(state: OperationReceipt["state"]="queued"):OperationReceipt {
   return {operation_id:"instance:1",server_instance:"instance",request_id:"rid",session_key:"a",action:"answer",state,duplicate:false,created_at:"t",finished_at:null,rc:0,summary:state==="exited"?"Answer delivered; callback cleanup FAILED.":"Queued",stdout:"",stderr:"",truncated_output:false,components:{recorded:true,delivered:state==="exited",cleanup:state==="exited"?"failed":null,lock_release_state:null,finalize:null,park_result:null,spawn_result:null,ack_outcome:null,ack_applied_count:null,offers_redispatch:false},uncertainty:""};
 }
 function mount(){return render(<QueryClientProvider client={new QueryClient({defaultOptions:{queries:{retry:false}}})}><App/></QueryClientProvider>);}
+/** The launch form lives in the popover anchored to New session (D7). */
+async function openSpawn(){fireEvent.click(await screen.findByRole("button",{name:"New session"}));await screen.findByRole("dialog",{name:"Start a new session"});}
 beforeEach(()=>{
  vi.resetAllMocks();window.localStorage.clear();window.sessionStorage.clear();
  vi.mocked(api.getFleet).mockResolvedValue(fleet());vi.mocked(api.getSession).mockImplementation(async key=>detail(key));
@@ -61,7 +63,7 @@ it("spawns into a project from an empty fleet and displays the launch result",as
 it("starts a fresh intent after a completed spawn selected its session",async()=>{
  vi.mocked(api.postSpawn).mockResolvedValue({...receipt(),action:"spawn",session_key:null});
  vi.mocked(api.getOperation).mockResolvedValue(launched("spawned"));
- mount();await screen.findByRole("button",{name:/^a · /});
+ mount();await screen.findByRole("button",{name:/^a · /});await openSpawn();
  fireEvent.change(screen.getByLabelText("Spawn name"),{target:{value:"a"}});fireEvent.click(screen.getByRole("button",{name:"Start session"}));
  await screen.findByText("Started a in a new worktree at /project.");await waitFor(()=>expect(window.localStorage.getItem("forge-web.selection")).toBe("a"));
  fireEvent.change(screen.getByLabelText("Spawn name"),{target:{value:"another"}});fireEvent.click(screen.getByRole("button",{name:"Start session"}));
@@ -76,14 +78,14 @@ it("requires a project: with none, Start is disabled and says to add one",async(
 });
 it("disables Start for a project that is not launchable",async()=>{
  const f=fleet();f.projects.items=[{...f.projects.items[0]!,launchable:false,launch_blocker:"no .claude/forge-project.yml in /project"}];vi.mocked(api.getFleet).mockResolvedValue(f);
- mount();await screen.findByRole("button",{name:/^a · /});
+ mount();await screen.findByRole("button",{name:/^a · /});await openSpawn();
  expect(screen.getByRole("button",{name:"Start session"})).toBeDisabled();
- expect(screen.getByRole("button",{name:"Start session in demo"})).toHaveAttribute("title","no .claude/forge-project.yml in /project");
+ expect(screen.getByRole("option",{name:/^demo/})).toHaveAttribute("title","no .claude/forge-project.yml in /project");
 });
 it.each([["partial","exited"],["already_running","refused"]] as const)("selects the named session for a %s launch",async(result,state)=>{
  vi.mocked(api.postSpawn).mockResolvedValue({...receipt(),action:"spawn",session_key:null});
  vi.mocked(api.getOperation).mockResolvedValue(launched(result,{state,rc:state==="refused"?null:4,summary:"Session b is alive."},{launch_session:"b"}));
- mount();await screen.findByRole("button",{name:/^b · /});
+ mount();await screen.findByRole("button",{name:/^b · /});await openSpawn();
  fireEvent.change(screen.getByLabelText("Spawn name"),{target:{value:"b"}});fireEvent.click(screen.getByRole("button",{name:"Start session"}));
  await waitFor(()=>expect(screen.getByRole("button",{name:/^b · /})).toHaveAttribute("aria-pressed","true"));
 });
@@ -91,7 +93,7 @@ it("refused_reuse and a wrong root select nothing",async()=>{
  vi.mocked(api.postSpawn).mockResolvedValue({...receipt(),action:"spawn",session_key:null});
  vi.mocked(api.getOperation).mockResolvedValueOnce(launched("refused_reuse",{summary:"A session was already there; nothing new was started."},{launch_session:null,launch_root:null}));
  mount();await screen.findByRole("button",{name:/^b · /});
- fireEvent.click(screen.getByRole("button",{name:/^a · /}));
+ fireEvent.click(screen.getByRole("button",{name:/^a · /}));await openSpawn();
  fireEvent.click(screen.getByRole("button",{name:"Start session"}));
  await screen.findByText("A session was already there; nothing new was started.");
  expect(screen.getByText("New session: check the result")).toBeInTheDocument(); // F-2: refused_reuse is not rendered as "done"
@@ -108,19 +110,23 @@ it.each([
  vi.mocked(api.postSpawn).mockResolvedValue({...receipt(),action:"spawn",session_key:null});
  vi.mocked(api.getOperation).mockResolvedValue(launched("spawned",{summary}));
  mount();await screen.findByRole("button",{name:/^a · /});
- fireEvent.click(screen.getByRole("button",{name:"Start session in demo"}));      // opens the launch form
+ await openSpawn();                                                                // opens the launch form
  fireEvent.click(screen.getByRole("button",{name:"Start session"}));
  await screen.findByText(summary);
  await waitFor(()=>expect(screen.getByRole("button",{name:/^a · /})).toHaveAttribute("aria-pressed","true"));
  expect(screen.getByText(summary)).toBeVisible();
 });
-it("the project panel's Start session preselects that project and opens the form",async()=>{
+it("New session preselects the single scoped project, and an all-projects scope lets the owner choose",async()=>{
  const f=fleet();f.projects.items=[...f.projects.items,{id:"p-bbbbbbbbbbbb",name:"other",directory:"/other",origin:"user",members:[],launchable:true,launch_blocker:""}];
  vi.mocked(api.getFleet).mockResolvedValue(f);vi.mocked(api.postSpawn).mockResolvedValue({...receipt(),action:"spawn",session_key:null});
  mount();await screen.findByRole("button",{name:/^a · /});
- fireEvent.click(screen.getByRole("button",{name:"Start session in other"}));
+ await openSpawn();
+ expect(screen.getByLabelText("Spawn project")).toHaveValue(PID);                 // all projects: the first launchable
+ expect(screen.getAllByRole("option").map(o=>o.textContent)).toEqual(["demo · /project","other · /other"]);
+ fireEvent.click(screen.getByRole("button",{name:"New session"}));                // close
+ fireEvent.click(screen.getByRole("button",{name:"Show only other"}));
+ await openSpawn();
  expect(screen.getByLabelText("Spawn project")).toHaveValue("p-bbbbbbbbbbbb");
- expect(screen.getByLabelText("Spawn name").closest("details")).toHaveAttribute("open");
  fireEvent.click(screen.getByRole("button",{name:"Start session"}));
  await waitFor(()=>expect(api.postSpawn).toHaveBeenCalledWith(expect.objectContaining({project_id:"p-bbbbbbbbbbbb"})));
 });
@@ -371,11 +377,11 @@ it("keeps the spawn form open after the first session goes live, until the owner
  fireEvent.change(screen.getByLabelText("Spawn name"),{target:{value:"typed"}});
  vi.mocked(api.getFleet).mockResolvedValue(fleet());                              // a session goes live on the next poll
  await screen.findByRole("button",{name:/^a · /},{timeout:5000});
- const form=screen.getByLabelText("Spawn name").closest("details")!;
- expect(form).toHaveAttribute("open");
+ expect(screen.getByRole("dialog",{name:"Start a new session"})).toBeInTheDocument();
  expect(screen.getByLabelText("Spawn name")).toHaveValue("typed");
- form.open=false;fireEvent(form,new Event("toggle"));
- await waitFor(()=>expect(screen.getByLabelText("Spawn name").closest("details")).not.toHaveAttribute("open"));
+ expect(screen.getByRole("button",{name:"New session"})).toHaveAttribute("aria-expanded","true");
+ fireEvent.click(screen.getByRole("button",{name:"New session"}));
+ await waitFor(()=>expect(screen.queryByRole("dialog",{name:"Start a new session"})).toBeNull());
 },15_000);
 it("a lost response completed with Reconcile same request still advances",async()=>{
  withAsks(["a","b"]);
@@ -401,34 +407,208 @@ it("does not advance when the result is refused, unknown, unconfirmed, or an unc
    ui.unmount();
  }
 });
-// cc-hide-test-sessions: test-fixture sessions are hidden by default behind a show/hide toggle.
+// Test sessions stay hidden until their parent's "Test sessions (N)" is opened (D3); unowned
+// fixtures sit under "Unassigned test sessions (N)" beneath No project.
 function withTests():FleetSnapshot {
  const f=fleet();
  const t=(key:string)=>({...detail(key),identity:{...detail(key).identity,root:"/private/tmp/fbid/"+key,ephemeral:true},attention_count:3,open_ask_count:1,partial_startup:false,pane_count:5});
  f.sessions=[...f.sessions,t("fbid1-9"),t("fbguard-9")];
  return f;
 }
-it("hides test sessions by default and offers a count to show them",async()=>{
+it("hides test sessions by default and offers the unowned ones under No project",async()=>{
  vi.mocked(api.getFleet).mockResolvedValue(withTests());mount();
  await screen.findByRole("button",{name:/^a · /});
  expect(screen.queryByRole("button",{name:/^fbid1-9 · /})).toBeNull();
  expect(screen.queryByText(/need you/)).toBeNull();
- expect(screen.getByRole("button",{name:"Show 2 test sessions"})).toBeInTheDocument();
+ expect(screen.getByRole("button",{name:/Unassigned test sessions \(2\)/})).toHaveAttribute("aria-pressed","false");
+ expect(screen.queryByRole("button",{name:/^Test sessions/})).toBeNull();                  // no project has tests
+ expect(screen.getByRole("button",{name:"Show only demo"})).toHaveTextContent(/2$/);      // regular count only
 });
-it("shows test sessions tagged, then hides them again, and remembers the choice",async()=>{
+it("shows the unassigned test sessions labelled Test, then hides them again, and remembers the choice",async()=>{
  vi.mocked(api.getFleet).mockResolvedValue(withTests());const first=mount();
- fireEvent.click(await screen.findByRole("button",{name:"Show 2 test sessions"}));
+ fireEvent.click(await screen.findByRole("button",{name:/Unassigned test sessions \(2\)/}));
  const row=await screen.findByRole("button",{name:/^fbid1-9 · /});
- expect(row).toHaveTextContent("test");
+ expect(row).toHaveTextContent("Test");expect(row).toHaveTextContent("No project");
  expect(screen.getByText("2 need you")).toBeInTheDocument();
- expect(window.localStorage.getItem("forge-web.show-test-sessions")).toBe("1");
+ expect(JSON.parse(window.localStorage.getItem("forge-web.test-sessions-shown")!)).toEqual(["unassigned"]);
  first.unmount();mount();
  await screen.findByRole("button",{name:/^fbguard-9 · /});
- fireEvent.click(screen.getByRole("button",{name:"Hide test sessions"}));
+ fireEvent.click(screen.getByRole("button",{name:/Unassigned test sessions \(2\)/}));
  await waitFor(()=>expect(screen.queryByRole("button",{name:/^fbid1-9 · /})).toBeNull());
- expect(window.localStorage.getItem("forge-web.show-test-sessions")).toBe("0");
+ expect(JSON.parse(window.localStorage.getItem("forge-web.test-sessions-shown")!)).toEqual([]);
 });
-it("renders no test-session control when none are hidden",async()=>{
+it("renders no test-session control when there are no test sessions",async()=>{
  mount();await screen.findByRole("button",{name:/^a · /});
- expect(screen.queryByRole("button",{name:/test session/})).toBeNull();
+ expect(screen.queryByRole("button",{name:/test sessions/i})).toBeNull();
+});
+
+// command-center-project-inbox: two projects (a in demo, b in other), c with no project.
+const QID="p-bbbbbbbbbbbb";
+function twoProjects():FleetSnapshot {
+ const f=fleet();
+ const c={...detail("c"),identity:{...detail("c").identity,root:"/loose/c"},attention_count:0,open_ask_count:0,partial_startup:false,pane_count:5};
+ f.sessions=[...f.sessions,c];
+ f.projects={state:"ok",detail:"",items:[
+   {id:PID,name:"demo",directory:"/project",origin:"seed",members:[{session_key:"a",location:"root",source:"repo"}],launchable:true,launch_blocker:""},
+   {id:QID,name:"other",directory:"/other",origin:"user",members:[{session_key:"b",location:"worktree",source:"manual"}],launchable:true,launch_blocker:""},
+   {id:"p-cccccccccccc",name:"empty",directory:"/empty",origin:"user",members:[],launchable:true,launch_blocker:""}],
+  unassigned:[{session_key:"c",in_git:true,suggested_name:"loose",suggested_directory:"/loose"}]};
+ return f;
+}
+const rail=()=>within(screen.getByRole("navigation",{name:"Projects"}));
+const rowNames=()=>[...screen.getByRole("list",{name:"Sessions"}).querySelectorAll(".fi-row-name")].map(n=>n.textContent);
+it("lists every saved project once in the rail, zero-session ones too, and each session once in the inbox",async()=>{
+ vi.mocked(api.getFleet).mockResolvedValue(twoProjects());mount();
+ await screen.findByRole("button",{name:/^a · /});
+ expect(rail().getByRole("button",{name:"All projects 3"})).toHaveAttribute("aria-pressed","true");
+ expect(screen.getByRole("button",{name:"Show only demo"})).toHaveTextContent(/1$/);
+ expect(screen.getByRole("button",{name:"Show only empty"})).toHaveTextContent(/0$/);
+ expect(screen.getByRole("button",{name:"Show only sessions with no project"})).toHaveTextContent(/1$/);
+ expect(rowNames()).toEqual(["a","b","c"]);
+ expect(screen.getByRole("button",{name:/^c · /})).toHaveTextContent("No project");
+ expect(screen.queryByRole("button",{name:/^Open /})).toBeNull();                          // no duplicate member rows
+});
+it("scopes the inbox from the rail and the toolbar, shows chips for a subset, and remembers the scope",async()=>{
+ vi.mocked(api.getFleet).mockResolvedValue(twoProjects());const first=mount();
+ await screen.findByRole("button",{name:/^a · /});
+ fireEvent.click(screen.getByRole("button",{name:"Show only demo"}));
+ await waitFor(()=>expect(rowNames()).toEqual(["a"]));
+ expect(screen.getByRole("button",{name:"Show only demo"})).toHaveAttribute("aria-pressed","true");
+ expect(screen.queryByRole("button",{name:"Show only sessions with no project"})).toBeNull();      // all-projects view only
+ expect(JSON.parse(window.localStorage.getItem("forge-web.project-scope")!)).toEqual([PID]);
+ const picker=screen.getByRole("button",{name:/^Projects/});
+ fireEvent.click(picker);
+ const options=screen.getByRole("group",{name:"Visible projects"});
+ expect(within(options).getByRole("checkbox",{name:"demo"})).toBeDisabled();                   // the last checked box
+ fireEvent.click(within(options).getByRole("checkbox",{name:"other"}));
+ await waitFor(()=>expect(rowNames()).toEqual(["a","b"]));
+ expect(screen.getByText("Showing 2 projects.")).toBeInTheDocument();
+ expect(document.querySelectorAll(".fi-chips .fi-chip")).toHaveLength(2);
+ first.unmount();mount();
+ await waitFor(()=>expect(rowNames()).toEqual(["a","b"]));
+ fireEvent.click(screen.getByRole("button",{name:/^Projects/}));
+ fireEvent.click(within(screen.getByRole("group",{name:"Visible projects"})).getByRole("button",{name:/^All projects/}));
+ await waitFor(()=>expect(rowNames()).toEqual(["a","b","c"]));
+ expect(screen.getByRole("button",{name:"All projects 3",expanded:false})).toBeInTheDocument();
+ expect(window.localStorage.getItem("forge-web.project-scope")).toBe("null");
+});
+it("the No project row scopes the inbox to sessions without a project (D5) and is never a launch choice",async()=>{
+ vi.mocked(api.getFleet).mockResolvedValue(twoProjects());mount();
+ await screen.findByRole("button",{name:/^c · /});
+ fireEvent.click(screen.getByRole("button",{name:"Show only sessions with no project"}));
+ await waitFor(()=>expect(rowNames()).toEqual(["c"]));
+ await openSpawn();
+ expect(screen.getAllByRole("option").map(o=>o.textContent)).not.toContain(expect.stringMatching(/No project/));
+ fireEvent.click(screen.getByRole("button",{name:/^Projects/}));
+ expect(within(screen.getByRole("group",{name:"Visible projects"})).queryByRole("checkbox",{name:/No project/})).toBeNull();
+});
+it("drops a deleted project from the saved scope on load",async()=>{
+ window.localStorage.setItem("forge-web.project-scope",JSON.stringify(["p-dddddddddddd",QID]));
+ vi.mocked(api.getFleet).mockResolvedValue(twoProjects());mount();
+ await waitFor(()=>expect(rowNames()).toEqual(["b"]));
+ await waitFor(()=>expect(JSON.parse(window.localStorage.getItem("forge-web.project-scope")!)).toEqual([QID]));
+});
+it("a scope change resets the filter, and a selection that leaves the scope moves to the first visible row, keeping its draft (D9)",async()=>{
+ vi.mocked(api.getFleet).mockResolvedValue(twoProjects());mount();
+ fireEvent.click(await screen.findByRole("button",{name:/^c · /}));
+ fireEvent.change(await screen.findByLabelText("message"),{target:{value:"draft for c"}});
+ fireEvent.click(screen.getByRole("button",{name:/^Needs you/}));
+ fireEvent.click(screen.getByRole("button",{name:"Show only demo"}));
+ await waitFor(()=>expect(screen.getByRole("button",{name:/^a · /})).toHaveAttribute("aria-pressed","true"));
+ expect(screen.getByRole("button",{name:"All sessions"})).toHaveAttribute("aria-pressed","true");
+ fireEvent.click(rail().getByRole("button",{name:"All projects 3"}));
+ fireEvent.click(await screen.findByRole("button",{name:/^c · /}));
+ expect(await screen.findByLabelText("message")).toHaveValue("draft for c");
+});
+it("collapses and expands each panel independently, keeping the selection and the draft, and remembers it",async()=>{
+ const first=mount();
+ fireEvent.click(await screen.findByRole("button",{name:/^a · /}));
+ fireEvent.change(await screen.findByLabelText("message"),{target:{value:"kept"}});
+ const projects=screen.getByRole("button",{name:"Collapse Projects panel"});
+ expect(projects).toHaveAttribute("aria-expanded","true");
+ fireEvent.click(projects);
+ expect(screen.getByRole("button",{name:"Expand Projects panel"})).toHaveAttribute("aria-expanded","false");
+ expect(document.getElementById("forge-project-panel")).not.toBeVisible();
+ expect(screen.getByRole("button",{name:/^a · /})).toBeVisible();
+ fireEvent.click(screen.getByRole("button",{name:"Collapse Sessions panel"}));
+ expect(document.getElementById("forge-inbox-panel")).not.toBeVisible();
+ expect(screen.queryByRole("button",{name:"New session"})).toBeNull();                       // hidden with its panel
+ expect(screen.getByLabelText("message")).toHaveValue("kept");
+ expect(JSON.parse(window.localStorage.getItem("forge-web.collapsed-panels")!)).toEqual({projects:true,sessions:true});
+ first.unmount();mount();
+ expect(await screen.findByRole("button",{name:"Expand Sessions panel"})).toBeInTheDocument();
+ fireEvent.click(screen.getByRole("button",{name:"Expand Sessions panel"}));
+ fireEvent.click(screen.getByRole("button",{name:"Expand Projects panel"}));
+ await waitFor(()=>expect(screen.getByRole("button",{name:/^a · /})).toHaveAttribute("aria-pressed","true"));
+ expect(screen.getByLabelText("message")).toHaveValue("kept");
+});
+it("with no live session and Sessions collapsed, the launch form is still one control away (D7, D10)",async()=>{
+ window.localStorage.setItem("forge-web.collapsed-panels",JSON.stringify({projects:false,sessions:true}));
+ const empty=fleet();empty.sessions=[];vi.mocked(api.getFleet).mockResolvedValue(empty);
+ mount();
+ fireEvent.click(await screen.findByRole("button",{name:"Expand Sessions to start a session"}));
+ expect(screen.getByRole("button",{name:"Collapse Sessions panel"})).toHaveAttribute("aria-expanded","true");
+ expect(await screen.findByRole("button",{name:"Start session"})).toBeVisible();
+ expect(screen.queryByRole("button",{name:"Expand Sessions to start a session"})).toBeNull();
+});
+it("Stop is on the selected row and requests a stop for that exact session after a rapid selection change",async()=>{
+ vi.mocked(api.postAction).mockResolvedValue({...receipt("exited"),action:"stop",session_key:"b",summary:"Stop REQUESTED for b."});
+ mount();
+ fireEvent.click(await screen.findByRole("button",{name:/^a · /}));
+ expect(screen.getAllByRole("button",{name:/^Request stop for/})).toHaveLength(1);
+ fireEvent.click(screen.getByRole("button",{name:/^b · /}));
+ fireEvent.click(screen.getByRole("button",{name:"Request stop for b"}));
+ await waitFor(()=>expect(api.postAction).toHaveBeenCalledWith("b","stop",expect.objectContaining({control:"stop"})));
+ expect(screen.getByText("Stop requested for b.")).toBeInTheDocument();
+ expect(await screen.findByText("Stop REQUESTED for b.")).toBeInTheDocument();
+ expect(screen.queryByRole("button",{name:"Stop"})).toBeNull();                              // nothing in the header
+});
+it("Send and next never jumps to a session outside the scope",async()=>{
+ const f=twoProjects();f.sessions=f.sessions.map(c=>({...c,open_ask_count:1}));vi.mocked(api.getFleet).mockResolvedValue(f);
+ vi.mocked(api.getSession).mockImplementation(async key=>({...detail(key),asks:[{...theAsk,object_key:`k-${key}`,ask_id:`ask-${key}`}]}));
+ mount();await screen.findByRole("button",{name:/^a · /});
+ fireEvent.click(screen.getByRole("button",{name:"Show only demo"}));
+ fireEvent.click(await screen.findByRole("button",{name:/^a · /}));
+ await screen.findByText(/Plain message/);
+ expect(screen.getByRole("button",{name:"Send"})).toBeInTheDocument();                       // b and c are out of scope
+});
+it("shows a project's own test sessions once disclosed, and only those, bringing the parent into scope",async()=>{
+ const f=twoProjects();
+ const t=(key:string)=>({...detail(key),identity:{...detail(key).identity,root:"/private/tmp/"+key,ephemeral:true,parent_session:"a"},attention_count:0,open_ask_count:0,partial_startup:false,pane_count:5});
+ f.sessions=[...f.sessions,t("vfy-cc"),t("fbid1-9")];
+ f.projects.items[0]!.members.push({session_key:"vfy-cc",location:"worktree",source:"repo"});
+ f.projects.unassigned_tests=["fbid1-9"];
+ vi.mocked(api.getFleet).mockResolvedValue(f);mount();
+ await screen.findByRole("button",{name:/^a · /});
+ fireEvent.click(screen.getByRole("button",{name:"Show only other"}));
+ await waitFor(()=>expect(rowNames()).toEqual(["b"]));
+ fireEvent.click(screen.getByRole("button",{name:"Test sessions (1)"}));
+ await waitFor(()=>expect(rowNames()).toEqual(["a","b","vfy-cc"]));
+ expect(screen.getByRole("button",{name:/^vfy-cc · /})).toHaveTextContent(/demo.*Test/);
+ expect(screen.queryByRole("button",{name:/^fbid1-9 · /})).toBeNull();
+ expect(screen.getByRole("button",{name:"Test sessions (1)"})).toHaveAttribute("aria-pressed","true");
+});
+it("Save as project opens the shared editor prefilled from the suggestion, and Manage projects loads the session's project (D6)",async()=>{
+ vi.mocked(api.getFleet).mockResolvedValue(twoProjects());
+ const spy=vi.spyOn(api,"listDirectory").mockResolvedValue({path:"/loose",parent:"/",in_git:true,repo_toplevel:"/loose",project:null,entries:[],truncated:false,skipped:0,shortcuts:[]});
+ mount();
+ fireEvent.click(await screen.findByRole("button",{name:/^c · /}));
+ fireEvent.click(await screen.findByRole("button",{name:"Save as project"}));
+ const dialog=await screen.findByRole("dialog",{name:"Manage projects"});
+ expect(within(dialog).getByRole("heading",{name:"Add project"})).toBeInTheDocument();
+ expect(within(dialog).getByLabelText("Project name")).toHaveValue("loose");
+ expect(dialog.querySelector(".fi-folder-path")).toHaveTextContent("/loose");
+ expect(within(dialog).getByRole("group",{name:"Folder browser"})).toBeInTheDocument();          // D2: the server folder browser
+ expect(within(dialog).queryByRole("heading",{name:"Session assignments"})).toBeNull();
+ fireEvent.click(within(dialog).getByRole("button",{name:"Close Manage projects"}));
+ await waitFor(()=>expect(screen.queryByRole("dialog",{name:"Manage projects"})).toBeNull());
+ fireEvent.click(screen.getByRole("button",{name:/^b · /}));
+ await waitFor(()=>expect(screen.queryByRole("button",{name:"Save as project"})).toBeNull());  // b has a project
+ fireEvent.click(screen.getByRole("button",{name:"Manage projects"}));
+ const manager=await screen.findByRole("dialog",{name:"Manage projects"});
+ expect(within(manager).getByRole("button",{name:/^other/})).toHaveAttribute("aria-pressed","true");
+ expect(within(manager).getByLabelText("Project name")).toHaveValue("other");
+ fireEvent.click(within(manager).getByRole("button",{name:"Close Manage projects"}));
+ await waitFor(()=>expect(screen.getByRole("button",{name:"Manage projects"})).toHaveFocus());
+ spy.mockRestore();
 });

@@ -14,20 +14,17 @@ interface Props {
   receipt?: OperationReceipt;
   error?: string;
   recovery?: ReactNode;
-  /** Forced open while no session is live; otherwise the owner opens and closes it. */
-  open: boolean;
-  forced: boolean;
-  onToggle: (open: boolean) => void;
 }
 
-/** "Start a new session" (plan §3.7). One component, rendered in one place at a time. A session
- * is always started in a saved project; the receipt summary carries the C9/C11 report in full. */
-export default function SpawnForm({ snapshot, projectId, onProject, name, onName, busy, onStart, receipt, error, recovery,
-  open, forced, onToggle }: Props) {
+/** "Start a new session" (plan §3.7), shown in the popover anchored to New session in the
+ * Sessions header (D7). A session is always started in a saved project; the receipt summary
+ * carries the C9/C11 report in full. */
+export default function SpawnForm({ snapshot, projectId, onProject, name, onName, busy, onStart, receipt, error, recovery }: Props) {
   const items = snapshot?.projects?.items ?? [];
   const chosen = items.find((p) => p.id === projectId);
-  const body = (
-    <>
+  return (
+    <section className="spawn" aria-label="Start a new session">
+      <h2 className="spawn-title">Start a new session</h2>
       {items.length === 0 ? <p className="spawn-none">Add a project first.</p> : (
         <label>Project <select aria-label="Spawn project" value={projectId} onChange={(e) => onProject(e.target.value)}>
           {items.map((p) => (
@@ -41,20 +38,6 @@ export default function SpawnForm({ snapshot, projectId, onProject, name, onName
       <button disabled={!snapshot?.mutations_enabled || !chosen || !chosen.launchable || busy} onClick={onStart}>Start session</button>
       {receipt && <Receipt receipt={receipt} />}
       {error && <p role="alert">{error}</p>}{recovery}
-    </>
-  );
-  if (forced) {
-    return (
-      <section className="spawn spawn-main" aria-label="Start a new session">
-        <h2>Start a new session</h2>
-        {body}
-      </section>
-    );
-  }
-  return (
-    <details className="spawn" open={open} onToggle={(e) => onToggle((e.currentTarget as HTMLDetailsElement).open)}>
-      <summary>Start a new session</summary>
-      {body}
-    </details>
+    </section>
   );
 }

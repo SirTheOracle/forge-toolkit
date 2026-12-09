@@ -7,6 +7,20 @@ repository registry: `bin/forge` rewrites that registry's alias and path on ever
     { "schema": "cc-projects/1", "seeded_at": "...",
       "projects": [ {"id", "name", "directory", "repo_id", "origin", "created_at"} ] }
 
+MANUAL ASSIGNMENTS LIVE IN A SIBLING FILE, `<stem>.assignments.json` beside this one (a scratch
+FORGE_WEB_PROJECTS_FILE therefore gets a scratch assignments file too):
+
+    { "schema": "cc-assignments/1",
+      "assignments": [ {"session_key", "project_id", "session_name", "assigned_at"} ] }
+
+so an OLDER build, which rewrites this file with schema/seeded_at/projects only, can never drop
+them, and this file's schema and bytes are unchanged. Both files are written under the same
+flock (`<projects file>.lock`; the sidecar has no lock of its own). An absent assignments file is
+"no overrides"; an unreadable or malformed one is ignored (repository matching applies), never
+written over, and assignment writes are refused with `assignment_store_unavailable`. `delete`
+replaces the projects file and then the sidecar: a crash between the two leaves overrides that
+name a deleted project, which `view()` ignores and prune removes once their sessions end.
+
 Writes follow the registry_write discipline: flock(<file>.lock) -> re-read under the lock ->
 mutate -> <file>.tmp.<pid> -> fsync -> re-parse -> os.replace. Reads are cached on
 (st_ino, st_size, st_mtime_ns), one stat per tick.
@@ -15,9 +29,15 @@ States: "ok"; "unseeded" (file absent); "unavailable" (malformed JSON, > 1 MiB, 
 schema, or an invalid record). An unavailable file is never written, never seeded over, and
 every project write is refused with `project_store_unavailable`.
 
-MEMBERSHIP IS NEVER STORED. `assign()` maps every live session, every tick, to the project
-whose effective repository id equals the session's (repo_identity); a terminal-started session
-in a project's repository therefore joins it without anyone registering it.
+MEMBERSHIP IS COMPUTED, EXCEPT FOR MANUAL OVERRIDES. `view()` maps every live session, every
+tick: an operator assignment (keyed by the session's server-issued handle, which is
+deterministic per incarnation and changes when a name or tmux id is reused) wins; otherwise
+`assign()` picks the project whose effective repository id equals the session's
+(repo_identity), so a terminal-started session in a project's repository joins it without anyone
+registering it. A test session that matches nothing is tried once more through the checkout its
+producer stamped (FORGE_PARENT_ROOT). Overrides are pruned only from a confirmed inventory
+(collector); removing a project removes the overrides that point at it, and an override naming
+a project that no longer exists is ignored.
 
 SEEDING RUNS ONCE, AGAINST AN ABSENT FILE ONLY, so a deleted project can never reappear.
 Removing the file by hand is the documented way to seed again.
@@ -40,12 +60,15 @@ from typing import Any, Iterable
 from . import ephemeral, repo_identity
 
 SCHEMA = "cc-projects/1"
+ASSIGN_SCHEMA = "cc-assignments/1"
 FILE_MAX = 1 << 20
 NAME_MAX = 80
 DIRECTORY_MAX = 4096
 ID_RE = re.compile(r"^p-[0-9a-f]{12}$")
 ORIGINS = ("seed", "user")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+#: models.HANDLE_RE restricted to session handles.
+_SESSION_KEY = re.compile(r"^s-[0-9a-f]{8,64}$")
 
 log = logging.getLogger("forge_web.projects")
 
@@ -59,8 +82,34 @@ def projects_path(env: dict[str, str] | None = None) -> Path:
     return Path(env.get("HOME", "~")).expanduser() / ".config" / "forge" / "command-center-projects.json"
 
 
+def assignments_path(projects_file: Path) -> Path:
+    """`command-center-projects.json` -> `command-center-projects.assignments.json`, beside it."""
+    projects_file = Path(projects_file)
+    return projects_file.with_name(projects_file.stem + ".assignments.json")
+
+
 def _now_iso() -> str:
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _parse_assignments(raw: bytes) -> tuple[str, dict[str, dict[str, str]], str]:
+    """(state, {session_key: record}, detail)."""
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        return "unavailable", {}, "assignments file is not valid JSON: %s" % exc
+    if (not isinstance(data, dict) or data.get("schema") != ASSIGN_SCHEMA
+            or not isinstance(data.get("assignments"), list)):
+        return "unavailable", {}, "assignments file schema is not %s" % ASSIGN_SCHEMA
+    out: dict[str, dict[str, str]] = {}
+    for item in data["assignments"]:
+        if (not isinstance(item, dict)
+                or not isinstance(item.get("session_key"), str) or not _SESSION_KEY.match(item["session_key"])
+                or not isinstance(item.get("project_id"), str) or not ID_RE.match(item["project_id"])):
+            return "unavailable", {}, "assignments file has a malformed record"
+        out[item["session_key"]] = {k: str(item.get(k) or "")
+                                    for k in ("session_key", "project_id", "session_name", "assigned_at")}
+    return "ok", out, ""
 
 
 @dataclass(frozen=True)
@@ -143,8 +192,11 @@ def _parse(raw: bytes) -> tuple[str, list[ProjectRecord], str, str | None]:
 class ProjectStore:
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
+        self.assign_path = assignments_path(self.path)
         self._key: tuple[int, int, int] | None = None
         self._cached: tuple[str, list[ProjectRecord], str] = ("unseeded", [], "")
+        self._akey: tuple[int, int, int] | None = None
+        self._acached: tuple[str, dict[str, dict[str, str]], str] = ("ok", {}, "")
 
     # -- reads ---------------------------------------------------------------
 
@@ -186,6 +238,51 @@ class ProjectStore:
         if state != "ok":
             return None
         return next((r for r in records if r.id == project_id), None)
+
+    def load_assignments(self) -> tuple[str, dict[str, dict[str, str]], str]:
+        """(state, {session_key: record}, detail). An absent file is "ok" and empty: a store
+        written before assignments existed reads exactly as it did. One stat when unchanged."""
+        try:
+            st = os.stat(self.assign_path)
+        except FileNotFoundError:
+            self._akey = None
+            self._acached = ("ok", {}, "")
+            return self._acached
+        except OSError as exc:
+            self._akey = None
+            self._acached = ("unavailable", {}, "assignments file unreadable: %s" % exc)
+            return self._acached
+        key = (st.st_ino, st.st_size, st.st_mtime_ns)
+        if key == self._akey:
+            return self._acached
+        self._acached = self._reread_assignments()
+        self._akey = key
+        return self._acached
+
+    def assignments(self) -> dict[str, str]:
+        """Manual overrides, session handle -> project id. Empty unless BOTH files are ok: an
+        unavailable assignments file means "no overrides" (repository matching applies), never a
+        broken fleet."""
+        state, _records, _detail = self.load()
+        astate, entries, detail = self.load_assignments()
+        if state != "ok":
+            return {}
+        if astate != "ok":
+            log.warning("command-center assignments ignored: %s", detail)
+            return {}
+        return {k: v["project_id"] for k, v in entries.items()}
+
+    def _reread_assignments(self) -> tuple[str, dict[str, dict[str, str]], str]:
+        try:
+            with open(self.assign_path, "rb") as handle:
+                raw = handle.read(FILE_MAX + 1)
+        except FileNotFoundError:
+            return "ok", {}, ""
+        except OSError as exc:
+            return "unavailable", {}, "assignments file unreadable: %s" % exc
+        if len(raw) > FILE_MAX:
+            return "unavailable", {}, "assignments file above %d bytes; not parsed" % FILE_MAX
+        return _parse_assignments(raw)
 
     # -- writes --------------------------------------------------------------
 
@@ -235,9 +332,28 @@ class ProjectStore:
                 os.unlink(tmp)
         self._key = None
 
-    def create(self, name: Any, directory: Any, *, origin: str = "user") -> ProjectRecord:
-        """Validate (in the order of plan §3.6) and save. Raises ProjectError."""
-        clean_name = check_name(name)
+    def _write_assignments(self, entries: dict[str, dict[str, str]]) -> None:
+        """Same discipline as _write; called under self._locked() only."""
+        body = {"schema": ASSIGN_SCHEMA, "assignments": [entries[k] for k in sorted(entries)]}
+        payload = (json.dumps(body, indent=2) + "\n").encode("utf-8")
+        tmp = "%s.tmp.%d" % (self.assign_path, os.getpid())
+        try:
+            with open(tmp, "wb") as handle:
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+            with open(tmp, "rb") as handle:
+                if _parse_assignments(handle.read())[0] != "ok":
+                    raise ProjectError("project_store_unavailable", "re-parse of the new assignments file failed")
+            os.replace(tmp, self.assign_path)
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(tmp)
+        self._akey = None
+
+    @staticmethod
+    def _check_folder(directory: Any) -> tuple[str, str]:
+        """(realpath, repo id) of a nominated folder, or ProjectError (plan §3.6 order)."""
         text = check_directory_text(directory)
         real = os.path.realpath(text)
         if not os.path.exists(real):
@@ -247,28 +363,69 @@ class ProjectStore:
         ident = repo_identity.resolve(real, fresh=True)
         if ident.repo_id is None:
             raise ProjectError("not_a_git_repository", not_git_detail(real))
+        return real, ident.repo_id
+
+    @staticmethod
+    def _refuse_duplicates(others: list[ProjectRecord], clean_name: str, repo_id: str | None) -> None:
+        if any(r.name.casefold() == clean_name.casefold() for r in others):
+            raise ProjectError("name_taken", "a project named %s already exists" % clean_name)
+        if repo_id is None:                                   # folder unchanged: nothing new to collide
+            return
+        holder = next((r for r in others if effective_repo_id(r) == repo_id), None)
+        if holder is not None:
+            raise ProjectError("project_exists", "project %s already covers this repository (%s)"
+                               % (holder.name, holder.directory))
+
+    def create(self, name: Any, directory: Any, *, origin: str = "user") -> ProjectRecord:
+        """Validate (in the order of plan §3.6) and save. Raises ProjectError."""
+        clean_name = check_name(name)
+        real, repo_id = self._check_folder(directory)
         with self._locked():
             state, records, detail, seeded, _exists = self._reread()
             if state == "unavailable":
                 raise ProjectError("project_store_unavailable", detail)
-            if any(r.name.casefold() == clean_name.casefold() for r in records):
-                raise ProjectError("name_taken", "a project named %s already exists" % clean_name)
-            holder = next((r for r in records if effective_repo_id(r) == ident.repo_id), None)
-            if holder is not None:
-                raise ProjectError("project_exists", "project %s already covers this repository (%s)"
-                                   % (holder.name, holder.directory))
+            self._refuse_duplicates(records, clean_name, repo_id)
             taken = {r.id for r in records}
             new_id = "p-" + secrets.token_hex(6)
             while new_id in taken:
                 new_id = "p-" + secrets.token_hex(6)
-            record = ProjectRecord(id=new_id, name=clean_name, directory=real, repo_id=ident.repo_id,
+            record = ProjectRecord(id=new_id, name=clean_name, directory=real, repo_id=repo_id,
                                    origin=origin, created_at=_now_iso())
             self._write([*records, record], seeded)
             return record
 
+    def update(self, project_id: str, name: Any, directory: Any) -> ProjectRecord:
+        """Rename and/or re-point a project, under the lock. `id`, `origin` and `created_at` are
+        kept (and the file's `seeded_at`); create's checks run with this project excluded from
+        the duplicate checks. Only a CHANGED folder is re-validated, so a project whose folder is
+        missing (listed with a launch blocker) can still be renamed. A folder change may change
+        the repository (launch.py re-checks)."""
+        clean_name = check_name(name)
+        text = check_directory_text(directory)
+        with self._locked():
+            state, records, detail, seeded, _exists = self._reread()
+            if state == "unavailable":
+                raise ProjectError("project_store_unavailable", detail)
+            prior = next((r for r in records if r.id == project_id), None)
+            if prior is None:
+                raise ProjectError("unknown_project", "no project %s" % project_id)
+            others = [r for r in records if r.id != project_id]
+            if text == prior.directory:
+                real, repo_id = prior.directory, prior.repo_id
+                self._refuse_duplicates(others, clean_name, None)
+            else:
+                real, repo_id = self._check_folder(text)
+                self._refuse_duplicates(others, clean_name, repo_id)
+            record = ProjectRecord(id=prior.id, name=clean_name, directory=real, repo_id=repo_id,
+                                   origin=prior.origin, created_at=prior.created_at)
+            self._write([record if r.id == project_id else r for r in records], seeded)
+            return record
+
     def delete(self, project_id: str) -> ProjectRecord:
-        """Remove the saved entry and NOTHING else: no child process, and no filesystem change
-        outside this file, its lock and its temp file."""
+        """Remove the saved entry, and the manual assignments that point at it, and NOTHING
+        else: no child process, and no filesystem change outside the two files, their lock and
+        their temp files. A failed assignments write is logged, not raised: view() ignores an
+        override naming a project that no longer exists."""
         with self._locked():
             state, records, detail, seeded, _exists = self._reread()
             if state == "unavailable":
@@ -277,7 +434,63 @@ class ProjectStore:
             if victim is None:
                 raise ProjectError("unknown_project", "no project %s" % project_id)
             self._write([r for r in records if r.id != project_id], seeded)
+            astate, entries, _adetail = self._reread_assignments()
+            if astate == "ok":
+                keep = {k: v for k, v in entries.items() if v["project_id"] != project_id}
+                if len(keep) != len(entries):
+                    try:
+                        self._write_assignments(keep)
+                    except (OSError, ProjectError) as exc:
+                        log.warning("assignments to deleted project %s not pruned: %s", project_id, exc)
             return victim
+
+    def set_assignment(self, session_key: str, project_id: str, *, session_name: str = "") -> None:
+        """Manual membership for one live session incarnation (the caller validates the handle
+        against the confirmed inventory)."""
+        if not _SESSION_KEY.match(session_key or ""):
+            raise ProjectError("unknown_session", "no live session for handle %s" % session_key)
+        with self._locked():
+            state, records, detail, _seeded, _exists = self._reread()
+            if state == "unavailable":
+                raise ProjectError("project_store_unavailable", detail)
+            if not any(r.id == project_id for r in records):
+                raise ProjectError("unknown_project", "no project %s" % project_id)
+            astate, entries, adetail = self._reread_assignments()
+            if astate == "unavailable":
+                raise ProjectError("assignment_store_unavailable", adetail)
+            entries[session_key] = {"session_key": session_key, "project_id": project_id,
+                                    "session_name": session_name, "assigned_at": _now_iso()}
+            self._write_assignments(entries)
+
+    def clear_assignment(self, session_key: str) -> bool:
+        """Back to repository matching. False (and no write) when there was no override."""
+        with self._locked():
+            astate, entries, adetail = self._reread_assignments()
+            if astate == "unavailable":
+                raise ProjectError("assignment_store_unavailable", adetail)
+            if session_key not in entries:
+                return False
+            del entries[session_key]
+            self._write_assignments(entries)
+            return True
+
+    def prune_assignments(self, live_keys: Iterable[str]) -> int:
+        """Drop overrides whose session is absent from a CONFIRMED inventory (the caller's
+        guarantee). Never writes over an unavailable file, and writes nothing when nothing is
+        stale."""
+        live = set(live_keys)
+        astate, entries, _detail = self.load_assignments()      # stat-cached, no lock: usually a no-op
+        if astate != "ok" or all(k in live for k in entries):
+            return 0
+        with self._locked():
+            astate, entries, _detail = self._reread_assignments()
+            if astate != "ok":
+                return 0
+            keep = {k: v for k, v in entries.items() if k in live}
+            dropped = len(entries) - len(keep)
+            if dropped:
+                self._write_assignments(keep)
+            return dropped
 
     def seed_once(self, sessions: Iterable[Any]) -> int | None:
         """One-time migration from live sessions (fleet order). Returns the number of projects
@@ -365,9 +578,11 @@ def suggestion(session_root: str) -> tuple[str | None, str | None]:
 
 
 def view(state: str, detail: str, records: list[ProjectRecord],
-         sessions: list[tuple[str, str]]) -> dict[str, Any]:
+         sessions: list[tuple[str, str]], *, assignments: dict[str, str] | None = None,
+         parents: dict[str, str] | None = None) -> dict[str, Any]:
     """The ProjectsView wire shape as a plain dict. `sessions` is [(session handle, root)] in
-    fleet order. Pure apart from stat/.git reads."""
+    fleet order; `assignments` the store's manual overrides; `parents` the stamped parent
+    checkout of test sessions (handle -> FORGE_PARENT_ROOT). Pure apart from stat/.git reads."""
     items = []
     by_id: dict[str, dict[str, Any]] = {}
     for record in (records if state == "ok" else []):
@@ -378,15 +593,28 @@ def view(state: str, detail: str, records: list[ProjectRecord],
         items.append(entry)
         by_id[record.id] = entry
     unassigned = []
+    unassigned_tests = []
     live_records = records if state == "ok" else []
+    manual = assignments or {}
+    parent_roots = parents or {}
     for key, root in sessions:
-        owner = assign(root, live_records)
+        test = ephemeral.is_ephemeral_root(root)
+        source = "manual"
+        owner = manual.get(key)
+        if owner not in by_id:
+            source = "repo"
+            owner = assign(root, live_records)
+            if owner is None and test and parent_roots.get(key):
+                owner = assign(parent_roots[key], live_records)
         if owner is not None and owner in by_id:
-            by_id[owner]["members"].append({"session_key": key, "location": location(root) or "other"})
+            by_id[owner]["members"].append({"session_key": key, "location": location(root) or "other",
+                                            "source": source})
             continue
-        if ephemeral.is_ephemeral_root(root):
-            continue                                      # never offered as "save as project"
+        if test:
+            unassigned_tests.append(key)                  # never offered as "save as project"
+            continue
         name, directory = suggestion(root)
         unassigned.append({"session_key": key, "in_git": directory is not None,
                            "suggested_name": name, "suggested_directory": directory})
-    return {"state": state, "detail": detail, "items": items, "unassigned": unassigned}
+    return {"state": state, "detail": detail, "items": items, "unassigned": unassigned,
+            "unassigned_tests": unassigned_tests}

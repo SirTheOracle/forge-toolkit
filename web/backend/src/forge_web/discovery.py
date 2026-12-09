@@ -190,6 +190,33 @@ def list_sessions(cfg: Config, *, timeout_s: float = TMUX_TIMEOUT_S) -> tuple[li
     return sessions, "ok", ""
 
 
+#: Test provenance stamped by the producer at `tmux new-session -e ...` (D3).
+PARENT_VARS = ("FORGE_PARENT_ROOT", "FORGE_PARENT_SESSION")
+
+
+def session_parent(cfg: Config, session_id: str, *,
+                   timeout_s: float = TMUX_TIMEOUT_S) -> tuple[str | None, str | None] | None:
+    """(realpath of FORGE_PARENT_ROOT, FORGE_PARENT_SESSION) from one session's tmux
+    environment; (None, None) when the session is unstamped; None when tmux could not be asked
+    (the caller retries next tick). Lines that are not NAME=value are ignored."""
+    try:
+        proc = subprocess.run(
+            [str(cfg.exe.tmux), "show-environment", "-t", session_id],
+            env=child_env(cfg), capture_output=True, text=True, timeout=timeout_s,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    if proc.returncode != 0:
+        return None
+    values: dict[str, str] = {}
+    for line in (proc.stdout or "").splitlines():
+        name, sep, value = line.partition("=")
+        if sep and name in PARENT_VARS and value:
+            values[name] = value
+    root = values.get("FORGE_PARENT_ROOT")
+    return (_realpath(root) if root else None), values.get("FORGE_PARENT_SESSION")
+
+
 def _pane_commands(cfg: Config) -> dict[str, list[tuple[int, str, str]]] | None:
     try:
         proc = subprocess.run(

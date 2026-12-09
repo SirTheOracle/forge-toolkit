@@ -31,6 +31,9 @@ export interface SessionIdentity {
   has_dev: boolean;
   /** Rooted in a system temp location (a test fixture); hidden from the fleet by default. */
   ephemeral?: boolean;
+  /** Test provenance stamped by its producer (FORGE_PARENT_ROOT / FORGE_PARENT_SESSION). */
+  parent_root?: string | null;
+  parent_session?: string | null;
 }
 
 export interface PendingEntry {
@@ -190,17 +193,12 @@ export interface SessionCard {
   pane_context?: PaneContext[];
 }
 
-export interface RootNotice {
-  root: string;
-  label: string;
-  detail: string;
-  board_items: BoardItem[];
-}
-
 /** A live session in a project's repository (its directory or a linked worktree). */
 export interface ProjectMember {
   session_key: string;
   location: "root" | "worktree" | "other";
+  /** "manual": assigned in Manage projects (this live incarnation); "repo": matched by repository. */
+  source?: "manual" | "repo";
 }
 
 /** A saved Command Center project: a name and an existing git directory. */
@@ -227,6 +225,8 @@ export interface ProjectsView {
   detail: string;
   items: ProjectView[];
   unassigned: UnassignedSession[];
+  /** Test sessions with no proven parent project. */
+  unassigned_tests?: string[];
 }
 
 /** One subfolder in the folder browser. Directory names only — never files. */
@@ -259,7 +259,6 @@ export interface FleetSnapshot {
   tmux_detail: string;
   board: BoardFreshness;
   sessions: SessionCard[];
-  root_notices: RootNotice[];
   projects: ProjectsView;
 }
 

@@ -196,6 +196,181 @@ def test_delete_removes_only_the_entry(store, base):
     assert excinfo.value.code == "unknown_project"
 
 
+# ── update and manual assignments (command-center-project-inbox) ─────────────
+
+KEY_A = "s-" + "a" * 32
+KEY_B = "s-" + "b" * 32
+
+
+def test_update_renames_and_repoints_keeping_id_origin_created_and_seeded_at(store, base):
+    store.seed_once([])                                          # writes seeded_at
+    seeded_at = json.loads(store.path.read_text())["seeded_at"]
+    alpha = repo(base / "alpha")
+    beta = repo(base / "beta")
+    record = store.create("alpha", str(alpha))
+    updated = store.update(record.id, "  Alpha Renamed ", str(beta))
+    assert (updated.id, updated.origin, updated.created_at) == (record.id, record.origin, record.created_at)
+    assert updated.name == "Alpha Renamed" and updated.directory == str(beta)
+    assert updated.repo_id == str(beta / ".git")
+    assert ProjectStore(store.path).get(record.id) == updated
+    assert json.loads(store.path.read_text())["seeded_at"] == seeded_at
+
+
+def test_update_excludes_itself_from_the_duplicate_checks(store, base):
+    alpha = repo(base / "alpha")
+    record = store.create("alpha", str(alpha))
+    assert store.update(record.id, "ALPHA", str(alpha)).name == "ALPHA"      # same project, new case
+
+
+def test_update_refuses_like_create(store, base):
+    alpha, beta = repo(base / "alpha"), repo(base / "beta")
+    (base / "plain").mkdir()
+    first = store.create("alpha", str(alpha))
+    store.create("beta", str(beta))
+    cases = [("beta", str(alpha), "name_taken"), ("alpha", str(beta), "project_exists"),
+             ("alpha", str(base / "missing"), "directory_not_found"),
+             ("alpha", str(base / "plain"), "not_a_git_repository"),
+             ("alpha", "relative", "invalid_directory"), ("", str(alpha), "invalid_name")]
+    for name, directory, code in cases:
+        with pytest.raises(ProjectError) as excinfo:
+            store.update(first.id, name, directory)
+        assert excinfo.value.code == code, (name, directory)
+    with pytest.raises(ProjectError) as excinfo:
+        store.update("p-" + "f" * 12, "x", str(alpha))
+    assert excinfo.value.code == "unknown_project"
+    assert store.get(first.id) == first
+
+
+def test_an_assignment_wins_over_the_repository_match_and_clearing_restores_it(store, base):
+    alpha, beta = repo(base / "alpha"), repo(base / "beta")
+    a = store.create("alpha", str(alpha))
+    b = store.create("beta", str(beta))
+    store.set_assignment(KEY_A, b.id)
+    assert store.assignments() == {KEY_A: b.id}
+    out = view("ok", "", store.load()[1], [(KEY_A, str(alpha))], assignments=store.assignments())
+    by_id = {i["id"]: i for i in out["items"]}
+    assert by_id[b.id]["members"] == [{"session_key": KEY_A, "location": "root", "source": "manual"}]
+    assert by_id[a.id]["members"] == []
+    assert store.clear_assignment(KEY_A) is True and store.clear_assignment(KEY_A) is False
+    out = view("ok", "", store.load()[1], [(KEY_A, str(alpha))], assignments=store.assignments())
+    assert {i["id"]: i for i in out["items"]}[a.id]["members"][0]["source"] == "repo"
+
+
+def test_an_assigned_unassigned_session_leaves_no_project(store, base):
+    plain = base / "plain"
+    plain.mkdir()
+    b = store.create("beta", str(repo(base / "beta")))
+    store.set_assignment(KEY_A, b.id)
+    out = view("ok", "", store.load()[1], [(KEY_A, str(plain))], assignments=store.assignments())
+    assert out["unassigned"] == [] and out["items"][0]["members"][0]["location"] == "other"
+
+
+def test_assignments_survive_a_restart_and_need_a_saved_project(store, base):
+    b = store.create("beta", str(repo(base / "beta")))
+    store.set_assignment(KEY_A, b.id)
+    assert ProjectStore(store.path).assignments() == {KEY_A: b.id}
+    with pytest.raises(ProjectError) as excinfo:
+        store.set_assignment(KEY_B, "p-" + "f" * 12)
+    assert excinfo.value.code == "unknown_project"
+    with pytest.raises(ProjectError) as excinfo:
+        store.set_assignment("not-a-handle", b.id)
+    assert excinfo.value.code == "unknown_session"
+
+
+def test_create_update_and_delete_keep_other_assignments_and_delete_drops_its_own(store, base):
+    a = store.create("alpha", str(repo(base / "alpha")))
+    b = store.create("beta", str(repo(base / "beta")))
+    store.set_assignment(KEY_A, a.id)
+    store.set_assignment(KEY_B, b.id)
+    store.create("gamma", str(repo(base / "gamma")))
+    store.update(b.id, "beta2", str(base / "beta"))
+    assert store.assignments() == {KEY_A: a.id, KEY_B: b.id}
+    store.delete(a.id)
+    assert store.assignments() == {KEY_B: b.id}
+
+
+def test_prune_drops_only_absent_sessions_and_writes_nothing_otherwise(store, base):
+    b = store.create("beta", str(repo(base / "beta")))
+    store.set_assignment(KEY_A, b.id)
+    store.set_assignment(KEY_B, b.id)
+    stamp = store.assign_path.stat().st_mtime_ns
+    assert store.prune_assignments([KEY_A, KEY_B]) == 0 and store.assign_path.stat().st_mtime_ns == stamp
+    assert store.prune_assignments([KEY_A]) == 1 and store.assignments() == {KEY_A: b.id}
+
+
+def test_an_old_file_without_assignments_loads_and_the_projects_file_never_carries_them(store, base):
+    store.path.parent.mkdir(parents=True)
+    store.path.write_text(json.dumps({"schema": "cc-projects/1", "seeded_at": "2026-12-01T00:00:00Z",
+                                      "projects": []}))
+    assert store.load()[0] == "ok" and store.assignments() == {}
+    b = store.create("beta", str(repo(base / "beta")))
+    store.set_assignment(KEY_A, b.id, session_name="forgeB")
+    body = json.loads(store.path.read_text())
+    assert set(body) == {"schema", "seeded_at", "projects"}                  # byte-compatible schema
+    side = json.loads(store.assign_path.read_text())
+    assert store.assign_path == store.path.with_name(store.path.stem + ".assignments.json")
+    assert side["schema"] == "cc-assignments/1"
+    assert [(e["session_key"], e["project_id"], e["session_name"]) for e in side["assignments"]] == [(KEY_A, b.id, "forgeB")]
+
+
+def test_an_older_build_rewriting_the_projects_file_keeps_the_assignments(store, base):
+    """Verification A18: an older build re-serialises only schema/seeded_at/projects."""
+    b = store.create("beta", str(repo(base / "beta")))
+    store.set_assignment(KEY_A, b.id)
+    body = json.loads(store.path.read_text())
+    store.path.write_text(json.dumps({k: body[k] for k in ("schema", "projects")}) + "\n")  # old-build write
+    assert ProjectStore(store.path).assignments() == {KEY_A: b.id}
+
+
+def test_an_assignment_naming_a_project_removed_elsewhere_is_ignored(store, base):
+    alpha = repo(base / "alpha")
+    a = store.create("alpha", str(alpha))
+    b = store.create("beta", str(repo(base / "beta")))
+    store.set_assignment(KEY_A, b.id)
+    body = json.loads(store.path.read_text())                                # an older build deletes beta
+    body["projects"] = [p for p in body["projects"] if p["id"] != b.id]
+    store.path.write_text(json.dumps(body) + "\n")
+    out = view("ok", "", store.load()[1], [(KEY_A, str(alpha))], assignments=store.assignments())
+    assert [(i["id"], i["members"][0]["source"]) for i in out["items"]] == [(a.id, "repo")]
+
+
+@pytest.mark.parametrize("bad", ["not json", json.dumps({"schema": "cc-assignments/1"}),
+                                 json.dumps({"schema": "cc-assignments/1", "assignments": [{"session_key": "s-1", "project_id": "p-aaaaaaaaaaaa"}]}),
+                                 json.dumps({"schema": "cc-assignments/1", "assignments": [{"session_key": "s-" + "a" * 32, "project_id": "nope"}]})])
+def test_a_malformed_assignments_file_is_ignored_never_written_and_leaves_projects_usable(store, base, bad):
+    b = store.create("beta", str(repo(base / "beta")))
+    store.assign_path.write_text(bad)
+    assert store.load()[0] == "ok" and store.assignments() == {}
+    assert store.prune_assignments([]) == 0
+    with pytest.raises(ProjectError) as excinfo:
+        store.set_assignment(KEY_A, b.id)
+    assert excinfo.value.code == "assignment_store_unavailable"            # not the projects store
+    with pytest.raises(ProjectError) as excinfo:
+        store.clear_assignment(KEY_A)
+    assert excinfo.value.code == "assignment_store_unavailable"
+    assert store.prune_assignments([KEY_B]) == 0
+    store.create("gamma", str(repo(base / "gamma")))                       # projects still writable
+    store.delete(b.id)
+    assert store.assign_path.read_text() == bad
+
+
+def test_delete_without_overrides_never_creates_the_sidecar(store, base):
+    b = store.create("beta", str(repo(base / "beta")))
+    store.delete(b.id)
+    assert not store.assign_path.exists()
+
+
+def test_a_project_whose_folder_is_gone_can_still_be_renamed_and_keeps_its_folder(store, base):
+    alpha = repo(base / "alpha")
+    record = store.create("alpha", str(alpha))
+    shutil.rmtree(alpha)
+    renamed = store.update(record.id, "alpha-old", record.directory)
+    assert (renamed.id, renamed.name, renamed.directory, renamed.repo_id) == (record.id, "alpha-old", record.directory, record.repo_id)
+    with pytest.raises(ProjectError) as excinfo:                           # a CHANGED folder is still validated
+        store.update(record.id, "alpha-old", str(base / "missing"))
+    assert excinfo.value.code == "directory_not_found"
+
+
 # ── seeding ──────────────────────────────────────────────────────────────────
 
 
@@ -386,9 +561,9 @@ def test_view_lists_members_in_fleet_order_with_locations(store, base):
     out = view("ok", "", store.load()[1], [("s-2", str(wt)), ("s-1", str(main))])
     (item,) = out["items"]
     assert item["id"] == record.id and item["launchable"] is True and item["launch_blocker"] == ""
-    assert item["members"] == [{"session_key": "s-2", "location": "worktree"},
-                               {"session_key": "s-1", "location": "root"}]
-    assert out["unassigned"] == []
+    assert item["members"] == [{"session_key": "s-2", "location": "worktree", "source": "repo"},
+                               {"session_key": "s-1", "location": "root", "source": "repo"}]
+    assert out["unassigned"] == [] and out["unassigned_tests"] == []
 
 
 def test_a_zero_session_project_is_listed(store, base):

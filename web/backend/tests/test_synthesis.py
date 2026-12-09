@@ -54,14 +54,17 @@ def test_ask_and_feed_directory_consumers_do_not_starve(project_root):
     assert {name:len(ids) for name,ids in found.items()} == {'forge-a':450,'forge-b':450}
 
 
-def test_live_root_sessionless_notice_does_not_claim_no_live_session(checkout, project_root):
+def test_a_sessionless_board_row_is_withheld_everywhere_not_shown_as_a_notice(checkout, project_root):
+    """A board row with no `session` is a data defect, never a displayed state (operator
+    decision: sessionless project evidence must not be possible to show at all). It is withheld
+    from the live session's own board_items (it is not that session's row) and there is no
+    separate notice surface left to carry it either — `FleetSnapshot` has no such field."""
     seed(project_root); c=collector(checkout)
     c._board={'hot':[{'condition':'NOTICE','root':str(project_root),'msg':'project notice'}]}
     c._publish(Inventory(sessions=[session(project_root)]))
-    notice=c.snapshot().fleet.root_notices[0]
-    assert 'Sessionless project evidence' in notice.detail
-    assert 'no live session' not in notice.detail
-    assert c.snapshot().fleet.sessions[0].board_items == []
+    fleet = c.snapshot().fleet
+    assert not hasattr(fleet, 'root_notices')
+    assert fleet.sessions[0].board_items == []
 
 
 def test_stale_source_cache_does_not_retain_absent_or_escaped_current_path(checkout, project_root, tmp_path):

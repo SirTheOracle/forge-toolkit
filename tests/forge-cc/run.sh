@@ -3,6 +3,9 @@
 # (hermetic FORGE_CC_PANE_META branches + a real-tmux structural role-gate test).
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+# D3 (command-center-project-inbox): every real-server tmux session this suite starts names the
+# checkout and tmux session that launched it, so the Command Center files it under its project.
+FORGE_PARENT_ENV=(-e "FORGE_PARENT_ROOT=$ROOT" -e "FORGE_PARENT_SESSION=$( [ -n "${TMUX:-}" ] && tmux display-message -p '#S' 2>/dev/null )")
 # Optional immutable baseline copy for before/after regression comparisons.
 FORGE="${FORGE_CC_FORGE_BIN:-$ROOT/bin/forge}"; HOOK="$ROOT/bin/forge-cc-hook"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/fc.XXXXXX")"; SESS="fctest-$$"
@@ -261,7 +264,7 @@ test ! -d "$N/.dev" && ok "hook inert in non-forge root (no .dev)" || bad "hook 
 echo "── forge-cc-hook: STRUCTURAL path on a real tmux session (NO FORGE_ROLE) ──"
 if command -v tmux >/dev/null 2>&1; then
   new_root h2
-  tmux new-session -d -s "$SESS" -c "$R"; tmux split-window -t "$SESS" -c "$R"   # pane 0 + 1
+  tmux new-session -d -s "$SESS" -c "$R" "${FORGE_PARENT_ENV[@]}"; tmux split-window -t "$SESS" -c "$R"   # pane 0 + 1
   p0=$(tmux list-panes -t "$SESS" -F '#{pane_index} #{pane_id}' | awk '$1==0{print $2}')
   p1=$(tmux list-panes -t "$SESS" -F '#{pane_index} #{pane_id}' | awk '$1==1{print $2}')
   printf '{"last_assistant_message":"done here"}' | env -u FORGE_ROLE -u TMUX_SESSION TMUX_PANE="$p0" "$HOOK" stop
@@ -283,7 +286,7 @@ if command -v tmux >/dev/null 2>&1; then
   tmux kill-session -t "$SESS" 2>/dev/null
   SOLO="$SESS-solo"
   rm -f "$R/.dev/attention/"stop.*.json "$R/.dev/attention/"wstop.*.json 2>/dev/null
-  tmux new-session -d -s "$SOLO" -c "$R"
+  tmux new-session -d -s "$SOLO" -c "$R" "${FORGE_PARENT_ENV[@]}"
   solo_p0=$(tmux display-message -p -t "$SOLO:.0" '#{pane_id}')
   printf '{"last_assistant_message":"solo done"}' | env -u FORGE_ROLE -u TMUX_SESSION TMUX_PANE="$solo_p0" "$HOOK" stop
   { ls "$R/.dev/attention/"wstop."$SOLO".p0.*.json >/dev/null 2>&1 && test ! -f "$R/.dev/attention/stop.$SOLO.json"; } \
@@ -1059,7 +1062,7 @@ if command -v tmux >/dev/null 2>&1; then
   RELSESS="fccrel-$$"
   mkdir -p "$R/.claude" "$R/.dev/proposals/p-rr" "$R/.dev/forge-tmp/callbacks"
   printf 'name: rr1\n' > "$R/.claude/forge-project.yml"
-  tmux new-session -d -s "$RELSESS" -x 200 -y 50 -c "$R"
+  tmux new-session -d -s "$RELSESS" -x 200 -y 50 -c "$R" "${FORGE_PARENT_ENV[@]}"
   tmux set-environment -t "$RELSESS" FORGE_LAYOUT 2
   RELINC="$(tmux display-message -p -t "$RELSESS" '#{session_created}')"
   printf 'entries:\n  - timestamp: "2026-07-11T00:00:01Z"\n    stage: coding\n    to: codex-a\n    session: %s\n    incarnation: %s\n    response: null\n' "$RELSESS" "$RELINC" > "$R/.dev/proposals/p-rr/forge-log.yml"
