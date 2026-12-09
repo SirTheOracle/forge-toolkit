@@ -30,7 +30,8 @@ from . import readers
 from . import panes
 from .ack import ack_scope
 from .config import Config, child_env
-from .discovery import Inventory, LiveSession, collect, label_for, list_sessions, spawn_roots, unowned_roots
+from .discovery import (Inventory, LiveSession, collect, label_for, list_sessions, session_parent, spawn_roots,
+                        unowned_roots)
 from .feed import FeedState, LogCursor, RoundRobin, attention_entries, events_to_entries, response_for_dispatch, current_session_reply, structured_entries
 from .handles import HandleTable
 from .models import (
@@ -106,6 +107,8 @@ class Collector:
         self._project_index = 0
         #: Per PHYSICAL session (root + identity_version): a recreated session gets a new index.
         self._orch: dict[str, orchestrator.ConversationIndex] = {}
+        #: Test-session provenance per PHYSICAL session: (parent root, parent session), read once.
+        self._parents: dict[str, tuple[str | None, str | None]] = {}
         self._last_success_mono: float | None = None
         self._snapshot = Snapshot(
             revision=0,
@@ -373,6 +376,7 @@ class Collector:
                 self.projects.seed_once(inventory.sessions)
             except (OSError, projects_lib.ProjectError) as exc:
                 projects_lib.log.warning("command-center projects not seeded: %s", exc)
+        self._refresh_parents(inventory.sessions)
         board = self._board or {}
         rows_by_root: dict[str, list[BoardItem]] = {}
         for key in ("hot", "active", "parked"):
@@ -502,6 +506,15 @@ class Collector:
 
         live_handles = {HandleTable.compute_key("session", None, s.root, s.identity_version)
                         for s in inventory.sessions}
+        # Manual assignments outlive a forge-web restart (handles are deterministic) but not their
+        # session. Pruned ONLY here, from a confirmed inventory (the unavailable branch returned
+        # above), never from `cards` (a budget-deferred session can be absent from them).
+        if (self.projects is not None and self.cfg.mutations_enabled_at_launch
+                and any(k not in live_handles for k in self.projects.assignments())):
+            try:
+                self.projects.prune_assignments(live_handles)
+            except (OSError, projects_lib.ProjectError) as exc:
+                projects_lib.log.warning("command-center assignments not pruned: %s", exc)
         self._last_reads = {k: v for k, v in self._last_reads.items() if k[0] in live_handles}
         self._log_cache = {k: v for k, v in self._log_cache.items() if k in live_handles}
         self._ask_cache = {k: v for k, v in self._ask_cache.items() if k in live_handles}
@@ -527,23 +540,40 @@ class Collector:
         )
 
     def _projects_view(self, cards: list[SessionCard], inventory: Inventory) -> ProjectsView:
-        """Saved projects with their live members (recomputed every publish, never stored),
-        and the folder-browser shortcut cache. File reads only; no subprocess."""
+        """Saved projects with their live members (recomputed every publish; only manual
+        overrides are stored), and the folder-browser shortcut cache. File reads only."""
         self._shortcut_roots = directories_lib.shortcut_roots(spawn_roots(inventory))
-        return self._build_projects([(c.identity.key, c.identity.root) for c in cards])
+        return self._build_projects(cards)
 
-    def _build_projects(self, sessions: list[tuple[str, str]]) -> ProjectsView:
+    def _build_projects(self, cards: list[SessionCard]) -> ProjectsView:
         if self.projects is None:
-            state, records, detail = "unavailable", [], "no project store is configured"
+            state, records, detail, assignments = "unavailable", [], "no project store is configured", {}
         else:
             state, records, detail = self.projects.load()
-        return ProjectsView.model_validate(projects_lib.view(state, detail, records, sessions))
+            assignments = self.projects.assignments()
+        sessions = [(c.identity.key, c.identity.root) for c in cards]
+        parents = {c.identity.key: c.identity.parent_root for c in cards if c.identity.parent_root}
+        return ProjectsView.model_validate(projects_lib.view(state, detail, records, sessions,
+                                                             assignments=assignments, parents=parents))
 
     def refresh_projects(self) -> None:
-        """After a project create/delete: rebuild `fleet.projects` IN PLACE from the cached
-        cards so the next GET reflects it. Reads only; no revision bump."""
+        """After a project or assignment write: rebuild `fleet.projects` IN PLACE from the
+        cached cards so the next GET reflects it. Reads only; no revision bump."""
         fleet = self._snapshot.fleet
-        fleet.projects = self._build_projects([(c.identity.key, c.identity.root) for c in fleet.sessions])
+        fleet.projects = self._build_projects(fleet.sessions)
+
+    def _refresh_parents(self, sessions: list[LiveSession]) -> None:
+        """D3 provenance, read ONCE per physical session and only for test (ephemeral) sessions,
+        so a regular fleet costs no extra tmux call. A failed probe is retried next tick."""
+        live = {s.root + s.identity_version for s in sessions}
+        self._parents = {k: v for k, v in self._parents.items() if k in live}
+        for session in sessions:
+            key = session.root + session.identity_version
+            if key in self._parents or not ephemeral_lib.is_ephemeral_root(session.root):
+                continue
+            found = session_parent(self.cfg, session.session_id)
+            if found is not None:
+                self._parents[key] = found
 
     def shortcuts(self) -> list[tuple[str, str, str | None]]:
         return list(self._shortcut_roots)
@@ -553,6 +583,7 @@ class Collector:
         *, refresh_feed: bool, fleet_roots: set[str], board: dict[str, Any],
     ) -> tuple[SessionIdentity, SessionCard, SessionDetailView, AckScope, dict[str, str]]:
         label, label_source, alias, repo_id = label_for(session.root, inventory.registry)
+        parent_root, parent_session = self._parents.get(session.root + session.identity_version, (None, None))
         key = self.handles.issue(
             "session", None, session.root, session.identity_version,
             payload={"name": session.name, "root": session.root,
@@ -563,6 +594,7 @@ class Collector:
             created=session.created, label=label, label_source=LabelSource(label_source),
             repo_alias=alias, repo_id=repo_id, has_dev=session.has_dev,
             ephemeral=ephemeral_lib.is_ephemeral_root(session.root),
+            parent_root=parent_root, parent_session=parent_session,
         )
 
         statuses: list[SourceStatus] = []

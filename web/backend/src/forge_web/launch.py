@@ -68,6 +68,8 @@ class LaunchSpec:
     project_id: str
     requested_name: str | None
     store: Any = field(compare=False, repr=False, default=None)
+    #: The repository id the operation lock was taken for (`"project:" + repo_id`). None = no pin.
+    repo_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -308,6 +310,9 @@ async def launch(runner, spec: LaunchSpec) -> LaunchResult:
     if ident.repo_id is None:
         return refused("No session was started: %s is no longer in a Git repository." % directory)
     common = ident.repo_id
+    if spec.repo_id is not None and common != spec.repo_id:
+        return refused("No session was started: project %s was moved to a different Git repository "
+                       "after this start was queued. Refresh and start it again." % record.name)
 
     # 2. fresh tmux inventory
     sessions, state, detail = await asyncio.to_thread(_inventory, runner.cfg)

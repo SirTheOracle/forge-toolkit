@@ -13,10 +13,13 @@ from fastapi.testclient import TestClient
 
 from forge_web import ephemeral
 from forge_web.app import create_app
-from forge_web.discovery import LiveSession
+from forge_web.collector import Collector
+from forge_web.discovery import Inventory, LiveSession, session_parent
+from forge_web.handles import HandleTable
 from forge_web.projects import ProjectStore, view
+from forge_web.sampler import BoardSampler
 
-from test_projects import repo
+from test_projects import repo, worktree
 
 
 @pytest.fixture
@@ -119,3 +122,122 @@ def test_the_collector_flags_a_temp_rooted_session_and_not_a_normal_one(checkout
         # Hiding is the client's job: the session detail and the fleet still serve it.
         assert client.get("/api/sessions/%s" % temp_key).status_code == 200
         assert temp_key not in {u["session_key"] for u in fleet["projects"]["unassigned"]}
+        assert fleet["projects"]["unassigned_tests"] == [temp_key]
+
+
+# ── test-session parents (command-center-project-inbox, D3) ──────────────────
+
+
+def test_a_temp_rooted_linked_worktree_of_a_saved_repo_is_a_member_not_an_unassigned_test(tmp_path, fake_temp):
+    main = repo(tmp_path / "alpha")
+    wt = worktree(main, fake_temp / "vfy-cc", "vfy")
+    store = ProjectStore(tmp_path / "p.json")
+    record = store.create("alpha", str(main))
+    out = view("ok", "", store.load()[1], [("s-wt", str(wt))])
+    assert out["items"][0]["members"] == [{"session_key": "s-wt", "location": "worktree", "source": "repo"}]
+    assert out["unassigned_tests"] == [] and out["unassigned"] == [] and out["items"][0]["id"] == record.id
+
+
+def test_a_stamped_test_session_joins_its_parent_project_and_an_unstamped_one_is_an_unassigned_test(tmp_path, fake_temp):
+    main = repo(tmp_path / "forge-toolkit")
+    store = ProjectStore(tmp_path / "p.json")
+    store.create("forge-toolkit", str(main))
+    stamped = repo(fake_temp / "fbid.1" / "rootA")                # its own fresh `git init`
+    legacy = repo(fake_temp / "fbid.2" / "rootA")
+    out = view("ok", "", store.load()[1], [("s-new", str(stamped)), ("s-old", str(legacy))],
+               parents={"s-new": str(main)})
+    assert [m["session_key"] for m in out["items"][0]["members"]] == ["s-new"]
+    assert out["unassigned_tests"] == ["s-old"] and out["unassigned"] == []
+
+
+def test_a_stamped_parent_never_moves_a_regular_session(tmp_path, fake_temp):
+    main = repo(tmp_path / "alpha")
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    store = ProjectStore(tmp_path / "p.json")
+    store.create("alpha", str(main))
+    out = view("ok", "", store.load()[1], [("s-reg", str(plain))], parents={"s-reg": str(main)})
+    assert out["items"][0]["members"] == [] and [u["session_key"] for u in out["unassigned"]] == ["s-reg"]
+
+
+_ENV_TMUX = """#!/bin/bash
+if [ "$1" = "show-environment" ]; then
+  printf '%s\\n' "$3" >> "$FAKE_TMUX_PROBES"
+  if [ "$3" = '$7' ]; then printf 'FORGE_LAYOUT=2\\n-FORGE_GONE\\nFORGE_PARENT_ROOT=%s\\nFORGE_PARENT_SESSION=forgetoolkit\\n' "$FAKE_PARENT"; fi
+  exit 0
+fi
+[ -f "${FAKE_TMUX_TSV:-/nonexistent}" ] && cat "$FAKE_TMUX_TSV"
+exit "${FAKE_TMUX_RC:-0}"
+"""
+
+
+def test_the_collector_reads_the_parent_stamp_once_and_only_for_test_sessions(checkout, tmp_path, fake_temp, monkeypatch):
+    main = repo(tmp_path / "forge-toolkit")
+    throwaway = repo(fake_temp / "fbid.1" / "rootA")
+    probes = tmp_path / "probes.log"
+    (checkout.tools / "tmux").write_text(_ENV_TMUX)
+    monkeypatch.setenv("FAKE_TMUX_PROBES", str(probes))
+    monkeypatch.setenv("FAKE_PARENT", str(main))
+    store = ProjectStore(tmp_path / "p.json")
+    record = store.create("forge-toolkit", str(main))
+    collector = Collector(checkout.cfg(), handles=HandleTable(), sampler=BoardSampler(), server_instance="i",
+                          mutations_enabled=True, mutations_detail="", projects=store)
+    inventory = Inventory(sessions=[LiveSession("fbid1-9", str(throwaway), "$7", "1700000000", False),
+                                    LiveSession("forgeB", str(main), "$4", "1700000000", False)])
+    collector._publish(inventory)
+    collector._publish(inventory)
+    assert probes.read_text().splitlines() == ["$7"], "one probe, test session only"
+    fleet = collector.snapshot().fleet
+    test_card = next(c for c in fleet.sessions if c.identity.ephemeral)
+    assert (test_card.identity.parent_root, test_card.identity.parent_session) == (str(main), "forgetoolkit")
+    (item,) = fleet.projects.items
+    assert item.id == record.id and {m.session_key for m in item.members} == {c.identity.key for c in fleet.sessions}
+    assert fleet.projects.unassigned_tests == []
+
+
+_FLAKY_TMUX = """#!/bin/bash
+if [ "$1" = "show-environment" ]; then
+  printf '%s\\n' "$3" >> "$FAKE_TMUX_PROBES"
+  [ -f "$FAKE_TMUX_DOWN" ] && exit 1
+  printf 'FORGE_PARENT_ROOT=%s\\nFORGE_PARENT_SESSION=forgetoolkit\\n' "$FAKE_PARENT"
+  exit 0
+fi
+[ -f "${FAKE_TMUX_TSV:-/nonexistent}" ] && cat "$FAKE_TMUX_TSV"
+exit "${FAKE_TMUX_RC:-0}"
+"""
+
+
+def test_a_failed_parent_probe_is_retried_next_tick_and_refresh_projects_never_probes(checkout, tmp_path, fake_temp, monkeypatch):
+    main = repo(tmp_path / "forge-toolkit")
+    throwaway = repo(fake_temp / "fbid.3" / "rootA")
+    probes, down = tmp_path / "probes.log", tmp_path / "down"
+    down.touch()
+    (checkout.tools / "tmux").write_text(_FLAKY_TMUX)
+    monkeypatch.setenv("FAKE_TMUX_PROBES", str(probes))
+    monkeypatch.setenv("FAKE_TMUX_DOWN", str(down))
+    monkeypatch.setenv("FAKE_PARENT", str(main))
+    store = ProjectStore(tmp_path / "p.json")
+    record = store.create("forge-toolkit", str(main))
+    collector = Collector(checkout.cfg(), handles=HandleTable(), sampler=BoardSampler(), server_instance="i",
+                          mutations_enabled=True, mutations_detail="", projects=store)
+    inventory = Inventory(sessions=[LiveSession("fbid1-9", str(throwaway), "$7", "1700000000", False)])
+    collector._publish(inventory)
+    key = collector.snapshot().fleet.sessions[0].identity.key
+    assert collector.snapshot().fleet.projects.unassigned_tests == [key], "tmux failed: no parent yet"
+    down.unlink()
+    collector.refresh_projects()                                   # a read path: never a subprocess
+    assert probes.read_text().splitlines() == ["$7"]
+    collector._publish(inventory)
+    collector._publish(inventory)
+    assert probes.read_text().splitlines() == ["$7", "$7"], "retried once after the failure, then cached"
+    fleet = collector.snapshot().fleet
+    assert fleet.projects.unassigned_tests == [] and [m.session_key for m in fleet.projects.items[0].members] == [key]
+    assert fleet.projects.items[0].id == record.id
+
+
+def test_session_parent_is_unstamped_for_a_plain_session_and_unknown_when_tmux_fails(checkout, tmp_path, monkeypatch):
+    (checkout.tools / "tmux").write_text(_ENV_TMUX)
+    monkeypatch.setenv("FAKE_TMUX_PROBES", str(tmp_path / "probes.log"))
+    assert session_parent(checkout.cfg(), "$4") == (None, None)
+    (checkout.tools / "tmux").write_text("#!/bin/bash\nexit 1\n")
+    assert session_parent(checkout.cfg(), "$4") is None

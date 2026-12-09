@@ -3,12 +3,16 @@ is wiring only.
 
     GET    /api/directories?path=<abs>[&hidden=1]  -> DirectoryListing   (read-only, no subprocess)
     POST   /api/projects {name, directory}         -> 201 ProjectView     (store write only)
+    PATCH  /api/projects/{id} {name, directory}    -> 200 ProjectView     (store write only; id kept)
     DELETE /api/projects/{id}                      -> 204                 (store write only)
+    PUT    /api/projects/assignments/{session} {project_id} -> 204        (store write only)
+    DELETE /api/projects/assignments/{session}     -> 204                 (back to repository match)
 
-None of the three runs a child process. Create and delete are gated on the LAUNCHER's mutation
-switch only (`cfg.mutations_enabled_at_launch`); they run no CLI, so the contract probe is not
-consulted. DELETE changes nothing but the projects file, its lock and its temp file: the
-directory, its worktrees and every running session are left as they are (C4).
+None of them runs a child process. Every write is gated on the LAUNCHER's mutation switch only
+(`cfg.mutations_enabled_at_launch`); they run no CLI, so the contract probe is not consulted.
+DELETE changes nothing but the projects file, its lock and its temp file: the directory, its
+worktrees and every running session are left as they are (C4). An assignment names a session
+handle from the CURRENT confirmed inventory (tmux answered); anything else is refused.
 
 HOST GUARD. These are the first routes that return filesystem structure. The server binds
 127.0.0.1 and sends no CORS headers, so a cross-origin page cannot read them — but a
@@ -28,7 +32,16 @@ from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 
 from .directories import DirectoryError, list_directory
-from .models import PROJECT_ID_RE, DirectoryListing, Problem, ProjectCreateRequest, ProjectView
+from .models import (
+    HANDLE_RE,
+    PROJECT_ID_RE,
+    AssignmentRequest,
+    DirectoryListing,
+    Problem,
+    ProjectCreateRequest,
+    ProjectUpdateRequest,
+    ProjectView,
+)
 from .projects import ProjectError, ProjectStore
 
 LOOPBACK_NAMES = ("127.0.0.1", "localhost")
@@ -46,6 +59,8 @@ CREATE_STATUS = {
     "project_exists": 409,
     "project_store_unavailable": 409,
     "unknown_project": 404,
+    "unknown_session": 404,
+    "assignment_store_unavailable": 409,
     "mutations_disabled": 409,
 }
 
@@ -105,6 +120,24 @@ def install(app: FastAPI, *, store: ProjectStore, collector: Any, cfg: Any) -> N
                                origin=record.origin, launchable=False, launch_blocker="")
         return JSONResponse(status_code=201, content=view.model_dump(mode="json"))
 
+    @app.patch("/api/projects/{project_id}", response_model=ProjectView)
+    def patch_project(project_id: str, payload: ProjectUpdateRequest):
+        refusal = mutations_refusal()
+        if refusal is not None:
+            return refusal
+        if not re.match(PROJECT_ID_RE, project_id):
+            return _problem(404, "unknown_project", "no project %s" % project_id)
+        try:
+            record = store.update(project_id, payload.name, payload.directory)
+        except ProjectError as exc:
+            return _problem(CREATE_STATUS.get(exc.code, 400), exc.code, exc.detail)
+        collector.refresh_projects()
+        view = next((item for item in collector.snapshot().fleet.projects.items if item.id == record.id), None)
+        if view is None:                      # a concurrent delete; report what was saved
+            view = ProjectView(id=record.id, name=record.name, directory=record.directory,
+                               origin=record.origin, launchable=False, launch_blocker="")
+        return JSONResponse(status_code=200, content=view.model_dump(mode="json"))
+
     @app.delete("/api/projects/{project_id}", status_code=204)
     def delete_project(project_id: str):
         refusal = mutations_refusal()
@@ -114,6 +147,38 @@ def install(app: FastAPI, *, store: ProjectStore, collector: Any, cfg: Any) -> N
             return _problem(404, "unknown_project", "no project %s" % project_id)
         try:
             store.delete(project_id)
+        except ProjectError as exc:
+            return _problem(CREATE_STATUS.get(exc.code, 400), exc.code, exc.detail)
+        collector.refresh_projects()
+        return Response(status_code=204)
+
+    @app.put("/api/projects/assignments/{session_key}", status_code=204)
+    def put_assignment(session_key: str, payload: AssignmentRequest):
+        refusal = mutations_refusal()
+        if refusal is not None:
+            return refusal
+        fleet = collector.snapshot().fleet
+        if fleet.tmux_state != "ok":
+            return _problem(409, "inventory_unconfirmed",
+                            "tmux could not be read, so the session's current incarnation is not confirmed")
+        if not any(card.identity.key == session_key for card in fleet.sessions):
+            return _problem(404, "unknown_session", "no live session for handle %s" % session_key)
+        try:
+            store.set_assignment(session_key, payload.project_id)
+        except ProjectError as exc:
+            return _problem(CREATE_STATUS.get(exc.code, 400), exc.code, exc.detail)
+        collector.refresh_projects()
+        return Response(status_code=204)
+
+    @app.delete("/api/projects/assignments/{session_key}", status_code=204)
+    def delete_assignment(session_key: str):
+        refusal = mutations_refusal()
+        if refusal is not None:
+            return refusal
+        if not re.match(HANDLE_RE, session_key):
+            return _problem(404, "unknown_session", "no live session for handle %s" % session_key)
+        try:
+            store.clear_assignment(session_key)
         except ProjectError as exc:
             return _problem(CREATE_STATUS.get(exc.code, 400), exc.code, exc.detail)
         collector.refresh_projects()

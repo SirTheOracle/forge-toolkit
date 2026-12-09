@@ -154,7 +154,7 @@ def test_delete_is_204_then_404_runs_nothing_and_touches_nothing_else(checkout, 
         listed = seeded(client)
         (project,) = listed["projects"]["items"]
         key = listed["sessions"][0]["identity"]["key"]
-        assert project["members"] == [{"session_key": key, "location": "root"}]
+        assert project["members"] == [{"session_key": key, "location": "root", "source": "repo"}]
         tree_before = sorted((str(p), p.stat().st_mtime_ns) for p in repo.rglob("*"))
         tsv_before = checkout.tmux_tsv.read_bytes()
         calls_before = [c for c in checkout.calls() if c[1] not in ("board", "web-contract-version")]
@@ -304,6 +304,144 @@ def test_refresh_projects_updates_in_place_without_a_revision_bump(checkout, bas
     collector.refresh_projects()
     fleet_now = collector.snapshot().fleet
     assert [p.name for p in fleet_now.projects.items] == ["alpha"] and fleet_now.revision == revision
+
+
+# ── PATCH and manual assignments (command-center-project-inbox) ──────────────
+
+
+def test_patch_renames_and_repoints_with_the_same_id_and_the_fleet_reflects_it(checkout, base, projects_file):
+    alpha, beta = git_project(base / "alpha"), git_project(base / "beta")
+    with make_client(checkout) as client:
+        seeded(client)
+        created = client.post("/api/projects", json={"name": "alpha", "directory": str(alpha)}).json()
+        response = client.patch("/api/projects/" + created["id"], json={"name": "renamed", "directory": str(beta)})
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert (body["id"], body["name"], body["directory"]) == (created["id"], "renamed", str(beta))
+        assert [(p["id"], p["name"]) for p in fleet(client)["projects"]["items"]] == [(created["id"], "renamed")]
+
+
+def test_patch_refusals(checkout, base, projects_file):
+    alpha, beta = git_project(base / "alpha"), git_project(base / "beta")
+    (base / "plain").mkdir()
+    with make_client(checkout) as client:
+        seeded(client)
+        a = client.post("/api/projects", json={"name": "alpha", "directory": str(alpha)}).json()
+        client.post("/api/projects", json={"name": "beta", "directory": str(beta)})
+        cases = [({"name": "BETA", "directory": str(alpha)}, 409, "name_taken"),
+                 ({"name": "alpha", "directory": str(beta)}, 409, "project_exists"),
+                 ({"name": "alpha", "directory": str(base / "plain")}, 422, "not_a_git_repository"),
+                 ({"name": "alpha", "directory": "rel"}, 422, "invalid_directory")]
+        for body, status, code in cases:
+            response = client.patch("/api/projects/" + a["id"], json=body)
+            assert (response.status_code, response.json()["code"]) == (status, code), body
+        assert client.patch("/api/projects/p-" + "f" * 12, json={"name": "x", "directory": str(alpha)}).status_code == 404
+        assert client.patch("/api/projects/nope", json={"name": "x", "directory": str(alpha)}).status_code == 404
+        assert client.patch("/api/projects/" + a["id"], json={"name": "x"}).status_code == 422
+
+
+def test_patch_and_assignments_are_refused_when_the_launcher_disabled_mutations(checkout, base, projects_file):
+    checkout.env["FORGE_WEB_MUTATIONS_ENABLED"] = "0"
+    repo = git_project(base / "alpha")
+    record = ProjectStore(projects_file).create("alpha", str(repo))
+    with make_client(checkout) as client:
+        for response in (client.patch("/api/projects/" + record.id, json={"name": "b", "directory": str(repo)}),
+                         client.put("/api/projects/assignments/s-" + "a" * 32, json={"project_id": record.id}),
+                         client.delete("/api/projects/assignments/s-" + "a" * 32)):
+            assert (response.status_code, response.json()["code"]) == (409, "mutations_disabled")
+
+
+def test_assignment_routes_set_and_clear_a_live_sessions_membership(checkout, base, projects_file):
+    alpha, beta = git_project(base / "alpha"), git_project(base / "beta")
+    checkout.set_sessions([("alpha-s1", str(alpha), "$7", "1700000000")])
+    with make_client(checkout) as client:
+        listed = wait_until(lambda: (f if (f := seeded(client))["sessions"] else None), "the session")
+        key = listed["sessions"][0]["identity"]["key"]
+        (a,) = listed["projects"]["items"]
+        b = client.post("/api/projects", json={"name": "beta", "directory": str(beta)}).json()
+        assert client.put("/api/projects/assignments/" + key, json={"project_id": b["id"]}).status_code == 204
+        items = {p["id"]: p for p in fleet(client)["projects"]["items"]}
+        assert items[b["id"]]["members"] == [{"session_key": key, "location": "root", "source": "manual"}]
+        assert items[a["id"]]["members"] == []
+        assert client.delete("/api/projects/assignments/" + key).status_code == 204
+        items = {p["id"]: p for p in fleet(client)["projects"]["items"]}
+        assert items[a["id"]]["members"][0]["source"] == "repo" and items[b["id"]]["members"] == []
+        assert client.delete("/api/projects/assignments/" + key).status_code == 204          # idempotent
+        gone = client.put("/api/projects/assignments/s-" + "c" * 32, json={"project_id": b["id"]})
+        assert (gone.status_code, gone.json()["code"]) == (404, "unknown_session")
+        bad = client.put("/api/projects/assignments/" + key, json={"project_id": "p-" + "f" * 12})
+        assert (bad.status_code, bad.json()["code"]) == (404, "unknown_project")
+        assert client.delete("/api/projects/assignments/not-a-handle").json()["code"] == "unknown_session"
+    assert "assignments" not in json.loads(projects_file.read_text())
+
+
+def test_an_assignment_needs_a_confirmed_inventory(checkout, base, projects_file, monkeypatch):
+    monkeypatch.setenv("FAKE_TMUX_RC", "3")                # list-sessions fails: tmux is "unavailable"
+    checkout.env["FAKE_TMUX_RC"] = "3"
+    record = ProjectStore(projects_file).create("alpha", str(git_project(base / "alpha")))
+    with make_client(checkout) as client:
+        wait_until(lambda: fleet(client)["tmux_state"] == "unavailable", "an unavailable inventory")
+        response = client.put("/api/projects/assignments/s-" + "a" * 32, json={"project_id": record.id})
+        assert (response.status_code, response.json()["code"]) == (409, "inventory_unconfirmed")
+
+
+def test_a_malformed_assignments_file_refuses_assignment_writes_with_its_own_code(checkout, base, projects_file):
+    alpha, beta = git_project(base / "alpha"), git_project(base / "beta")
+    checkout.set_sessions([("alpha-s1", str(alpha), "$7", "1700000000")])
+    with make_client(checkout) as client:
+        listed = wait_until(lambda: (f if (f := seeded(client))["sessions"] else None), "the session")
+        key = listed["sessions"][0]["identity"]["key"]
+        (a,) = listed["projects"]["items"]
+        b = client.post("/api/projects", json={"name": "beta", "directory": str(beta)}).json()
+        sidecar = projects_file.with_name(projects_file.stem + ".assignments.json")
+        sidecar.write_text("not json")
+        response = client.put("/api/projects/assignments/" + key, json={"project_id": b["id"]})
+        assert (response.status_code, response.json()["code"]) == (409, "assignment_store_unavailable")
+        cleared = client.delete("/api/projects/assignments/" + key)
+        assert (cleared.status_code, cleared.json()["code"]) == (409, "assignment_store_unavailable")
+        assert fleet(client)["projects"]["state"] == "ok"                       # the projects are fine
+        assert {p["id"] for p in fleet(client)["projects"]["items"]} == {a["id"], b["id"]}
+        assert client.patch("/api/projects/" + b["id"], json={"name": "beta2", "directory": str(beta)}).status_code == 200
+        assert sidecar.read_text() == "not json"
+
+
+def test_patch_renames_a_project_whose_folder_is_gone(checkout, base, projects_file):
+    import shutil
+    alpha = git_project(base / "alpha")
+    with make_client(checkout) as client:
+        seeded(client)
+        project = client.post("/api/projects", json={"name": "alpha", "directory": str(alpha)}).json()
+        shutil.rmtree(alpha)
+        response = client.patch("/api/projects/" + project["id"], json={"name": "renamed", "directory": project["directory"]})
+        assert response.status_code == 200, response.text
+        assert (response.json()["id"], response.json()["name"]) == (project["id"], "renamed")
+        moved = client.patch("/api/projects/" + project["id"], json={"name": "renamed", "directory": str(base / "gone")})
+        assert (moved.status_code, moved.json()["code"]) == (422, "directory_not_found")
+
+
+def test_the_new_routes_are_host_guarded(checkout, projects_file):
+    with make_client(checkout) as client:
+        for method, path in (("PATCH", "/api/projects/p-aaaaaaaaaaaa"), ("PUT", "/api/projects/assignments/s-" + "a" * 32),
+                             ("DELETE", "/api/projects/assignments/s-" + "a" * 32)):
+            response = client.request(method, path, headers={"host": "evil.example"}, json={})
+            assert (response.status_code, response.json()["code"]) == (403, "forbidden_host"), (method, path)
+
+
+def test_the_collector_prunes_assignments_only_from_a_confirmed_inventory(checkout, base):
+    repo = git_project(base / "alpha")
+    store = ProjectStore(base / "p.json")
+    collector = collector_for(checkout, store)
+    inventory = Inventory(sessions=[live("a", repo)])
+    collector._publish(inventory)
+    key = collector.snapshot().fleet.sessions[0].identity.key
+    (record,) = store.load()[1]
+    store.set_assignment(key, record.id)
+    collector._publish(inventory)
+    assert store.assignments() == {key: record.id}, "a live session keeps its override"
+    collector._publish(Inventory(state="unavailable", detail="tmux timed out"))
+    assert store.assignments() == {key: record.id}, "an unavailable inventory proves nothing"
+    collector._publish(Inventory(sessions=[LiveSession("a", str(repo), "$9", "1800000000", False)]))
+    assert store.assignments() == {}, "a reused name is a new incarnation; the old override is pruned"
 
 
 # ── POST /api/spawn with a project ───────────────────────────────────────────

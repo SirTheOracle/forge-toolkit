@@ -185,8 +185,8 @@ def test_the_session_name_pattern_is_the_launch_pattern():
 
 
 def test_a_request_body_cannot_name_a_path_cwd_pane_or_executable():
-    """Every request model is enumerated: the ONLY path-typed field anywhere is
-    ProjectCreateRequest.directory (models docstring rule 2)."""
+    """Every request model is enumerated: the ONLY path-typed fields anywhere are
+    ProjectCreateRequest.directory and ProjectUpdateRequest.directory (models docstring rule 2)."""
     from pydantic import BaseModel
 
     from forge_web import models
@@ -194,11 +194,12 @@ def test_a_request_body_cannot_name_a_path_cwd_pane_or_executable():
     requests = {name: cls for name, cls in vars(models).items()
                 if isinstance(cls, type) and issubclass(cls, BaseModel) and name.endswith("Request")}
     assert {"MessageRequest", "AnswerRequest", "ControlRequest", "AckRequest", "ParkRequest",
-            "ResolveRequest", "SpawnRequest", "ProjectCreateRequest"} <= set(requests)
+            "ResolveRequest", "SpawnRequest", "ProjectCreateRequest", "ProjectUpdateRequest",
+            "AssignmentRequest"} <= set(requests)
     pathlike = ("path", "cwd", "pane", "executable", "argv", "root", "root_key", "session", "command",
                 "directory", "dir", "folder")
     found = {(name, field) for name, cls in requests.items() for field in cls.model_fields if field in pathlike}
-    assert found == {("ProjectCreateRequest", "directory")}
+    assert found == {("ProjectCreateRequest", "directory"), ("ProjectUpdateRequest", "directory")}
 
 
 # ── the child environment at the actual call site ────────────────────────────

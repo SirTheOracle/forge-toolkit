@@ -52,7 +52,7 @@ def world(base, checkout, monkeypatch):
     async def go(name: str | None = None, project_id: str | None = None):
         return await launch_module.launch(runner, LaunchSpec(project_id or record.id, name, store))
 
-    return {"repo": repo, "store": store, "record": record, "sim": sim, "go": go}
+    return {"repo": repo, "store": store, "record": record, "sim": sim, "go": go, "runner": runner}
 
 
 def child_calls(sim: ToolSim) -> list[list[str]]:
@@ -72,6 +72,20 @@ async def test_generated_name_argv_order_and_flags(world):
         assert "--force" not in argv and "--allow-api-billing" not in argv
     assert spawn[spawn.index("--name") + 1] == "alpha-1"
     assert spawn[spawn.index("--root") + 1] == str(world["sim"].path_for("alpha-1"))
+
+
+async def test_a_start_queued_before_its_project_moved_repositories_is_refused(world, base):
+    record = world["record"]
+    pinned = LaunchSpec(record.id, None, world["store"], repo_id=str(base / "elsewhere" / ".git"))
+    result = await launch_module.launch(FakeRunnerFor(world), pinned)
+    assert result.state == "refused" and "moved to a different Git repository" in result.summary
+    assert child_calls(world["sim"]) == [] and world["sim"].calls == [], "nothing ran, not even tmux"
+    same = LaunchSpec(record.id, None, world["store"], repo_id=record.repo_id)
+    assert (await launch_module.launch(FakeRunnerFor(world), same)).state == "exited"
+
+
+def FakeRunnerFor(world):
+    return world["runner"]
 
 
 async def test_requested_unregistered_name_runs_show_ref_between_the_inventories_and_ensure(world):

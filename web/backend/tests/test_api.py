@@ -72,7 +72,8 @@ def test_read_handlers_never_spawn_a_subprocess(client, checkout):
 def test_the_fleet_carries_projects_and_no_spawn_roots(client):
     fleet = wait_for_session(client)
     assert "spawn_roots" not in fleet
-    assert set(fleet["projects"]) == {"state", "detail", "items", "unassigned"}
+    assert set(fleet["projects"]) == {"state", "detail", "items", "unassigned", "unassigned_tests"}
+    assert fleet["projects"]["unassigned_tests"] == []
     # The fixture root is not a git repository: the session is listed, unassigned, with no
     # suggestion (C10), and the zero-session seed still wrote the file.
     assert fleet["projects"]["state"] == "ok"

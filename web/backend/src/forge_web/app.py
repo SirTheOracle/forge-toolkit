@@ -463,7 +463,8 @@ def create_app(cfg: Config | None = None) -> FastAPI:
             return Plan(
                 action="spawn", argv=[], cwd=record.directory,
                 lock_key="project:" + repo, lock_kind="root",
-                launch=LaunchSpec(project_id=record.id, requested_name=payload.name, store=projects_store),
+                launch=LaunchSpec(project_id=record.id, requested_name=payload.name, store=projects_store,
+                                  repo_id=repo),
             )
 
         return await runner.submit("spawn", payload.model_dump(), factory, None)
