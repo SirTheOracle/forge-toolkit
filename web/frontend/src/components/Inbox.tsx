@@ -144,17 +144,3 @@ export default function Inbox({ fleet, rows, selected, onSelect, filter, onFilte
     </>
   );
 }
-
-/** Project-scoped observations with no owning live session; shown in the detail banner (D7). */
-export function RootNotices({ fleet }: { fleet: FleetSnapshot }) {
-  return (
-    <>
-      {fleet.root_notices.map((notice) => (
-        <div key={notice.root} className="root-notice" aria-disabled="true">
-          <div className="stale">{notice.label} (project evidence)</div>
-          <div className="row-context">{notice.detail}</div>
-        </div>
-      ))}
-    </>
-  );
-}

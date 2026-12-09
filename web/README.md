@@ -219,7 +219,8 @@ Refresh `.dev/` before acting again.
 ## Collection and action recovery
 
 The fleet shows each active slug and objective. Board findings join exact session/root
-and recorded incarnation; sessionless notices remain project evidence. Collection failures
+and recorded incarnation; a board row with no session is a data defect and is withheld from
+every session's feed rather than shown as a notice. Collection failures
 retain successful observations with stale labels. Board read age advances independently of
 board scans. File work rotates across sessions and proposal/attention directories; large
 inventories take multiple ticks, and missing owner/time proof is omitted from session feeds.

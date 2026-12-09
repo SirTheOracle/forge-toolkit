@@ -357,6 +357,52 @@ touch -t "$(python3 -c "import datetime;print((datetime.datetime.now()-datetime.
 run_check >/dev/null
 assert_notified "p-idle.*stalled" "stale pending with only OLD artifacts still fires WORKER-STALLED"
 
+# ws6: WORKER-STALLED / STALE-PENDING carry the dispatching entry's own `session:` stamp
+# (sessionless-evidence fix) — these are the only two pending-queue findings that used to
+# drop it (ITEM-BLOCKED/ITEM-BLOCKED-ABANDONED already forwarded it). A board row for a
+# dispatch that WAS stamped with a session must say so, never look sessionless.
+new_env ws6
+R=$(mk_root proj); live_session forge-1 "$R"
+d="$R/.dev/proposals/p-sess"; mkdir -p "$d"
+cat > "$d/forge-log.yml" <<EOF
+entries:
+  - timestamp: "$(iso_ago 1800)"
+    stage: coding
+    to: codex-a
+    session: forge-dispatcher-1
+    response: null
+EOF
+run_check >/dev/null
+assert_notified "p-sess.*stalled" "ws6 WORKER-STALLED still fires for a session-stamped pending"
+run_status --board > "$TDIR/ws6-board.json"
+python3 -c 'import json,sys
+b=json.load(open(sys.argv[1]))
+rows=[r for r in b["hot"] if r["condition"]=="WORKER-STALLED" and r.get("slug")=="p-sess"]
+assert rows and rows[0]["session"]=="forge-dispatcher-1", rows' "$TDIR/ws6-board.json" \
+    && ok "ws6 WORKER-STALLED board row carries the dispatch's own session (never sessionless)" \
+    || bad "ws6 WORKER-STALLED board row missing/wrong session ($(cat "$TDIR/ws6-board.json"))"
+
+new_env ws7
+R=$(mk_root proj); live_session forge-1 "$R"
+d="$R/.dev/proposals/p-sess-old"; mkdir -p "$d"
+cat > "$d/forge-log.yml" <<EOF
+entries:
+  - timestamp: "$(iso_ago 6000000)"
+    stage: coding
+    to: codex-a
+    session: forge-dispatcher-2
+    response: null
+EOF
+run_check >/dev/null
+assert_status_has "STALE-PENDING.*p-sess-old" "ws7 residue pending visible in status"
+run_status --board > "$TDIR/ws7-board.json"
+python3 -c 'import json,sys
+b=json.load(open(sys.argv[1]))
+rows=[r for r in b["maintenance"]["rows"] if r["condition"]=="STALE-PENDING" and r.get("slug")=="p-sess-old"]
+assert rows and rows[0]["session"]=="forge-dispatcher-2", rows' "$TDIR/ws7-board.json" \
+    && ok "ws7 STALE-PENDING board row carries the dispatch's own session (never sessionless)" \
+    || bad "ws7 STALE-PENDING board row missing/wrong session ($(cat "$TDIR/ws7-board.json"))"
+
 # ═══════════════════════════════════════════════════════════════════════════
 echo "── ITEM-PARKED (log-authoritative) + PARK-INCONSISTENT ──"
 # W2 log-only reconstruction

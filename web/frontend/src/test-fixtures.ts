@@ -58,7 +58,7 @@ export function makeFleet(sessions: SessionCard[], over: Partial<FleetSnapshot> 
     tmux_state: "ok", tmux_detail: "", board: { schema_name: null, generated_at: null, heartbeat: null,
       heartbeat_age_s: null, stale: false, busy: false, unavailable_reason: null, exit_code: 0, last_success_at: NOW,
       last_success_age_s: 1, last_attempt_at: NOW, collection_state: "ok", next_attempt_in_s: 1 },
-    sessions, root_notices: [], projects: { state: "ok", detail: "", items: [], unassigned: [] }, ...over };
+    sessions, projects: { state: "ok", detail: "", items: [], unassigned: [] }, ...over };
 }
 
 export function makeReceipt(over: Partial<OperationReceipt> = {}): OperationReceipt {

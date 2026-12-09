@@ -193,13 +193,6 @@ export interface SessionCard {
   pane_context?: PaneContext[];
 }
 
-export interface RootNotice {
-  root: string;
-  label: string;
-  detail: string;
-  board_items: BoardItem[];
-}
-
 /** A live session in a project's repository (its directory or a linked worktree). */
 export interface ProjectMember {
   session_key: string;
@@ -266,7 +259,6 @@ export interface FleetSnapshot {
   tmux_detail: string;
   board: BoardFreshness;
   sessions: SessionCard[];
-  root_notices: RootNotice[];
   projects: ProjectsView;
 }
 

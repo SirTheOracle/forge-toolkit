@@ -332,7 +332,8 @@ def open_asks(root: str, name: str, created_epoch: int | None) -> list[dict[str,
 
     Three filters, each from the plan:
       - records whose `session` differs from this session are NOT actionable here;
-      - records with no `session` at all are non-actionable project evidence;
+      - records with no `session` at all are a data defect (every record should carry one) and
+        are NOT actionable here either;
       - records emitted BEFORE this session was created belong to a previous incarnation.
     An excluded record is still returned, flagged, so the operator sees the evidence instead
     of a silent gap.
@@ -352,10 +353,7 @@ def open_asks(root: str, name: str, created_epoch: int | None) -> list[dict[str,
         rec_session = record.get("session") or ""
         if not rec_session:
             record["_actionable"] = False
-            record["_ownership_note"] = (
-                "This ask records no session; it is project evidence and cannot be answered "
-                "from here."
-            )
+            record["_ownership_note"] = "This ask records no session and cannot be answered from here."
         elif rec_session != name:
             record["_actionable"] = False
             record["_ownership_note"] = (

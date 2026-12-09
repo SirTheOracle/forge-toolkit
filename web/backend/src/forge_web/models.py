@@ -313,15 +313,6 @@ class SessionCard(Strict):
     pane_context: list[PaneContext] = Field(default_factory=list)
 
 
-class RootNotice(Strict):
-    """A project-scoped observation with no owning live session. Never a session action."""
-
-    root: str
-    label: str
-    detail: str
-    board_items: list[BoardItem] = Field(default_factory=list)
-
-
 # ── projects (command-center-project-sessions) ─────────────────────────────────
 
 #: A saved Command Center project. `p-` + 12 hex, never reused; NOT a HandleTable handle.
@@ -404,7 +395,6 @@ class FleetSnapshot(Strict):
     tmux_detail: str = ""
     board: BoardFreshness
     sessions: list[SessionCard] = Field(default_factory=list)
-    root_notices: list[RootNotice] = Field(default_factory=list)
     projects: ProjectsView = Field(default_factory=_projects_not_loaded)
 
 

@@ -130,8 +130,6 @@ svg.lucide.fi-project-icon { color: var(--project, var(--muted)); }
 .row-warning { color: var(--warn); }
 .fi-stop { position: absolute; top: 6px; right: 6px; }
 .fi-empty { margin: 0; padding: 12px 8px; color: var(--muted); }
-.root-notice { padding: 10px 14px; border: 1px dashed var(--line); border-radius: var(--r-10); font-size: var(--fs-13); }
-.root-notice .row-context { margin-top: 4px; font-size: var(--fs-13); color: var(--muted); overflow-wrap: anywhere; }
 
 /* ── session detail pane ────────────────────────────────────────────────── */
 .fi-detail { display: flex; flex-direction: column; background: var(--panel); overflow: hidden; }

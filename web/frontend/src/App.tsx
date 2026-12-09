@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ApiProblem, getFleet, getOperation, newRequestId, postAction, postSpawn } from "./api";
 import type { ActionBody } from "./api";
 import type { OperationReceipt } from "./types";
-import Inbox, { RootNotices } from "./components/Inbox";
+import Inbox from "./components/Inbox";
 import type { InboxFilter } from "./components/Inbox";
 import SessionDetail from "./components/SessionDetail";
 import SpawnForm from "./components/SpawnForm";
@@ -327,7 +327,7 @@ export default function App() {
        snapshot.board.unavailable_reason, snapshot.board.stale ? "Source heartbeat stale." : null].filter(Boolean).join(" · ");
   const recover = Object.values(intents).filter(i => i.owner !== "spawn" && i.owner !== selected
     && (pending(i) || i.uncertain) && !allSessions?.sessions.some(s => s.identity.key === i.owner));
-  const banner = snapshot && (!snapshot.mutations_enabled || snapshot.tmux_state === "unavailable" || snapshot.root_notices.length > 0);
+  const banner = snapshot && (!snapshot.mutations_enabled || snapshot.tmux_state === "unavailable");
   const fold = (panel: keyof Panels, label: string) => (
     <button ref={panel === "projects" ? projectsToggle : undefined} type="button" className="fi-btn fi-fold"
       aria-controls={panel === "projects" ? "forge-project-panel" : "forge-inbox-panel"} aria-expanded={!panels[panel]}
@@ -386,7 +386,6 @@ export default function App() {
         {snapshot && !snapshot.mutations_enabled && <p role="status">Read-only: {snapshot.mutations_detail}</p>}
         {snapshot?.tmux_state === "unavailable" && <p role="status">tmux unavailable; retained fleet is stale. {snapshot.tmux_detail}</p>}
         {fleet.isError && <p role="status">Backend unreachable; cached data is stale.</p>}
-        {snapshot && <RootNotices fleet={snapshot} />}
       </div>}
       {recover.length > 0 && <div className="fi-recover">
         {recover.map(i => <button key={i.owner} type="button" className="fi-btn" onClick={() => select(i.owner)}>Recover operation for {i.ownerLabel ?? i.owner}</button>)}

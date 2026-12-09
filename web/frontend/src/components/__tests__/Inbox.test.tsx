@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import Inbox, { RootNotices } from "../Inbox";
+import Inbox from "../Inbox";
 import type { InboxFilter } from "../Inbox";
 import { buildInbox } from "../../inbox";
 import type { CoverIntent } from "../../inbox";
@@ -149,12 +149,5 @@ describe("Inbox", () => {
     expect(within(row).getByText("forge-toolkit")).toHaveClass("row-project", "fi-blue");
     expect(screen.getByRole("button", { name: /^b · / }).getAttribute("title")).not.toContain("project:");
     expect(within(screen.getByRole("button", { name: /^b · / })).getByText("No project")).toBeInTheDocument();
-  });
-
-  it("renders a root notice without offering a session action", () => {
-    render(<RootNotices fleet={{ ...makeFleet([]), root_notices: [{ root: "/p/orphan", label: "orphan",
-      detail: "Project-scoped evidence only", board_items: [] }] }} />);
-    expect(screen.getByText(/orphan \(project evidence\)/)).toBeInTheDocument();
-    expect(screen.queryByRole("button")).toBeNull();
   });
 });

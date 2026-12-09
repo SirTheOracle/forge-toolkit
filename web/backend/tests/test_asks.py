@@ -39,7 +39,7 @@ def test_a_wrong_session_ask_is_evidence_not_an_action(project_root):
 def test_an_ask_without_a_session_is_unprovable_ownership(project_root):
     write_ask(project_root, "ask-3", session=None)
     record = open_asks(str(project_root), "forge-x", CREATED)[0]
-    assert record["_actionable"] is False and "project evidence" in record["_ownership_note"]
+    assert record["_actionable"] is False and "records no session" in record["_ownership_note"]
 
 
 def test_an_ask_older_than_the_session_belongs_to_a_previous_incarnation(project_root):

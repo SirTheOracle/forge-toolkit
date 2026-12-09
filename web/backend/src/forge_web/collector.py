@@ -42,7 +42,6 @@ from .models import (
     BoardItem,
     FleetSnapshot,
     LabelSource,
-    RootNotice,
     SessionCard,
     SessionDetailView,
     SessionIdentity,
@@ -486,16 +485,6 @@ class Collector:
         self._projected = {k: v for k, v in self._projected.items() if k in keep_projection}
         self._projection_stamps = {k: v for k, v in self._projection_stamps.items()
                                    if k in keep_projection}
-        notices = [
-            RootNotice(
-                root=root,
-                label=label_for(root, inventory.registry)[0],
-                detail="Sessionless project evidence; no owning session is established and no session action is offered.",
-                board_items=[r for r in rows_by_root.get(root, []) if not r.session],
-            )
-            for root in rows_by_root if any(not r.session for r in rows_by_root[root])
-        ]
-
         # Evict departed sessions ONLY after a SUCCESSFUL inventory.
         if inventory.state == "ok":
             keep = {s.root + s.identity_version for s in inventory.sessions}
@@ -529,7 +518,6 @@ class Collector:
             tmux_detail=inventory.detail,
             board=self._board_fresh.model_copy(),
             sessions=cards,
-            root_notices=notices,
             projects=self._projects_view(cards, inventory),
         )
         for card in cards:
