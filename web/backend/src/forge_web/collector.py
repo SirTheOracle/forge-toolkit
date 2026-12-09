@@ -60,10 +60,39 @@ from .sampler import BoardOutcome, BoardSampler, MAX_SCAN_S
 FAST_TICK_S = 2.0
 PANE_TICK_S = 6.0
 BOARD_TICK_S = 0.25
+#: cc-idle-status-flicker D1: two independent projection lanes per fast tick. Regular sessions keep
+#: the shipped budget; ephemeral (test) sessions get their own small lane and cursor so hidden test
+#: debris can never consume regular capacity. Nominal total ceiling: 10 sessions / 300 ms.
+REGULAR_PROJECTIONS_PER_TICK = 8
+REGULAR_BUDGET_S = 0.25
+EPHEMERAL_PROJECTIONS_PER_TICK = 2
+EPHEMERAL_BUDGET_S = 0.05
+#: D2: consecutive budget deferrals before a NON-settled-idle cached view says collection "stale".
+NONIDLE_STALE_AFTER_MISSES = 3
+#: D4: an open, delivery-less, non-parked forge-log row older than this stops projecting as pending.
+LOG_ONLY_DISPLAY_MAX_S = 7200
 
 
 def _now_iso() -> str:
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _settled_idle(view: Any) -> bool:
+    """D2: a last-good orchestrator view whose idle status line is safe to keep through deferral."""
+    if view is None:
+        return False
+    summary = view.summary
+    return (summary.state == "idle" and summary.queued_count == 0 and not summary.awaiting_owner
+            and (summary.progress is None or summary.progress.phase == "completed"))
+
+
+def _aged_log_only(entry: dict[str, Any], now: float) -> bool:
+    """D4: open, delivery-less, non-parked, validly past-stamped and strictly older than the limit."""
+    if entry.get("response") is not None or entry.get("delivery_id") or entry.get("parked_at"):
+        return False
+    stamp = entry.get("timestamp")
+    at = readers._emitted_epoch({"emitted_at": stamp}) if stamp else None
+    return at is not None and at <= now and now - at > LOG_ONLY_DISPLAY_MAX_S
 
 
 @dataclass
@@ -103,7 +132,10 @@ class Collector:
         self._last_reads: dict[tuple[str, str], readers.ReadResult] = {}
         self._projected: dict[str, Any] = {}
         self._projection_stamps: dict[str, tuple[int, int, int]] = {}
-        self._project_index = 0
+        self._project_index = 0                      # regular-lane cursor
+        self._ephemeral_index = 0                    # ephemeral-lane cursor (D1)
+        #: Consecutive budget deferrals per PHYSICAL session (root + identity_version) (D2).
+        self._deferrals: dict[str, int] = {}
         #: Per PHYSICAL session (root + identity_version): a recreated session gets a new index.
         self._orch: dict[str, orchestrator.ConversationIndex] = {}
         #: Test-session provenance per PHYSICAL session: (parent root, parent session), read once.
@@ -432,12 +464,27 @@ class Collector:
         # only decides `refresh_feed` below, and a session's stamp is recorded only once it is
         # actually projected this tick (not merely seen), so a deferred session is re-checked
         # next tick instead of being wrongly marked steady.
-        ordered = sessions[self._project_index:] + sessions[:self._project_index]
+        # cc-idle-status-flicker D1: regular then ephemeral lane, each rotated by its own cursor and
+        # bounded by its own count/wall budget, through one loop that delegates to _project_session.
+        regular = [s for s in sessions if not ephemeral_lib.is_ephemeral_root(s.root)]
+        ephemeral = [s for s in sessions if ephemeral_lib.is_ephemeral_root(s.root)]
+        self._project_index %= max(1, len(regular))
+        self._ephemeral_index %= max(1, len(ephemeral))
+        lanes = {
+            "regular": (REGULAR_PROJECTIONS_PER_TICK, REGULAR_BUDGET_S),
+            "ephemeral": (EPHEMERAL_PROJECTIONS_PER_TICK, EPHEMERAL_BUDGET_S),
+        }
+        ordered = ([("regular", s) for s in regular[self._project_index:] + regular[:self._project_index]]
+                   + [("ephemeral", s) for s in ephemeral[self._ephemeral_index:] + ephemeral[:self._ephemeral_index]])
         changed_keys = {candidate.root + candidate.identity_version for candidate in changed}
-        refreshed = 0
-        for session in ordered:
+        refreshed = {"regular": 0, "ephemeral": 0}
+        lane_started: dict[str, float] = {}
+        for lane, session in ordered:
             cache_key = session.root + session.identity_version
-            if refreshed >= 8 or (refreshed and time.monotonic() - started > 0.25):
+            cap, budget = lanes[lane]
+            lane_started.setdefault(lane, time.monotonic())
+            done = refreshed[lane]
+            if done >= cap or (done and time.monotonic() - lane_started[lane] > budget):
                 cached = self._projected.get(cache_key)
                 if cached is not None:
                     identity, prior_card, prior_detail, scope, source_map = cached
@@ -447,14 +494,20 @@ class Collector:
                         source.state = SourceState.STALE
                         source.detail = "Collection budget deferred this source; last good retained"
                     detail.sources = card.sources
+                    misses = self._deferrals.get(cache_key, 0) + 1
+                    self._deferrals[cache_key] = misses
                     if detail.orchestrator is not None:
-                        detail.orchestrator.collection = "stale"
+                        # D2: a settled-idle view keeps its status line through any number of
+                        # misses; any other view says "stale" only from the third miss on.
+                        detail.orchestrator.collection = (
+                            "ok" if _settled_idle(prior_detail.orchestrator)
+                            or misses < NONIDLE_STALE_AFTER_MISSES else "stale")
                     cards.append(card)
                     details[identity.key] = detail
                     scopes[identity.key] = scope
                     sources.update(source_map)
                 continue
-            refreshed += 1
+            refreshed[lane] += 1
             identity, card, detail, scope, source_map = self._project_session(
                 session, inventory, [r for r in rows_by_root.get(session.root, [])
                     if r.session == session.name and (not r.incarnation or r.incarnation == session.created)],
@@ -463,6 +516,7 @@ class Collector:
             )
             self._projected[cache_key] = (identity, card, detail, scope, source_map)
             self._projection_stamps[cache_key] = pending_stamps[cache_key]
+            self._deferrals.pop(cache_key, None)
             cards.append(card)
             details[identity.key] = detail
             scopes[identity.key] = scope
@@ -474,7 +528,8 @@ class Collector:
             card.pane_context = list(ctx)
             if card.identity.key in details:
                 details[card.identity.key].pane_context = list(ctx)
-        self._project_index = (self._project_index + refreshed) % max(1, len(sessions))
+        self._project_index = (self._project_index + refreshed["regular"]) % max(1, len(regular))
+        self._ephemeral_index = (self._ephemeral_index + refreshed["ephemeral"]) % max(1, len(ephemeral))
         transcripts: dict[str, Any] = {}
         for card in cards:
             ident = card.identity
@@ -485,6 +540,7 @@ class Collector:
         self._projected = {k: v for k, v in self._projected.items() if k in keep_projection}
         self._projection_stamps = {k: v for k, v in self._projection_stamps.items()
                                    if k in keep_projection}
+        self._deferrals = {k: v for k, v in self._deferrals.items() if k in keep_projection}
         # Evict departed sessions ONLY after a SUCCESSFUL inventory.
         if inventory.state == "ok":
             keep = {s.root + s.identity_version for s in inventory.sessions}
@@ -570,6 +626,7 @@ class Collector:
         self, session: LiveSession, inventory: Inventory, rows: list[BoardItem],
         *, refresh_feed: bool, fleet_roots: set[str], board: dict[str, Any],
     ) -> tuple[SessionIdentity, SessionCard, SessionDetailView, AckScope, dict[str, str]]:
+        projection_now = time.time()             # one projection clock per session (D4)
         label, label_source, alias, repo_id = label_for(session.root, inventory.registry)
         parent_root, parent_session = self._parents.get(session.root + session.identity_version, (None, None))
         key = self.handles.issue(
@@ -643,8 +700,13 @@ class Collector:
             victim = next(k for k in logs if k != active_slug)
             logs.pop(victim)
 
+        # D4: projection-only copy. The cache, the raw entry dicts and the YAML stay untouched.
+        logs_for_projection = {
+            slug: ([e for e in entries if not _aged_log_only(e, projection_now)], clean)
+            for slug, (entries, clean) in logs.items()
+        }
         facts = stage_facts(
-            session=session, session_key=key, handles=self.handles, logs=logs,
+            session=session, session_key=key, handles=self.handles, logs=logs_for_projection,
             context=context_data, board_rows=rows,
             status_excerpt=(status.text or "")[:2000] if status.text else None,
         )
@@ -721,7 +783,7 @@ class Collector:
         scope = scopes["session"]
 
         statuses.append(SourceStatus(key=key + ":collection-budget", label="Collection budget",
-            state=SourceState.OK, detail="At most 8 sessions / 250 ms of completed work per tick; 8 proposal and 128 attention names per session. Large inventories rotate; cached sources may lag."))
+            state=SourceState.OK, detail="Regular sessions: at most 8 / 250 ms of completed work per tick; test sessions: at most 2 / 50 ms, projected after regular sessions; independent rotation cursors; up to 10 sessions / 300 ms per tick in total. 8 proposal and 128 attention names per session. Large inventories rotate; cached sources may lag."))
         card = SessionCard(
             identity=identity, objective_excerpt=objective, objective_source=objective_source,
             stage=facts, attention_count=sum(1 for r in rows if not r.acked and r.row_class == "hot"), open_ask_count=sum(1 for a in asks if a.actionable),
@@ -753,7 +815,7 @@ class Collector:
                 # counts as known-and-absent.
                 pane_known=inventory.pane_commands is not None and bool(recorded_pane_id),
                 pane_present=pane_match is not None,
-                pane_command=pane_match)
+                pane_command=pane_match, now=projection_now)
         except Exception:
             orch_view = orchestrator.unavailable_view()
         summary = orch_view.summary

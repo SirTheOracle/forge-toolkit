@@ -241,3 +241,39 @@ def test_session_parent_is_unstamped_for_a_plain_session_and_unknown_when_tmux_f
     assert session_parent(checkout.cfg(), "$4") == (None, None)
     (checkout.tools / "tmux").write_text("#!/bin/bash\nexit 1\n")
     assert session_parent(checkout.cfg(), "$4") is None
+
+
+# ── cc-idle-status-flicker D1: test sessions have their own projection lane ──────────────────
+
+
+def test_ephemeral_cold_start_remains_eventually_visible_under_full_regular_lane(checkout, tmp_path, fake_temp, monkeypatch):
+    from forge_web import collector as collector_module
+    monkeypatch.setattr(collector_module, "REGULAR_BUDGET_S", 60.0)
+    monkeypatch.setattr(collector_module, "EPHEMERAL_BUDGET_S", 60.0)
+    normal = tmp_path / "proj"
+    (normal / ".dev").mkdir(parents=True)
+    regular = [LiveSession("reg-%02d" % n, str(normal), "$%d" % (n + 10), "1700000000", True) for n in range(12)]
+    tests = []
+    for n in range(5):
+        r = fake_temp / ("fbid.%d" % n) / "rootA"
+        (r / ".dev").mkdir(parents=True)
+        tests.append(LiveSession("fbid%d-1" % n, str(r), "$%d" % (n + 60), "1700000000", True))
+    collector = Collector(checkout.cfg(), handles=HandleTable(), sampler=BoardSampler(), server_instance="i",
+                          mutations_enabled=True, mutations_detail="")
+    inventory = Inventory(sessions=tests[:2] + regular + tests[2:])      # test sessions first: adversarial
+    seen: dict[str, int] = {}
+    for tick in range(1, 4):                                            # ceil(5 / 2) = 3 ticks
+        collector._publish(inventory)
+        fleet = collector.snapshot().fleet
+        regs = [c for c in fleet.sessions if not c.identity.ephemeral]
+        assert len(regs) == min(12, 8 * tick)                           # the regular lane is full and unslowed
+        for card in fleet.sessions:
+            if card.identity.ephemeral:
+                seen.setdefault(card.identity.name, tick)
+                assert collector.snapshot().details[card.identity.key].identity == card.identity
+    assert set(seen) == {s.name for s in tests} and max(seen.values()) <= 3
+    for _ in range(3):                                                  # cached retention afterwards
+        collector._publish(inventory)
+        fleet = collector.snapshot().fleet
+        assert {c.identity.name for c in fleet.sessions if c.identity.ephemeral} == {s.name for s in tests}
+        assert all(c.identity.key in collector.snapshot().details for c in fleet.sessions)

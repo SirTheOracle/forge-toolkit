@@ -1,5 +1,6 @@
 """Regression paths W6–W15 through collector, HTTP adapter and operation ownership."""
 import asyncio
+import datetime
 import json
 import os
 import subprocess
@@ -19,6 +20,9 @@ from forge_web.config import child_env
 from conftest import write_log, write_json
 
 CREATED='1700000000'
+#: cc-idle-status-flicker D4: the seeded pending must be younger than LOG_ONLY_DISPLAY_MAX_S, or the
+#: collector (correctly) demotes it as an old callback-less log row.
+SEED_TS=datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).strftime('%Y-%m-%dT%H:%M:%SZ')
 RID='11111111-1111-4111-a111-111111111111'
 
 def collector(checkout):
@@ -29,7 +33,7 @@ def session(root, name='forge-a', sid='$1', created=CREATED):
 
 def seed(root,name='forge-a',slug='alpha'):
     (root/'.dev'/f'forge-context.{name}.yml').write_text('active_pipeline: '+slug+'\n')
-    write_log(root,slug,[{'timestamp':'2026-09-14T10:00:00Z','stage':'coding','session':name,'incarnation':CREATED,'response':None,'to':'codex-a'}])
+    write_log(root,slug,[{'timestamp':SEED_TS,'stage':'coding','session':name,'incarnation':CREATED,'response':None,'to':'codex-a'}])
 
 def test_same_root_rows_and_attention_do_not_leak(checkout,project_root):
     seed(project_root);seed(project_root,'forge-b','beta')
@@ -87,7 +91,7 @@ def test_no_id_current_reply_uses_recorded_path_and_prefix(project_root,tmp_path
 def test_pending_handle_captures_displayed_callback_and_rejects_foreign(checkout,project_root):
     seed(project_root);seed(project_root,'forge-b','beta')
     callback=project_root/'.dev/forge-tmp/callbacks/alpha-coding.forge-a.1700000000.callback'
-    callback.write_text('slug: alpha\nstage: coding\nstatus: BLOCKED\nworker: codex-a\ntimestamp: 2026-09-14T10:00:00Z\nsession: forge-a\nincarnation: "1700000000"\nselected_pending_timestamp: "2026-09-14T10:00:00Z"\ncallback_id: original\nmessage: callback\n')
+    callback.write_text('slug: alpha\nstage: coding\nstatus: BLOCKED\nworker: codex-a\ntimestamp: '+SEED_TS+'\nsession: forge-a\nincarnation: "1700000000"\nselected_pending_timestamp: "'+SEED_TS+'"\ncallback_id: original\nmessage: callback\n')
     app=create_app(checkout.cfg());c=app.state.collector;c._publish(Inventory(sessions=[session(project_root),session(project_root,'forge-b','$2')]))
     a,b=sorted(c.snapshot().fleet.sessions,key=lambda x:x.identity.name)
     old=a.stage.current_pending.object_key
