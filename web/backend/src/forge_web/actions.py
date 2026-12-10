@@ -150,6 +150,20 @@ class CommandTable:
             "send-keys", "-t", target, "Enter",
         ]
 
+    def answer_terminal(self, sid: str, digit: str) -> list[str]:
+        """Answer a pane-0 AskUserQuestion selector: leave copy mode (as `clear` does), then
+        send the option's digit as a literal key. No Enter: evidence does not establish that
+        Claude Code's selector needs one, and an unneeded Enter could land on a LATER, unrelated
+        dialog if one has already opened (plan: "an unneeded Enter must never be sent"). `digit`
+        is the only thing here that ever varied with the request, and it is validated upstream
+        to be a single ASCII digit 1-8 before this is called."""
+        target = "%s:0.0" % sid
+        return [
+            str(self.cfg.exe.tmux),
+            "if-shell", "-F", "-t", target, "#{pane_in_mode}", "send-keys -t '%s' -X cancel" % target, ";",
+            "send-keys", "-t", target, "-l", digit,
+        ]
+
     def park(self, name: str, root: str, sid: str, created: str, *, slug: str, stage: str,
              reason: str, pending_ts: str, callback_id: str, callback_sha: str) -> list[str]:
         return [
@@ -504,6 +518,11 @@ class ActionRunner:
                     "Clear context sent to the orchestrator pane. It starts its next message "
                     "with no memory of this conversation." if completed and rc == 0
                     else "Clear context was NOT sent (rc %d)." % rc)
+            elif plan.action == "answer-terminal":
+                receipt.components = OutcomeComponents(delivered=(completed and rc == 0))
+                receipt.summary = (
+                    "Option sent to the orchestrator's terminal selector (pane 0)." if completed and rc == 0
+                    else "The option was NOT sent (rc %d)." % rc)
             elif plan.action in ("park", "resolve"):
                 receipt.components = parse_park(out, err)
                 receipt.summary = _park_summary(receipt.components, rc)

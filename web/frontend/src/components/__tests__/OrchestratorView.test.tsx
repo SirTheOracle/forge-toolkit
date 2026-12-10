@@ -68,13 +68,15 @@ function receipt(action: string, requestId = "req-1"): OperationReceipt {
 
 const terminal = (over: Partial<AwaitingOwner> = {}): AwaitingOwner => ({ kind: "terminal", text: "The orchestrator is asking in the terminal: Pick?",
   pane_label: "pane 0", question: "Pick?", options: ["A", "B"], question_count: 2, tool_name: "AskUserQuestion",
-  command: null, ask_key: null, evidence: "exact", detail: "Answer in the terminal.", ...over });
+  command: null, ask_key: null, answerable: false, dialog_id: null,
+  evidence: "exact", detail: "Answer in the terminal.", ...over });
 
 const ask = { object_key: "o-" + "a".repeat(32), ask_id: "ask-1", mode: "stage", emitted_at: "t", slug: "s",
   stage: "coding", worker: null, snippet: "Which option?", question_text: "Which option?", text_state: "full" as const,
   text_label: "Saved question", saved_bytes: 1, full_redacted_bytes: 1, actionable: true, ownership_note: "" };
 
-const openItems = (d: SessionDetailView) => render(<OpenItems detail={d} matched={new Set()} />);
+const openItems = (d: SessionDetailView, extra: Partial<Parameters<typeof OpenItems>[0]> = {}) =>
+  render(<OpenItems detail={d} matched={new Set()} {...extra} />);
 
 beforeEach(() => { vi.resetAllMocks(); window.sessionStorage.clear(); });
 
@@ -393,6 +395,47 @@ describe("OpenItems", () => {
     expect(screen.getByText("Question 1 of 2")).toBeInTheDocument();
     expect(screen.getByText(/not a Forge ask/)).toBeInTheDocument();
     expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("renders an answer button per option only when the dialog is answerable, and posts the chosen index", () => {
+    const onAnswer = vi.fn();
+    const item = terminal({ question_count: 1, answerable: true, dialog_id: "o-" + "1".repeat(32) });
+    openItems(detail({ orchestrator: orch({ state: "waiting_terminal", awaiting_owner: [item] }) }),
+      { onAnswer, busy: false });
+    const buttons = screen.getAllByRole("button");
+    expect(buttons.map((b) => b.textContent)).toEqual(["A", "B"]);
+    fireEvent.click(screen.getByRole("button", { name: "B" }));
+    expect(onAnswer).toHaveBeenCalledWith("answer-terminal", { dialog_id: item.dialog_id, option_index: 2 });
+  });
+
+  it("disables the answer buttons while a request is in flight for this session", () => {
+    const item = terminal({ question_count: 1, answerable: true, dialog_id: "o-1" });
+    openItems(detail({ orchestrator: orch({ awaiting_owner: [item] }) }), { onAnswer: vi.fn(), busy: true });
+    for (const button of screen.getAllByRole("button")) expect(button).toBeDisabled();
+  });
+
+  it("shows a sent confirmation after delivery and keeps the buttons disabled", () => {
+    const onAnswer = vi.fn();
+    const item = terminal({ question_count: 1, answerable: true, dialog_id: "o-1" });
+    const d = detail({ orchestrator: orch({ awaiting_owner: [item] }) });
+    const view = render(<OpenItems detail={d} matched={new Set()} onAnswer={onAnswer} busy={false} />);
+    fireEvent.click(screen.getByRole("button", { name: "B" }));
+    view.rerender(<OpenItems detail={d} matched={new Set()} onAnswer={onAnswer} busy={false}
+      outcome={{ action: "answer-terminal", receipt: receipt("answer-terminal") }} />);
+    expect(screen.getByText("Sent — option 2.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "B" })).toBeDisabled();
+  });
+
+  it("shows the server's refusal reason and re-enables the buttons", () => {
+    const onAnswer = vi.fn();
+    const item = terminal({ question_count: 1, answerable: true, dialog_id: "o-1" });
+    const d = detail({ orchestrator: orch({ awaiting_owner: [item] }) });
+    const view = render(<OpenItems detail={d} matched={new Set()} onAnswer={onAnswer} busy={false} />);
+    fireEvent.click(screen.getByRole("button", { name: "A" }));
+    view.rerender(<OpenItems detail={d} matched={new Set()} onAnswer={onAnswer} busy={false}
+      outcome={{ action: "answer-terminal", error: "object_changed: the dialog changed between display and launch" }} />);
+    expect(screen.getByRole("alert")).toHaveTextContent("object_changed");
+    expect(screen.getByRole("button", { name: "A" })).not.toBeDisabled();
   });
 
   it("names a worker notice by pane and never as the orchestrator waiting", () => {

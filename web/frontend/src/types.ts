@@ -319,6 +319,8 @@ export interface AwaitingOwner {
   tool_name: string | null;
   command: string | null;
   ask_key: string | null;
+  answerable: boolean;
+  dialog_id: string | null;
   evidence: "exact" | "limited" | "board" | "record";
   detail: string;
 }

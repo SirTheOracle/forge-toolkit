@@ -325,6 +325,136 @@ def test_the_transcript_route_is_read_only_and_paged(client, checkout):
     assert len(checkout.calls()) == before
 
 
+def _perm_record(root, *, name="forge-x", sid="$4", created="1700000000",
+                 options=("Yes",), question_count=1, multi_select=False, tool_name="AskUserQuestion"):
+    import datetime
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    return {
+        "schema": "cc-attention/1", "event": "permissionrequest", "variant": "permission",
+        "session": name, "root": str(root), "pane_index": "0", "role": "orchestrator",
+        "emitted_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "emitted_at_precise": now.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+        "state": "needs-input", "tool_name": tool_name, "command": "", "command_hash": "00000000",
+        "question_snippet": "Pick?", "question_options": list(options),
+        "question_count": question_count, "multi_select": multi_select,
+        "session_id": sid, "session_created": created,
+    }
+
+
+def _await_answerable(client, key):
+    import time
+
+    for _ in range(80):
+        detail = client.get("/api/sessions/%s" % key).json()
+        entries = [a for a in ((detail.get("orchestrator") or {}).get("summary") or {}).get("awaiting_owner", [])
+                  if a["kind"] == "terminal" and a.get("answerable")]
+        if entries:
+            return detail, entries[0]
+        time.sleep(0.05)
+    raise AssertionError("the dialog never became answerable")
+
+
+def _await_exited(client, operation_id):
+    import time
+
+    for _ in range(80):
+        receipt = client.get("/api/operations/%s" % operation_id).json()
+        if receipt["state"] not in ("queued", "running"):
+            return receipt
+        time.sleep(0.05)
+    raise AssertionError("the operation never finished")
+
+
+def test_answer_terminal_sends_the_option_digit(client):
+    root = client.forge_root
+    (root / ".dev/attention/perm.forge-x.0000000a.json").write_text(json.dumps(_perm_record(root)))
+    client.post("/api/refresh")
+    fleet = wait_for_session(client)
+    key = fleet["sessions"][0]["identity"]["key"]
+    detail, entry = _await_answerable(client, key)
+    response = client.post("/api/sessions/%s/actions/answer-terminal" % key, json={
+        "revision": detail["revision"], "request_id": RID,
+        "dialog_id": entry["dialog_id"], "option_index": 1})
+    assert response.status_code == 200
+    receipt = _await_exited(client, response.json()["operation_id"])
+    assert receipt["state"] == "exited" and receipt["rc"] == 0
+    assert "Option sent" in receipt["summary"]
+
+
+def test_answer_terminal_refuses_an_out_of_range_option(client):
+    root = client.forge_root
+    (root / ".dev/attention/perm.forge-x.0000000a.json").write_text(json.dumps(_perm_record(root)))
+    client.post("/api/refresh")
+    fleet = wait_for_session(client)
+    key = fleet["sessions"][0]["identity"]["key"]
+    detail, entry = _await_answerable(client, key)
+    response = client.post("/api/sessions/%s/actions/answer-terminal" % key, json={
+        "revision": detail["revision"], "request_id": RID,
+        "dialog_id": entry["dialog_id"], "option_index": 2})
+    assert response.status_code == 422 and response.json()["code"] == "not_actionable"
+
+
+def test_answer_terminal_refuses_an_unknown_dialog_id(client):
+    fleet = wait_for_session(client)
+    key = fleet["sessions"][0]["identity"]["key"]
+    detail = client.get("/api/sessions/%s" % key).json()
+    response = client.post("/api/sessions/%s/actions/answer-terminal" % key, json={
+        "revision": detail["revision"], "request_id": RID,
+        "dialog_id": "o-" + "0" * 32, "option_index": 1})
+    assert response.status_code == 404 and response.json()["code"] == "unknown_object"
+
+
+def test_answer_terminal_refuses_a_dialog_replaced_before_launch(client):
+    root = client.forge_root
+    (root / ".dev/attention/perm.forge-x.0000000a.json").write_text(json.dumps(_perm_record(root)))
+    client.post("/api/refresh")
+    fleet = wait_for_session(client)
+    key = fleet["sessions"][0]["identity"]["key"]
+    detail, entry = _await_answerable(client, key)
+    # A new question overwrites the live dialog before this action's lock-time revalidation runs.
+    (root / ".dev/attention/perm.forge-x.0000000a.json").write_text(
+        json.dumps(_perm_record(root, options=("No",))))
+    response = client.post("/api/sessions/%s/actions/answer-terminal" % key, json={
+        "revision": detail["revision"], "request_id": RID,
+        "dialog_id": entry["dialog_id"], "option_index": 1})
+    assert response.status_code == 200
+    receipt = _await_exited(client, response.json()["operation_id"])
+    assert receipt["state"] == "refused" and "changed between display and launch" in receipt["summary"]
+
+
+def test_answer_terminal_refuses_a_stale_revision(client):
+    root = client.forge_root
+    (root / ".dev/attention/perm.forge-x.0000000a.json").write_text(json.dumps(_perm_record(root)))
+    client.post("/api/refresh")
+    fleet = wait_for_session(client)
+    key = fleet["sessions"][0]["identity"]["key"]
+    detail, entry = _await_answerable(client, key)
+    response = client.post("/api/sessions/%s/actions/answer-terminal" % key, json={
+        "revision": detail["revision"] + 10_000, "request_id": RID,
+        "dialog_id": entry["dialog_id"], "option_index": 1})
+    assert response.status_code == 409 and response.json()["code"] == "stale_revision"
+
+
+def test_a_non_answerable_terminal_notice_carries_no_dialog_id(client):
+    root = client.forge_root
+    (root / ".dev/attention/perm.forge-x.0000000a.json").write_text(
+        json.dumps(_perm_record(root, question_count=2)))
+    client.post("/api/refresh")
+    fleet = wait_for_session(client)
+    key = fleet["sessions"][0]["identity"]["key"]
+    for _ in range(80):
+        detail = client.get("/api/sessions/%s" % key).json()
+        entries = (detail.get("orchestrator") or {}).get("summary", {}).get("awaiting_owner", [])
+        if entries:
+            break
+        import time
+
+        time.sleep(0.05)
+    (entry,) = entries
+    assert entry["answerable"] is False and entry["dialog_id"] is None
+
+
 def test_transcript_cursor_and_session_errors(client):
     fleet = wait_for_session(client)
     key = fleet["sessions"][0]["identity"]["key"]

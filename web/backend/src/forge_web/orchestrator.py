@@ -14,6 +14,7 @@ creation - is excluded. A LIMITED record never proves exact identity, current ac
 from __future__ import annotations
 
 import datetime
+import glob
 import hashlib
 import json
 import os
@@ -943,11 +944,57 @@ def _describe_live(pub: Published, progress: StageProgress | None, *, now: float
                                 since=since_untracked, observed_by="records", observed_at=live.get("updated_at"))
 
 
+def answerable_perm(tool: str, ident: str, question_count: int | None,
+                     multi_select: bool, options: list[str]) -> bool:
+    """Command Center answer-terminal gate (plan rule 2): a single-question, single-select
+    pane-0 AskUserQuestion, exact tmux identity, at least one option. Computed ONCE here —
+    never re-derived by the frontend or re-derived differently by the action's revalidation."""
+    return (tool == "AskUserQuestion" and ident == "exact" and question_count == 1
+            and not multi_select and len(options) >= 1)
+
+
+def live_terminal_perm(session: LiveSession) -> dict[str, Any] | None:
+    """Fresh, narrow re-read of this session's pane-0 permission record straight off disk,
+    bypassing the cached collector snapshot entirely. Used ONLY to revalidate an
+    answer-terminal action immediately before it sends a keystroke (R9): the cached view can
+    be a couple of seconds stale, and nothing typed into the pane may be chosen from state
+    that old. Mirrors `ConversationIndex._load_perm`'s validation and `project_view`'s newest-
+    record and Stop-exclusion rules; does NOT replicate the turn-completion ("last_done")
+    exclusion, which needs the full conversation index — a dialog a completed turn already
+    cleared disappears from the display's buttons on the NEXT poll either way."""
+    adir = os.path.join(session.root, ".dev", "attention")
+    sstate, srec = _read_record(os.path.join(adir, "stop.%s.json" % session.name))
+    stop_at = None
+    if sstate == "ok" and isinstance(srec, dict) and identity_of(srec, session, "emitted_at") is not None:
+        stop_at = _epoch(srec.get("emitted_at"))
+    pattern = os.path.join(adir, "perm.%s.*.json" % glob.escape(session.name))
+    newest: tuple[float, dict[str, Any]] | None = None
+    for path in glob.glob(pattern):
+        state, rec = _read_record(path)
+        if state != "ok" or not isinstance(rec, dict) or rec.get("variant") != "permission" \
+                or rec.get("schema") != "cc-attention/1" or rec.get("event") != "permissionrequest" \
+                or str(rec.get("pane_index", "0")) != "0" or rec.get("role", "orchestrator") != "orchestrator":
+            continue
+        ident = identity_of(rec, session, "emitted_at")
+        if ident is None:
+            continue
+        at = _epoch(rec.get("emitted_at_precise")) or _epoch(rec.get("emitted_at"))
+        if at is None or time.time() - at > PERM_FRESH_S:
+            continue
+        if stop_at is not None and stop_at > at:
+            continue                            # a later Stop ended the dialog
+        if newest is None or at > newest[0]:
+            newest = (at, {**rec, "_identity": ident})
+    return newest[1] if newest is not None else None
+
+
 def project_view(pub: Published | None, *, asks: list[AskCard], rows: list[BoardItem],
                  facts: StageFacts, feed: list[FeedEntry], board_fresh: bool,
                  pane_known: bool = False, pane_present: bool = True,
                  pane_command: str | None = None,
-                 now: float | None = None) -> OrchestratorView:
+                 now: float | None = None,
+                 handles: HandleTable | None = None,
+                 session_key: str | None = None) -> OrchestratorView:
     now = time.time() if now is None else now
     if pub is None:
         return unavailable_view()
@@ -979,12 +1026,18 @@ def project_view(pub: Published | None, *, asks: list[AskCard], rows: list[Board
         options = [str(o)[:60] for o in perm.get("question_options") or []][:8]
         ident = perm["_identity"]
         exact_perm = exact_perm or ident == "exact"
+        question_count = perm.get("question_count") if isinstance(perm.get("question_count"), int) else None
+        answerable = answerable_perm(tool, ident, question_count, bool(perm.get("multi_select")), options)
+        dialog_id = None
+        if answerable and handles is not None and session_key is not None:
+            version = str(perm.get("emitted_at_precise") or perm.get("emitted_at") or "")
+            dialog_id = handles.issue("terminal_dialog", session_key, "terminal-dialog", version)
         awaiting.append(AwaitingOwner(
             kind="terminal", pane_label="pane 0", tool_name=tool[:64] or None,
             command=(str(perm.get("command") or "")[:300] or None),
             question=question, options=options,
-            question_count=perm.get("question_count") if isinstance(perm.get("question_count"), int) else None,
-            evidence=ident,
+            question_count=question_count,
+            evidence=ident, answerable=answerable, dialog_id=dialog_id,
             text=("The orchestrator is asking in the terminal: %s" % question if question
                   else "The orchestrator needs terminal permission for %s." % (tool or "a tool")),
             detail="Answer in the terminal. This is not a Forge ask; the browser cannot approve it."

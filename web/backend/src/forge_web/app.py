@@ -21,7 +21,7 @@ from fastapi import Body, FastAPI, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import project_api
+from . import orchestrator, project_api
 from .actions import ActionRefused, ActionRunner, Plan
 from .ack import ack_scope
 from .collector import Collector
@@ -31,6 +31,7 @@ from .launch import LaunchSpec
 from .models import (
     AckRequest,
     AnswerRequest,
+    AnswerTerminalRequest,
     ControlRequest,
     DismissRequest,
     FleetSnapshot,
@@ -379,6 +380,61 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                 session_created=identity.created, session_root=identity.root,
                 object_ref=ref, revalidate_object=revalidate)
         return await runner.submit("dismiss", payload.model_dump(), factory, key)
+
+    @app.post("/api/sessions/{key}/actions/answer-terminal", response_model=OperationReceipt)
+    async def post_answer_terminal(key: str, payload: AnswerTerminalRequest) -> OperationReceipt:
+        """Answer a pane-0 AskUserQuestion selector from the Command Center (plan
+        cc-terminal-answer-buttons). `dialog_id` is the handle shown on the matching
+        `AwaitingOwner`; everything else about WHAT is typed into the pane is resolved
+        server-side, under the lock, immediately before launch — the request contributes only
+        the validated `option_index`."""
+        snapshot, detail = _session(key)
+        _revision_guard(snapshot, payload.revision)
+        identity = detail.identity
+        ref = handles.resolve(payload.dialog_id, expect_kind="terminal_dialog")
+        if ref.session_key != identity.key:
+            raise ActionRefused("object_changed", "dialog handle belongs to another session")
+        awaiting = detail.orchestrator.summary.awaiting_owner if detail.orchestrator else []
+        entry = next((a for a in awaiting
+                     if a.kind == "terminal" and a.dialog_id == payload.dialog_id), None)
+        if entry is None or not entry.answerable:
+            raise ActionRefused("not_actionable",
+                                "this dialog can no longer be answered from the browser")
+        if not (1 <= payload.option_index <= len(entry.options)):
+            raise ActionRefused("not_actionable",
+                                "option %d is out of range (%d option(s))"
+                                % (payload.option_index, len(entry.options)))
+
+        def revalidate() -> tuple[str, str]:
+            from .discovery import LiveSession
+
+            live = LiveSession(name=identity.name, root=identity.root, session_id=identity.session_id,
+                               created=identity.created, has_dev=True)
+            perm = orchestrator.live_terminal_perm(live)
+            if perm is None:
+                return "gone", ""
+            tool = str(perm.get("tool_name") or "")
+            options = [str(o)[:60] for o in perm.get("question_options") or []][:8]
+            question_count = perm.get("question_count") if isinstance(perm.get("question_count"), int) else None
+            answerable = orchestrator.answerable_perm(
+                tool, perm["_identity"], question_count, bool(perm.get("multi_select")), options)
+            if not answerable or not (1 <= payload.option_index <= len(options)):
+                return "gone", ""
+            version = str(perm.get("emitted_at_precise") or perm.get("emitted_at") or "")
+            return version, HandleTable.compute_key(
+                "terminal_dialog", identity.key, "terminal-dialog", version)
+
+        def factory() -> Plan:
+            return Plan(
+                action="answer-terminal",
+                argv=runner.commands.answer_terminal(identity.session_id, str(payload.option_index)),
+                cwd=identity.root, lock_key=identity.key, lock_kind="session",
+                session_name=identity.name, session_id=identity.session_id,
+                session_created=identity.created, session_root=identity.root,
+                object_ref=ref, revalidate_object=revalidate,
+            )
+
+        return await runner.submit("answer-terminal", payload.model_dump(), factory, key)
 
     async def _control(key: str, payload: ControlRequest) -> OperationReceipt:
         snapshot, detail = _session(key)

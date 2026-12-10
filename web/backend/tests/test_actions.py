@@ -535,6 +535,18 @@ def test_clear_types_the_fixed_command_into_pane_zero_of_the_resolved_session(ch
     assert all(a == target for i, a in enumerate(argv) if argv[i - 1] == "-t")
 
 
+def test_answer_terminal_sends_only_the_digit_and_no_enter(checkout):
+    cfg = checkout.cfg()
+    argv = CommandTable(cfg).answer_terminal(SID, "2")
+    target = "%s:0.0" % SID
+    assert argv[0] == str(cfg.exe.tmux)
+    assert argv[argv.index("-l") + 1] == "2"
+    # No trailing "Enter": an unneeded Enter could land on a later, unrelated dialog.
+    assert "Enter" not in argv
+    assert argv[-4:] == ["-t", target, "-l", "2"]
+    assert all(a == target for i, a in enumerate(argv) if argv[i - 1] == "-t")
+
+
 def test_pane_context_is_normalised_to_percent_used():
     from forge_web.panes import parse_context
     assert parse_context("stuff\n  [Opus 5.5] ctx: 91k (9%)\n  auto mode on\n") == (9, "91k")

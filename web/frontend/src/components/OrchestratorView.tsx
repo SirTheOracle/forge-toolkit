@@ -2,7 +2,7 @@ import { Fragment, useId, useMemo, useRef, useState, useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ApiProblem, getTranscript } from "../api";
 import type {
-  AwaitingOwner, SessionDetailView, TranscriptMessage, TranscriptPage,
+  AwaitingOwner, OperationReceipt, SessionDetailView, TranscriptMessage, TranscriptPage,
 } from "../types";
 import { AskCards, TERMINAL_REQUIRED } from "./ActionCards";
 import Icon from "./Icon";
@@ -85,12 +85,35 @@ export function ActivityBanner({ detail, now }: { detail: SessionDetailView; now
 function boardTerminal(detail: SessionDetailView): AwaitingOwner[] {
   return detail.board_items.filter((row) => TERMINAL_REQUIRED.has(row.condition)).map((row): AwaitingOwner => ({
     kind: "terminal", text: row.msg, pane_label: null, question: null, options: [],
-    question_count: null, tool_name: null, command: null, ask_key: null, evidence: "board",
+    question_count: null, tool_name: null, command: null, ask_key: null,
+    answerable: false, dialog_id: null, evidence: "board",
     detail: "An ordinary message to pane 0 is still available below, but it is not modal approval.",
   }));
 }
 
-function TerminalBlock({ item, name }: { item: AwaitingOwner; name: string }) {
+/** The shape App/SessionDetail's action pipeline hands down; see SessionDetail.Outcome. Kept
+ * structural (not imported) to avoid a cycle, since SessionDetail already imports this module. */
+export type TerminalAnswerAction = (action: "answer-terminal", body: { dialog_id: string; option_index: number }) => void;
+interface TerminalAnswerOutcome { action: string; receipt?: OperationReceipt; error?: string }
+
+function TerminalBlock({ item, name, onAnswer, busy, outcome }: {
+  item: AwaitingOwner; name: string;
+  onAnswer?: TerminalAnswerAction; busy?: boolean; outcome?: TerminalAnswerOutcome | null;
+}) {
+  const [picked, setPicked] = useState<number | null>(null);
+  const [resolved, setResolved] = useState<"sent" | "refused" | null>(null);
+  const matching = outcome && outcome.action === "answer-terminal" ? outcome : null;
+  useEffect(() => {
+    if (busy || picked === null || resolved !== null || !matching) return;
+    setResolved(matching.receipt?.components.delivered === true ? "sent" : "refused");
+  }, [busy, picked, resolved, matching]);
+  const disabled = Boolean(busy) || resolved === "sent";
+  const choose = (n: number) => {
+    if (!onAnswer || !item.dialog_id || disabled) return;
+    setPicked(n); setResolved(null);
+    onAnswer("answer-terminal", { dialog_id: item.dialog_id, option_index: n });
+  };
+  const showButtons = item.answerable && Boolean(item.dialog_id) && Boolean(onAnswer);
   return (
     <div className="open-item terminal-required">
       <p className="open-meta">Answer in the terminal{item.pane_label ? ` · ${item.pane_label}` : ""}</p>
@@ -99,26 +122,50 @@ function TerminalBlock({ item, name }: { item: AwaitingOwner; name: string }) {
       {item.question && item.question_count !== null && item.question_count > 1 && (
         <p className="provenance">Question 1 of {item.question_count}</p>
       )}
-      {item.options.length > 0 && <ul className="feed">{item.options.map((o) => <li key={o}>{o}</li>)}</ul>}
+      {item.options.length > 0 && (showButtons ? (
+        <ul className="feed">
+          {item.options.map((o, i) => (
+            <li key={o}>
+              <button type="button" className="fi-btn" disabled={disabled} onClick={() => choose(i + 1)}>{o}</button>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <ul className="feed">{item.options.map((o) => <li key={o}>{o}</li>)}</ul>
+      ))}
+      {showButtons && resolved === "sent" && picked !== null && (
+        <p className="provenance">Sent — option {picked}.</p>
+      )}
+      {showButtons && resolved === "refused" && (
+        <p role="alert">{matching?.error ?? matching?.receipt?.summary ?? "The option was not sent."}</p>
+      )}
       {item.command && <p className="provenance">{item.tool_name}: {item.command}</p>}
       <p className="provenance">
-        This is a native permission or trust selector in the pane, not a Forge ask. It cannot be
-        answered from the browser. Attach to {name} in tmux and answer it there. {item.detail}
+        {showButtons
+          ? <>This is a native permission or trust selector in the pane, not a Forge ask. Pick an
+              option above, or attach to {name} in tmux and answer it there. {item.detail}</>
+          : <>This is a native permission or trust selector in the pane, not a Forge ask. It cannot be
+              answered from the browser. Attach to {name} in tmux and answer it there. {item.detail}</>}
       </p>
     </div>
   );
 }
 
-/** What is still open, after the last message (plan §3.4 item 5). Render-only, no inputs.
- * `matched` holds the conversational questions already marked in place in the transcript. */
-export function OpenItems({ detail, matched }: { detail: SessionDetailView; matched: Set<AwaitingOwner> }) {
+/** What is still open, after the last message (plan §3.4 item 5). Render-only except for the
+ * pane-0 answer buttons (command-center-terminal-answer-buttons). `matched` holds the
+ * conversational questions already marked in place in the transcript. */
+export function OpenItems({ detail, matched, onAnswer, busy, outcome }: {
+  detail: SessionDetailView; matched: Set<AwaitingOwner>;
+  onAnswer?: TerminalAnswerAction; busy?: boolean; outcome?: TerminalAnswerOutcome | null;
+}) {
   const items = detail.orchestrator?.summary.awaiting_owner;
   const dialogs = items ? items.filter(isPaneZeroDialog) : boardTerminal(detail);
   const questions = (items ?? []).filter((item) => item.kind === "message" && !matched.has(item));
   const notices = workerNotices(detail);
   return (
     <div className="open-items">
-      {dialogs.map((item, n) => <TerminalBlock key={`t${n}${item.text}`} item={item} name={detail.identity.name} />)}
+      {dialogs.map((item, n) => <TerminalBlock key={`t${n}${item.dialog_id ?? item.text}`} item={item}
+        name={detail.identity.name} onAnswer={onAnswer} busy={busy} outcome={outcome} />)}
       {questions.map((item, n) => (
         <div className="open-item asking" key={`m${n}`}>
           <p className="open-meta">Orchestrator is asking</p>
@@ -208,7 +255,10 @@ function merge(a: TranscriptMessage[], b: TranscriptMessage[]): TranscriptMessag
 /** The conversation, always mounted for the selected session (hidden, not unmounted, while Details
  * is open). Keyed by session + transcript revision so a bare 2 s poll never refetches; earlier
  * pages are kept across revisions. Open items follow the last message. */
-export function TranscriptPanel({ detail, hidden = false }: { detail: SessionDetailView; hidden?: boolean }) {
+export function TranscriptPanel({ detail, hidden = false, onAnswer, busy, outcome }: {
+  detail: SessionDetailView; hidden?: boolean;
+  onAnswer?: TerminalAnswerAction; busy?: boolean; outcome?: TerminalAnswerOutcome | null;
+}) {
   const sessionKey = detail.identity.key;
   const view = detail.orchestrator;
   const revision = view?.transcript_revision ?? "none";
@@ -292,7 +342,7 @@ export function TranscriptPanel({ detail, hidden = false }: { detail: SessionDet
               : ""}
           </p>
         )}
-        <OpenItems detail={detail} matched={matched} />
+        <OpenItems detail={detail} matched={matched} onAnswer={onAnswer} busy={busy} outcome={outcome} />
       </div>
     </div>
   );

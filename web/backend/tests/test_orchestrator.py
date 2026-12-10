@@ -126,9 +126,11 @@ def page(pub, cursor=None, handles=None, key=KEY, instance="inst"):
     return orch.page(pub, handles if handles is not None else HandleTable(), key, instance, cursor)
 
 
-def view(pub, now, *, asks=(), rows=(), facts=None, feed=(), board_fresh=True):
+def view(pub, now, *, asks=(), rows=(), facts=None, feed=(), board_fresh=True,
+         handles=None, session_key=None):
     return orch.project_view(pub, asks=list(asks), rows=list(rows), facts=facts or StageFacts(),
-                             feed=list(feed), board_fresh=board_fresh, now=now)
+                             feed=list(feed), board_fresh=board_fresh, now=now,
+                             handles=handles, session_key=session_key)
 
 
 def row(root, condition, msg="m", acked=False):
@@ -144,12 +146,14 @@ def event(kind, offset, *, slug="alpha", stage="coding", proof=True, worker="cod
                      slug=slug, stage=stage, session_proof=proof, detail=detail)
 
 
-def perm(root, *, offset=0.0, exact=True, question="Pick?", options=("A", "B"), h="0000000a"):
+def perm(root, *, offset=0.0, exact=True, question="Pick?", options=("A", "B"), h="0000000a",
+         question_count=2, multi_select=False, tool_name="AskUserQuestion"):
     rec = {"schema": "cc-attention/1", "event": "permissionrequest", "variant": "permission",
            "session": "forge-a", "root": str(root), "pane_index": "0", "role": "orchestrator",
-           "emitted_at": iso(offset)[:19] + "Z", "state": "needs-input", "tool_name": "AskUserQuestion",
+           "emitted_at": iso(offset)[:19] + "Z", "state": "needs-input", "tool_name": tool_name,
            "command": "", "command_hash": "00000000", "question_snippet": question,
-           "question_options": list(options), "question_count": 2}
+           "question_options": list(options), "question_count": question_count,
+           "multi_select": multi_select}
     if exact:
         rec.update(session_id=SID, session_created=str(CREATED), emitted_at_precise=iso(offset))
     write_json(root / ".dev/attention" / ("perm.forge-a.%s.json" % h), rec)
@@ -416,12 +420,75 @@ def test_an_exact_pane0_permission_is_waiting_terminal_with_its_question(root):
     assert "Answer in the terminal" in t.detail and t.ask_key is None
 
 
+def test_a_single_option_askuserquestion_is_answerable_with_a_dialog_id(root):
+    perm(root, offset=10, options=("Yes",), question_count=1)
+    _, pub = build(root)
+    handles = HandleTable()
+    v = view(pub, at(20), handles=handles, session_key=KEY)
+    (t,) = v.summary.awaiting_owner
+    assert t.answerable is True
+    assert t.dialog_id is not None
+    ref = handles.resolve(t.dialog_id, expect_kind="terminal_dialog")
+    assert ref.session_key == KEY
+
+
+def test_dialog_id_is_absent_without_handles_even_when_answerable(root):
+    perm(root, offset=10, options=("Yes",), question_count=1)
+    _, pub = build(root)
+    (t,) = view(pub, at(20)).summary.awaiting_owner
+    assert t.answerable is True and t.dialog_id is None
+
+
+@pytest.mark.parametrize("field,value", [
+    ("question_count", 2),            # more than one question
+    ("multi_select", True),           # multi-select
+    ("tool_name", "Bash"),            # not AskUserQuestion
+    ("exact", False),                 # identity not exact
+    ("options", ()),                  # zero options
+])
+def test_an_unanswerable_dialog_never_gets_a_dialog_id(root, field, value):
+    kwargs = {"offset": 10, "options": ("Yes",), "question_count": 1, field: value}
+    perm(root, **kwargs)
+    _, pub = build(root)
+    handles = HandleTable()
+    (t,) = view(pub, at(20), handles=handles, session_key=KEY).summary.awaiting_owner
+    assert t.answerable is False and t.dialog_id is None
+
+
 def test_a_later_stop_ends_the_permission(root):
     perm(root, offset=10)
     lww(root, "stop", 15, snippet="moved on")
     _, pub = build(root)
     s = view(pub, at(20)).summary
     assert s.awaiting_owner == [] and s.state != "waiting_terminal"
+
+
+# ── live_terminal_perm (the action's narrow, fresh re-read — command-center-terminal-answer) ──
+
+
+def test_live_terminal_perm_reads_the_newest_answerable_record_fresh(root):
+    perm(root, offset=10, options=("Yes",), question_count=1)
+    found = orch.live_terminal_perm(sess(root))
+    assert found is not None
+    assert found["_identity"] == "exact" and found["question_options"] == ["Yes"]
+
+
+def test_live_terminal_perm_is_none_once_a_later_stop_lands(root):
+    perm(root, offset=10, options=("Yes",), question_count=1)
+    lww(root, "stop", 15, snippet="moved on")
+    assert orch.live_terminal_perm(sess(root)) is None
+
+
+def test_live_terminal_perm_is_none_for_another_session(root):
+    perm(root, offset=10, options=("Yes",), question_count=1)
+    assert orch.live_terminal_perm(sess(root, name="forge-b")) is None
+
+
+def test_live_terminal_perm_picks_the_newest_of_several_records(root):
+    perm(root, offset=5, options=("Yes",), question_count=1, h="00000001")
+    perm(root, offset=10, options=("No",), question_count=1, h="00000002")
+    found = orch.live_terminal_perm(sess(root))
+    assert found is not None and found["question_options"] == ["No"]
 
 
 def test_a_limited_permission_is_shown_but_never_sets_waiting_terminal(root):
