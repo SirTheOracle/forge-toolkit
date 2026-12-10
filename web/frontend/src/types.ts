@@ -432,6 +432,12 @@ export interface OperationReceipt {
   uncertainty: string;
 }
 
+/** cc-clickable-links: mirror of models.LinkCheckResponse. */
+export type PathKind = "file" | "directory";
+export interface LinkCheckResponse {
+  results: Record<string, PathKind | null>;
+}
+
 export interface Problem {
   code: string;
   detail: string;

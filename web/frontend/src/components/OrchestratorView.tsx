@@ -1,13 +1,15 @@
 import { Fragment, useId, useMemo, useRef, useState, useEffect } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiProblem, getTranscript } from "../api";
 import type {
-  AwaitingOwner, OperationReceipt, SessionDetailView, TranscriptMessage, TranscriptPage,
+  AwaitingOwner, FleetSnapshot, OperationReceipt, SessionDetailView, TranscriptMessage, TranscriptPage,
 } from "../types";
 import { AskCards, TERMINAL_REQUIRED } from "./ActionCards";
 import Icon from "./Icon";
 import type { IconName } from "./Icon";
 import RichText from "./RichText";
+import { sessionLinks } from "../links";
+import type { RichLinks } from "../links";
 import { findAskingMessage, isPaneZeroDialog, workerNotices } from "../session";
 import { activitySignals, announcement } from "../activity";
 import type { ActivityState } from "../activity";
@@ -165,10 +167,12 @@ function TerminalBlock({ item, name, onAnswer, busy, outcome, mutationsEnabled }
 /** What is still open, after the last message (plan §3.4 item 5). Render-only except for the
  * pane-0 answer buttons (command-center-terminal-answer-buttons). `matched` holds the
  * conversational questions already marked in place in the transcript. */
-export function OpenItems({ detail, matched, onAnswer, busy, outcome, mutationsEnabled }: {
+export function OpenItems({ detail, matched, onAnswer, busy, outcome, mutationsEnabled, links }: {
   detail: SessionDetailView; matched: Set<AwaitingOwner>;
   onAnswer?: TerminalAnswerAction; busy?: boolean; outcome?: TerminalAnswerOutcome | null;
   mutationsEnabled?: boolean;
+  /** cc-clickable-links: the orchestrator's open question links like its messages. */
+  links?: RichLinks;
 }) {
   const items = detail.orchestrator?.summary.awaiting_owner;
   const dialogs = items ? items.filter(isPaneZeroDialog) : boardTerminal(detail);
@@ -182,7 +186,7 @@ export function OpenItems({ detail, matched, onAnswer, busy, outcome, mutationsE
       {questions.map((item, n) => (
         <div className="open-item asking" key={`m${n}`}>
           <p className="open-meta">Orchestrator is asking</p>
-          <div className="open-text"><RichText text={item.question ?? item.text} /></div>
+          <div className="open-text"><RichText text={item.question ?? item.text} links={links} /></div>
         </div>
       ))}
       {notices.map((item, n) => {
@@ -223,7 +227,12 @@ const DELIVERY_LABEL: Record<string, string> = {
   failed: "delivery failed",
 };
 
-function MessageItem({ m, now, asking }: { m: TranscriptMessage; now: string; asking: boolean }) {
+function MessageItem({ m, now, asking, links }: {
+  m: TranscriptMessage; now: string; asking: boolean; links?: RichLinks;
+}) {
+  // C4: links are for the orchestrator's responses only — never the owner's or another
+  // sender's text.
+  const textLinks = m.role === "orchestrator" ? links : undefined;
   const age = relativeAge(m.occurred_at, now);
   const firstLine = m.text.split(/\r?\n/, 1)[0] || "Intermediate update";
   return (
@@ -242,9 +251,9 @@ function MessageItem({ m, now, asking }: { m: TranscriptMessage; now: string; as
       {m.text && m.kind === "interim" ? (
         <details className="interim">
           <summary>{firstLine}</summary>
-          <div className="interim-body"><RichText text={m.text} /></div>
+          <div className="interim-body"><RichText text={m.text} links={textLinks} /></div>
         </details>
-      ) : m.text ? <div className={`bubble bubble-${m.role}`}><RichText text={m.text} /></div> : null}
+      ) : m.text ? <div className={`bubble bubble-${m.role}`}><RichText text={m.text} links={textLinks} /></div> : null}
       {m.text_state === "truncated" && <p className="provenance">Clipped to 64 KiB; the remainder was not retained.</p>}
       {m.text_state === "snippet" && <p className="provenance">Only a short snippet was recorded.</p>}
       {m.text_state === "unavailable" && <p className="stale">Message text unavailable.</p>}
@@ -276,6 +285,16 @@ export function TranscriptPanel({ detail, hidden = false, onAnswer, busy, outcom
   const sessionKey = detail.identity.key;
   const view = detail.orchestrator;
   const revision = view?.transcript_revision ?? "none";
+  // cc-clickable-links: ONE cached, batched resolver per session for every message, so polling
+  // and re-renders never re-ask (D5). A click carries the revision on screen and the server
+  // instance from the fleet query App already polls, as every other action does (D4).
+  const queryClient = useQueryClient();
+  const shownRevision = useRef(detail.revision);
+  shownRevision.current = detail.revision;
+  const links = useMemo(() => sessionLinks(sessionKey, () => ({
+    revision: shownRevision.current,
+    serverInstance: queryClient.getQueryData<FleetSnapshot>(["fleet"])?.server_instance || null,  // null, never an empty string
+  })), [sessionKey, queryClient]);
   const newest = useQuery({
     queryKey: ["transcript", sessionKey, revision],
     queryFn: () => getTranscript(sessionKey),
@@ -346,7 +365,8 @@ export function TranscriptPanel({ detail, hidden = false, onAnswer, busy, outcom
         {note && <p className="stale">{note}</p>}
         {messages.length === 0 && page && <p className="empty-note">No messages recorded yet.</p>}
         <ol className="transcript-list">
-          {messages.map((m) => <MessageItem key={m.message_id} m={m} now={detail.generated_at} asking={askingIds.has(m.message_id)} />)}
+          {messages.map((m) => <MessageItem key={m.message_id} m={m} now={detail.generated_at} asking={askingIds.has(m.message_id)}
+            links={links} />)}
         </ol>
         {view && view.summary.live.conversation !== "current" && (
           <p className="conversation-freshness">
@@ -357,7 +377,7 @@ export function TranscriptPanel({ detail, hidden = false, onAnswer, busy, outcom
           </p>
         )}
         <OpenItems detail={detail} matched={matched} onAnswer={onAnswer} busy={busy} outcome={outcome}
-          mutationsEnabled={mutationsEnabled} />
+          mutationsEnabled={mutationsEnabled} links={links} />
       </div>
     </div>
   );
