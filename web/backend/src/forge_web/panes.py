@@ -84,3 +84,38 @@ def read_panes(cfg: Config, session_id: str) -> tuple[list[PaneContext], Pane0Sc
 def read_pane_context(cfg: Config, session_id: str) -> list[PaneContext]:
     """Backward-compatible context API; output is unchanged by pane-0 observation."""
     return read_panes(cfg, session_id)[0]
+
+
+#: review finding 1c: how much of an option's (already 60-char-clipped) label must be visible
+#: on screen to count as a match. Short enough to survive terminal wrapping cutting the label
+#: off mid-word; long enough that two options never share a prefix this long.
+OPTION_PREFIX_LEN = 24
+_OPTION_LINE = re.compile(r"^[^\d]{0,8}([1-8])[.)\]:]?\s+(.*)$")
+
+
+def capture_pane0(cfg: Config, target: str) -> str | None:
+    """The pane's visible screen, ANSI-stripped, straight from tmux — no shell, server-resolved
+    target, same primitive `read_panes` already uses. None on ANY failure (timeout, missing
+    pane, non-zero exit): callers must fail CLOSED, never guess the screen's contents."""
+    screen = _tmux(cfg, "capture-pane", "-p", "-t", target)
+    return _ANSI.sub("", screen) if screen is not None else None
+
+
+def option_visible(screen: str | None, option_index: int, label: str) -> bool:
+    """True only if `screen` has a line that starts with the option's number (1-8, as the
+    pane's selector renders it) followed by the START of `label` (whitespace-collapsed,
+    `OPTION_PREFIX_LEN` chars) — review finding 1c's fail-closed screen check. An empty/absent
+    capture, or an empty label, is never a match."""
+    if not screen or not (1 <= option_index <= 8):
+        return False
+    prefix = re.sub(r"\s+", " ", label).strip()[:OPTION_PREFIX_LEN]
+    if not prefix:
+        return False
+    for line in screen.splitlines():
+        m = _OPTION_LINE.match(line)
+        if m is None or int(m.group(1)) != option_index:
+            continue
+        rest = re.sub(r"\s+", " ", m.group(2)).strip()
+        if rest[:len(prefix)] == prefix:
+            return True
+    return False

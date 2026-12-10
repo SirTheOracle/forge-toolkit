@@ -43,6 +43,7 @@ export function makeDetail(key: string, over: Partial<SessionDetailView> = {}): 
 export function awaiting(kind: AwaitingOwner["kind"], over: Partial<AwaitingOwner> = {}): AwaitingOwner {
   return { kind, text: "Waiting for you.", pane_label: kind === "terminal" ? "pane 0" : null, question: "Which table?",
     options: [], question_count: null, tool_name: null, command: null, ask_key: null,
+    answerable: false, dialog_id: null,
     evidence: kind === "terminal" ? "exact" : "record", detail: "", ...over };
 }
 

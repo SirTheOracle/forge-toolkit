@@ -194,7 +194,8 @@ export default function SessionDetail(props: Props) {
         <ActivityBanner detail={detail} now={props.now} />
         <ContextDisclosure panes={detail.pane_context ?? []} open={contextOpen} onOpenChange={setContextOpen} />
       </div>
-      <TranscriptPanel detail={detail} hidden={open} />
+      <TranscriptPanel detail={detail} hidden={open} onAnswer={props.onAction} busy={props.busy} outcome={outcome}
+        mutationsEnabled={props.mutationsEnabled} />
       {open && (
         <SessionDetailsPanel detail={detail} mutationsEnabled={props.mutationsEnabled} onAction={props.onAction}
           busy={props.busy} receipt={null} problem={null} drafts={drafts} onInsertResume={insertResume}

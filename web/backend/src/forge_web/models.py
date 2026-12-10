@@ -470,6 +470,12 @@ class AwaitingOwner(Strict):
     tool_name: str | None = Field(default=None, max_length=64)
     command: str | None = Field(default=None, max_length=300)
     ask_key: Handle | None = None
+    #: True only for a single-question, single-select pane-0 AskUserQuestion with an exact tmux
+    #: identity and at least one option — the Command Center answer-terminal gate, computed
+    #: once here (orchestrator.py) and never re-derived by the client.
+    answerable: bool = False
+    #: Opaque handle identifying this dialog instance; set only when `answerable`.
+    dialog_id: Handle | None = None
     evidence: Literal["exact", "limited", "board", "record"] = "exact"
     detail: str = Field(default="", max_length=400)
 
@@ -601,6 +607,16 @@ class ControlRequest(ActionEnvelope):
     """Pause / stop / clear context. No free text at all: the literal phrase is fixed server-side."""
 
     control: Literal["pause", "stop", "clear"]
+
+
+class AnswerTerminalRequest(ActionEnvelope):
+    """Answer a pane-0 AskUserQuestion selector from the Command Center. `dialog_id` is the
+    opaque handle the client was shown on `AwaitingOwner.dialog_id`; `option_index` is
+    1-based and the ONLY thing from this body that ever reaches the pane (as a literal digit,
+    after server-side revalidation)."""
+
+    dialog_id: Handle
+    option_index: int = Field(ge=1, le=8)
 
 
 class AckRequest(ActionEnvelope):
