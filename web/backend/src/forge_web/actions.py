@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable
 from .ack import AckOutcome, AckReceipt, AckRunner, AckTarget, run_ack
 from .config import Config, child_env, recheck_contract
 from .handles import HandleTable, HandleError, ObjectRef, ReceiptStore, Reservation, canonical_body_sha
+from .links import OPEN_BIN
 from .models import (
     OperationReceipt,
     OperationState,
@@ -219,6 +220,23 @@ class CommandTable:
         """The same query `forge worktree ensure` uses to decide adoption. Bare `git`, resolved on
         child_env's PATH — the git the ensure child itself resolves."""
         return ["git", "-C", source, "show-ref", "--verify", "--quiet", "refs/heads/" + branch]
+
+    # cc-clickable-links. The ONLY argv shapes a link click can produce. No `-a`, `-b`, `-e`
+    # or `-t`, and a file is only ever REVEALED (`-R`): nothing here hands a file to an editor
+    # or to its default application (C2). Validation happens upstream in links.py.
+
+    def open_url(self, url: str) -> list[str]:
+        """`-u` makes `open` treat the argument as a URL even when a file of that name exists
+        in the cwd (the session root)."""
+        return [OPEN_BIN, "-u", url]
+
+    def open_folder(self, path: str) -> list[str]:
+        """A Finder window on the folder. `--`: the path can never be read as an option."""
+        return [OPEN_BIN, "--", path]
+
+    def reveal_file(self, path: str) -> list[str]:
+        """A Finder window with the file selected; never opens the file itself."""
+        return [OPEN_BIN, "-R", "--", path]
 
 
 # ── outcome parsing ──────────────────────────────────────────────────────────
@@ -529,6 +547,10 @@ class ActionRunner:
             elif plan.action == "spawn":
                 receipt.components = parse_spawn(out, err)
                 receipt.summary = _spawn_summary(receipt.components, rc)
+            elif plan.action == "open-link":
+                opened = completed and rc == 0
+                receipt.components = OutcomeComponents(delivered=opened)
+                receipt.summary = _open_link_summary(plan.argv, rc, err)
             if not completed:
                 receipt.uncertainty = (
                     "The child did not report completion; whether it applied anything is "
@@ -686,6 +708,19 @@ def _park_summary(components: OutcomeComponents, rc: int) -> str:
     elif components.finalize == "ready":
         base += " Finalize READY."
     return base
+
+
+def _open_link_summary(argv: list[str], rc: int, err: str) -> str:
+    """Plain English for the inline note next to a link (D4)."""
+    if rc != 0:
+        detail = err.strip()[:300]
+        return "It could not be opened (rc %d)%s" % (rc, ": " + detail if detail else ".")
+    flag = argv[1] if len(argv) > 1 else ""
+    if flag == "-u":
+        return "Opened in your default browser."
+    if flag == "-R":
+        return "Shown in Finder."
+    return "Opened in Finder."
 
 
 def _spawn_summary(components: OutcomeComponents, rc: int) -> str:

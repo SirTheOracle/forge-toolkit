@@ -8,9 +8,13 @@ Two rules govern this file:
 2. No client-supplied path, cwd, pane, callback filename, executable or session name exists
    anywhere in a request model. Every target is an opaque server-issued handle (R9).
    One exception: `ProjectCreateRequest.directory` / `ProjectUpdateRequest.directory` are
-   user-nominated DATA (the folder a project is saved for), never an action target, and they are
-   the only paths in any request model. The server re-validates them (realpath, is a directory,
-   is inside a git repository) before saving.
+   user-nominated DATA (the folder a project is saved for), never an action target. The server
+   re-validates them (realpath, is a directory, is inside a git repository) before saving.
+   Second exception (cc-clickable-links): `LinkCheckRequest.candidates` and
+   `OpenLinkRequest.target` are TEXT copied from an orchestrator message. The server joins a
+   relative one to the session's OWN root (never a client-supplied base), requires it to exist,
+   and the only thing it ever launches with one is `/usr/bin/open` (`-R` for a file) with an argv
+   it built itself — never a cwd, executable or option from the request (links.py).
 """
 
 from __future__ import annotations
@@ -19,6 +23,8 @@ import enum
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from .links import CANDIDATE_MAX_CHARS, CANDIDATES_MAX, TARGET_MAX_CHARS
 
 #: Plan §7: "Validate segments/NULs, 64 KiB text limit and realpath containment".
 TEXT_MAX_BYTES = 64 * 1024
@@ -687,6 +693,41 @@ class AssignmentRequest(Strict):
     """Assign a live session (the handle is in the URL) to a saved project."""
 
     project_id: ProjectId
+
+
+# ── clickable links (cc-clickable-links) ─────────────────────────────────────
+
+
+#: BACKSTOPS at 4x the real caps. The real caps (links.CANDIDATES_MAX, CANDIDATE_MAX_CHARS,
+#: TARGET_MAX_CHARS) are enforced by the routes and links.py, so an ordinary over-limit request
+#: gets a plain-English Problem; these stop an absurd body before it is iterated, hashed or
+#: reserved in the ReceiptStore (schema errors are FastAPI 422s, as for every model here).
+LinkCandidate = Annotated[str, Field(max_length=4 * CANDIDATE_MAX_CHARS)]
+
+
+class LinkCheckRequest(Strict):
+    """Which of these path candidates exist for this session? Read-only. The precise bounds
+    (CANDIDATES_MAX candidates of at most CANDIDATE_MAX_CHARS characters) are enforced in the
+    route as `not_actionable` Problems; the model only carries a 4x backstop."""
+
+    candidates: list[LinkCandidate] = Field(max_length=4 * CANDIDATES_MAX)
+
+
+class LinkCheckResponse(Strict):
+    #: candidate -> "file" | "directory", or None when it names nothing on disk (C3).
+    results: dict[str, Literal["file", "directory"] | None]
+
+
+class OpenLinkRequest(ActionEnvelope):
+    """Open one link from orchestrator text. `target` is the candidate exactly as displayed; the
+    server re-validates a URL, or re-resolves a path against the session's own root, before
+    launch (links.py refuses anything over its real caps in plain English; the model carries a 4x
+    backstop so a huge target never reaches the ReceiptStore). Both fields are REQUIRED on
+    purpose: an optional field would need a matching `body.setdefault` in app.py's reconcile
+    middleware (see SpawnRequest)."""
+
+    kind: Literal["url", "path"]
+    target: str = Field(min_length=1, max_length=4 * TARGET_MAX_CHARS)
 
 
 # ── operations ───────────────────────────────────────────────────────────────

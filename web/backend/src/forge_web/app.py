@@ -21,7 +21,7 @@ from fastapi import Body, FastAPI, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import orchestrator, panes, project_api
+from . import links, orchestrator, panes, project_api
 from .actions import ActionRefused, ActionRunner, Plan
 from .ack import ack_scope
 from .collector import Collector
@@ -35,7 +35,10 @@ from .models import (
     ControlRequest,
     DismissRequest,
     FleetSnapshot,
+    LinkCheckRequest,
+    LinkCheckResponse,
     MessageRequest,
+    OpenLinkRequest,
     OperationReceipt,
     ParkRequest,
     Problem,
@@ -70,6 +73,8 @@ _STATUS_FOR_CODE = {
     "unknown_project": 404,
     "project_store_unavailable": 409,
     "forbidden_host": 403,
+    #: cc-clickable-links: a link target that fails the scheme allowlist or no longer exists.
+    "link_refused": 422,
 }
 
 
@@ -537,6 +542,78 @@ def create_app(cfg: Config | None = None) -> FastAPI:
             lambda: _pending_plan("resolve", detail, payload, payload.pending_key, payload.note),
             key,
         )
+
+    # ── clickable links (cc-clickable-links) ─────────────────────────────────
+
+    @app.middleware("http")
+    async def loopback_link_routes(request: Request, call_next):
+        """The link routes report filesystem facts and launch /usr/bin/open, so they take the
+        DNS-rebinding guard project_api applies to the folder browser. A MIDDLEWARE, registered
+        after reconcile_before_resolution: Starlette runs the last-registered middleware first,
+        so a non-loopback request is refused 403 before reconcile can answer it (a 409 on a
+        server-instance mismatch, or a stored receipt for a known request_id). Host name only,
+        not port: the native app (127.0.0.1:58730) and the Vite proxy (127.0.0.1:5190) both pass."""
+        path = request.url.path
+        if (path.startswith("/api/sessions/")
+                and (path.endswith("/links/check") or path.endswith("/actions/open-link"))
+                and not project_api.host_allowed(request.headers.get("host"))):
+            return problem("forbidden_host",
+                           "this route answers only requests addressed to 127.0.0.1 or localhost")
+        return await call_next(request)
+
+    @app.post("/api/sessions/{key}/links/check", response_model=LinkCheckResponse)
+    def post_link_check(key: str, payload: LinkCheckRequest):
+        """READ-ONLY although it is a POST (a bounded list does not belong in a query string):
+        `os.stat` on each candidate, never a subprocess, and not mutations-gated. Relative
+        candidates are joined to THIS session's root, taken from the server's own inventory.
+        Bounded (D4): an over-limit request is refused whole, in the Problem shape. The route
+        name avoids `resolve`, which the reconcile middleware treats specially."""
+        if len(payload.candidates) > links.CANDIDATES_MAX:
+            raise ActionRefused("not_actionable",
+                                "at most %d link candidates per request" % links.CANDIDATES_MAX)
+        if any(len(candidate) > links.CANDIDATE_MAX_CHARS for candidate in payload.candidates):
+            raise ActionRefused("not_actionable",
+                                "a link candidate is longer than %d characters" % links.CANDIDATE_MAX_CHARS)
+        snapshot = collector.snapshot()
+        detail = snapshot.details.get(key)
+        if detail is None:
+            return problem("unknown_session",
+                           "no live session for handle %s in revision %d"
+                           % (key, snapshot.revision), revision=snapshot.revision)
+        return LinkCheckResponse(results=links.check(payload.candidates, detail.identity.root))
+
+    @app.post("/api/sessions/{key}/actions/open-link", response_model=OperationReceipt)
+    async def post_open_link(key: str, payload: OpenLinkRequest) -> OperationReceipt:
+        """Open one link (D1/D4). Same envelope and guards as every other action: request_id
+        dedup, the server-instance check in the middleware, mutations_enabled, the contract
+        recheck, and live-identity revalidation under a lock. The target is re-validated (URL)
+        or re-resolved against the session root (path) when the plan is built; the child is
+        always /usr/bin/open via runner.execute (argv array, controlled env, stdin /dev/null).
+        Its lock is per-session but SEPARATE from the session lock, so a slow dispatch never
+        delays a Finder window and a link click never delays a dispatch. The session_* fields
+        make _revalidate re-check live identity under the lock (one tmux probe per click)."""
+        snapshot, detail = _session(key)
+        _revision_guard(snapshot, payload.revision)
+        identity = detail.identity
+
+        def factory() -> Plan:
+            try:
+                if payload.kind == "url":
+                    argv = runner.commands.open_url(links.validate_url(payload.target))
+                else:
+                    path, kind = links.require_path(payload.target, identity.root)
+                    argv = (runner.commands.open_folder(path) if kind == "directory"
+                            else runner.commands.reveal_file(path))
+            except links.LinkRefused as exc:
+                raise ActionRefused("link_refused", str(exc)) from exc
+            return Plan(
+                action="open-link", argv=argv, cwd=identity.root,
+                lock_key="open-link:" + identity.key, lock_kind="root",
+                session_name=identity.name, session_id=identity.session_id,
+                session_created=identity.created, session_root=identity.root,
+            )
+
+        return await runner.submit("open-link", payload.model_dump(), factory, key)
 
     @app.post("/api/spawn", response_model=OperationReceipt)
     async def post_spawn(payload: SpawnRequest) -> OperationReceipt:
