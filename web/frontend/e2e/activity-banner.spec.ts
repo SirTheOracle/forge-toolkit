@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { mkdirSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
 import { FIXTURE, alterFixture, collapseDiagnostics, expandDiagnostics, fixtureCli, removeAsk, resetFixture } from "./helpers";
@@ -260,14 +260,13 @@ for (const scheme of ["dark", "light"] as const) {
   }
 }
 
-// qa-fix round 2 (B1): `.composer-dock`'s old `min-height: fit-content(250px)` was invalid CSS,
-// silently dropped, and gave no floor at all — below ~700px tall the reply box could be pushed
-// off-screen entirely. The structural fix (`.composer-dock` scrolls itself; `.composer` is
-// `position: sticky; bottom: 0` inside that scroll area; `.session-view`'s conversation row
-// yields under real pressure, see styles.css) must hold at every height/theme/Context
-// combination the fix targets, not just the one the original bug report happened to use.
+// qa-fix round 3: the 620/560 cases this loop used to cover (B1) were a short-window-height
+// regression introduced and then fixed by qa-fix round 2's own `.composer-dock`/`.composer`
+// change; the operator ruled that fix out of scope (that clipping predates this feature, at
+// baseline `cdf3e51`, and is tracked as a separate issue) and round 3 backs it out. Only the
+// 1024x700 case is kept — the original A3 guarantee, which this feature must not regress.
 for (const scheme of ["dark", "light"] as const) {
-  for (const height of [700, 620, 560] as const) {
+  for (const height of [700] as const) {
     test(`B1: the reply box stays fully in view and the question tray stays reachable (${scheme}, 1024x${height})`,
       async ({ page }) => {
         await page.emulateMedia({ colorScheme: scheme });
@@ -297,6 +296,83 @@ for (const scheme of ["dark", "light"] as const) {
         }
       });
   }
+}
+
+// qa-fix round 3 (G3, D1): at 390px wide, the pre-existing #114 rule that sticks
+// `.composer-dock` to the viewport bottom (styles.css, `@container (max-width: 620px)`,
+// untouched by this round) still visually covers the banner's own footer and the Context
+// used row at the top of the page (scrollY 0) when a question is open — confirmed to be a
+// pre-existing condition (also reproduced at baseline `cdf3e51`'s StageLine+SummaryStrip,
+// not something this feature introduced). What round 3 must hold, per the operator's own
+// reading of G3's "visible or reachable by scrolling": once the page is scrolled down
+// (an ordinary wheel gesture; the document itself scrolls at this width, not the pane),
+// the footer and the disclosure clear the dock's pinned region and are reachable by a real
+// click, and by real Tab navigation + Enter, with the expanded Context meters then also
+// clear of the dock. `document.elementFromPoint` is used, not presence/bounding-box alone,
+// since that is exactly what a naive `isVisible()`/count assertion would miss — and a raw
+// `page.mouse.click`/real `Shift+Tab` is used rather than a locator `.click()`/`.focus()`,
+// since Playwright's own actionability auto-scroll can silently clear an occlusion a real
+// click at a fixed point would not (that gap is what let this exact defect through before).
+for (const scheme of ["dark", "light"] as const) {
+  test(`G3/D1: scrolled past the pinned composer-dock, the banner footer and Context used are reachable by a real click and real keyboard (${scheme})`,
+    async ({ page }) => {
+      await page.emulateMedia({ colorScheme: scheme });
+      await page.setViewportSize({ width: 390, height: 844 });
+      await open(page);
+      await expect(banner(page).locator(".activity-needs")).toContainText("Needs you", { timeout: 15_000 });
+      // Wait for the disclosure's own final, settled content (pane readings arrive with
+      // collection, same as every other test here) before measuring geometry, so a late
+      // reflow mid-scroll never flips a measurement taken a moment too early.
+      await expect(disclosure(page)).toBeVisible({ timeout: 15_000 });
+      await expect(disclosure(page).locator("summary")).toContainText("Orchestrator · 10%");
+      const hits = async (locator: Locator, within: string) => {
+        const box = (await locator.boundingBox())!;
+        return page.evaluate(({ x, y, selector }) =>
+          (document.elementFromPoint(x, y) as HTMLElement | null)?.closest(selector) != null,
+          { x: box.x + box.width / 2, y: box.y + box.height / 2, selector: within });
+      };
+      const summary = disclosure(page).locator("summary");
+
+      // At rest (scrollY 0) the dock does cover the footer and the disclosure — the
+      // pre-existing condition this test's own comment above documents, not asserted as a
+      // regression here (tracked separately), only established as the starting point.
+      expect(await hits(banner(page).locator(".activity-needs"), ".activity-foot")).toBe(false);
+      expect(await hits(summary, ".context-disclosure")).toBe(false);
+
+      // A real wheel scroll clears all three; checked against the exact pixel each sits at.
+      await page.mouse.wheel(0, 220);
+      await page.waitForTimeout(150);
+      expect(await hits(banner(page).locator(".activity-completed"), ".activity-foot")).toBe(true);
+      expect(await hits(banner(page).locator(".activity-needs"), ".activity-foot")).toBe(true);
+      expect(await hits(summary, ".context-disclosure")).toBe(true);
+
+      // A real click (fixed coordinates, no Playwright actionability auto-scroll) opens it,
+      // and the expanded meters are themselves clear of the dock, not just the summary.
+      const summaryBox = (await summary.boundingBox())!;
+      await page.mouse.click(summaryBox.x + summaryBox.width / 2, summaryBox.y + summaryBox.height / 2);
+      await expect(disclosure(page)).toHaveAttribute("open", "");
+      await page.waitForTimeout(200);
+      expect(await hits(page.getByLabel("Context used per pane"), ".context-disclosure")).toBe(true);
+      await page.mouse.click(summaryBox.x + summaryBox.width / 2, summaryBox.y + summaryBox.height / 2);
+      await expect(disclosure(page)).not.toHaveAttribute("open");
+      await page.waitForTimeout(200);
+
+      // Real Tab order (Shift+Tab back from the reply box) reaches the summary, and Enter
+      // opens it with the meters reachable the same way.
+      await page.mouse.wheel(0, -220);
+      await page.mouse.wheel(0, 220);
+      await page.getByLabel("message").focus();
+      let reachedSummary = false;
+      for (let i = 0; i < 15 && !reachedSummary; i++) {
+        await page.keyboard.press("Shift+Tab");
+        reachedSummary = await page.evaluate(() => document.activeElement?.className === "context-summary");
+      }
+      expect(reachedSummary).toBe(true);
+      await page.keyboard.press("Enter");
+      await expect(disclosure(page)).toHaveAttribute("open", "");
+      await page.waitForTimeout(200);
+      expect(await hits(page.getByLabel("Context used per pane"), ".context-disclosure")).toBe(true);
+    });
 }
 
 // qa-fix round 2 (F3): the retry's own live attempt to reach `evidence: legacy` with an empty
