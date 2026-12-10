@@ -312,14 +312,17 @@ svg.lucide.fi-project-icon { color: var(--project, var(--muted)); }
 .target-line select { min-height: var(--tap); border: 1px solid var(--line); background: var(--bg);
   border-radius: var(--r-8); padding: 0 8px; font-size: var(--fs-12); }
 .composer-box { border: 1px solid var(--line); background: var(--bg); border-radius: 8px; padding: 7px;
-  display: flex; align-items: center; gap: 8px; }
+  display: flex; align-items: flex-end; gap: 8px; }
+/* auto-grow: Composer.tsx sets height from scrollHeight (capped) via inline style; overflow-y
+ * toggles to auto only once the cap is hit, so it scrolls inside instead of growing further. */
 .composer-box textarea { flex: 1; min-width: 0; min-height: 0; border: 0; outline: none; resize: none; font-size: var(--fs-14);
-  line-height: 1.46; padding: 4px; background: none; }
+  line-height: 1.46; padding: 4px; background: none; overflow-y: hidden; }
 .composer-box:focus-within { border-color: var(--accentLine); }
-.composer-box .primary { position: relative; min-height: 30px; padding: 4px 8px; border: 1px solid var(--line); background: var(--raisedBg);
+.composer-box .primary { position: relative; flex: none; min-height: 30px; padding: 4px 8px; border: 1px solid var(--line); background: var(--raisedBg);
   color: var(--text); border-radius: 6px; font-size: var(--fs-12); font-weight: 550; }
 .composer-box .primary::after { content: ""; position: absolute; left: 0; right: 0; top: -7px; bottom: -7px; }
 .composer-note { margin: 0; font-size: var(--fs-12); color: var(--muted); }
+.composer-hint { margin: 0; font-size: var(--fs-12); color: var(--muted); }
 textarea::placeholder { color: var(--muted); }
 
 /* ── Details, receipts and diagnostics: class names kept, colours from the tokens ── */
