@@ -49,7 +49,7 @@ test("an unconfirmed session with a limited pane-0 dialog on record needs the ow
   await expect(row).toBeVisible({ timeout: 15_000 });
   await expect(row).not.toContainText(/\d+m|<1m/);       // a limited record has no wait time
   await row.click();
-  await expect(page.locator(".stage-line")).toContainText("Status unconfirmed");
+  await expect(page.getByRole("region", { name: "Orchestrator activity" })).toContainText("Status unconfirmed");
   const fleet = await (await page.request.get("/api/fleet")).json();
   expect(fleet.sessions[0].status).toBe("unknown");     // C12, not row 1 (waiting_terminal)
 });

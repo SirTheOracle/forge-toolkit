@@ -6,6 +6,9 @@ const open = async (page: import("@playwright/test").Page) => {
   await page.goto("/");
   await page.getByRole("button", { name: /^forge-e2e/ }).click();
 };
+/** The Orchestrator activity banner (command-center-activity-banner) replaced the stage line and
+ * the summary strip; the latest reply is read from the transcript. */
+const banner = (page: import("@playwright/test").Page) => page.getByRole("region", { name: "Orchestrator activity" });
 
 test("the conversation is shown by default, Details is collapsed, and the reply box is docked", async ({ page }) => {
   const transcriptRequests: string[] = [];
@@ -29,7 +32,8 @@ test("a delivered reply clears the composer and appears in the transcript with d
   await expect(page.getByText(/Delivered to pane 0/)).toBeVisible();
   await expect(page.getByLabel("message")).toHaveValue("", { timeout: 10_000 });
   expect(dispatchCalls().length).toBe(before + 1);
-  await expect(page.locator(".summary-strip").getByText("reply: summarize the plan")).toBeVisible({ timeout: 15_000 });  // Latest cell
+  await expect(page.locator(".transcript-list").getByText("reply: summarize the plan")).toBeVisible({ timeout: 15_000 });
+  await expect(banner(page)).not.toContainText("reply: summarize the plan");          // the reply is history, not activity
   // fixture sessions are created=1700000000 → older than retention → labelled, never hidden
   await expect(page.getByRole("heading", { name: "Retained transcript" })).toBeVisible({ timeout: 15_000 });
   await expect(page.getByText(/retention window/)).toBeVisible();
@@ -55,15 +59,16 @@ test("a terminal turn reports Working, then its reply becomes the latest update"
   // open, fresh turn still reads Working, with the ask listed; once the turn completes the ask is
   // the headline again.
   fixtureCli("turn-start", "--name", "forge-e2e", "--text", "typed directly in pane 0");
-  await expect(page.locator(".stage-line").getByText("Working", { exact: true })).toBeVisible({ timeout: 15_000 });
+  await expect(banner(page).getByText("Working", { exact: true })).toBeVisible({ timeout: 15_000 });
+  await expect(banner(page).locator(".activity-needs")).toContainText("Choose a path");  // working alongside an open ask: both signals
   // The standing ask keeps the row under "Needs you" whatever the turn state.
   await expect(page.locator('.fi-row[data-group="needs"]').getByRole("button", { name: /^forge-e2e/ })).toBeVisible();
   await expect(page.locator(".ask-block").filter({ hasText: "Choose a path for alpha" })).toBeVisible();  // the ask stays listed
   await expect(page.getByText(/Plain message/)).toBeVisible();
   await expect(page.getByRole("button", { name: "Answer ask-alpha instead" })).toBeVisible();
   fixtureCli("turn-complete", "--name", "forge-e2e", "--text", "Here is the finished summary.");
-  await expect(page.locator(".summary-strip").getByText("Here is the finished summary.")).toBeVisible({ timeout: 15_000 });
-  await expect(page.locator(".stage-line").getByText("Waiting for you", { exact: true })).toBeVisible();
+  await expect(page.locator(".transcript-list").getByText("Here is the finished summary.")).toBeVisible({ timeout: 15_000 });
+  await expect(banner(page).getByText("Waiting for you", { exact: true })).toBeVisible();
   await expect(page.locator('.fi-row[data-group="needs"]').getByRole("button", { name: /^forge-e2e/ })).toBeVisible();
   await expect(page.getByText("typed directly in pane 0")).toBeVisible({ timeout: 15_000 });
 });
@@ -73,7 +78,9 @@ test("a pane-0 dialog is terminal required with its question and options, and ha
   fixtureCli("perm", "--name", "forge-e2e", "--question", "Which branch should I use?", "--options", "main,release");
   await expect(page.getByText("Answer in the terminal · pane 0")).toBeVisible({ timeout: 15_000 });
   await expect(page.locator('.fi-row[data-group="needs"]').getByRole("button", { name: /^forge-e2e.*Answer in the terminal: Which branch/ })).toBeVisible();
-  await expect(page.locator(".stage-line").getByText("Waiting for you in the terminal", { exact: true })).toBeVisible();
+  await expect(banner(page).getByText("Waiting for you in the terminal", { exact: true })).toBeVisible();
+  await expect(banner(page).locator(".activity-needs")).toContainText("Answer in the terminal: Which branch should I use?");
+  await expect(banner(page).locator(".activity-needs")).toContainText("+1 more");     // the standing ask stays reachable
   await expect(page.getByText("Which branch should I use?").first()).toBeVisible();
   await expect(page.getByText("release", { exact: true })).toBeVisible();
   const card = page.locator(".terminal-required").filter({ hasText: "Answer in the terminal · pane 0" });
@@ -86,12 +93,14 @@ test("a worker permission notice is labelled by pane and never means the orchest
   await open(page);
   await expect(page.locator(".open-items").getByText("A worker (pane 2) is waiting for terminal permission.")).toBeVisible({ timeout: 15_000 });
   await expect(page.locator('.fi-row[data-group="running"]').getByRole("button", { name: /^forge-e2e/ })).toBeVisible({ timeout: 15_000 });
-  await expect(page.locator(".stage-line").getByText("Waiting for you in the terminal", { exact: true })).toHaveCount(0);
+  await expect(banner(page).getByText("Waiting for you in the terminal", { exact: true })).toHaveCount(0);
+  await expect(banner(page).locator(".activity-needs")).not.toContainText("pane 2");   // a worker notice is never Needs you
 });
 
 test("pipeline progress comes from session-proved bridge events", async ({ page }) => {
   await open(page);
-  await expect(page.getByText(/coding is pending · running status unconfirmed\./)).toBeVisible({ timeout: 15_000 });
+  // A2: no trailing period before the " · " separator that joins it to the next qualifier.
+  await expect(page.getByText(/coding is pending · running status unconfirmed · not recently confirmed/)).toBeVisible({ timeout: 15_000 });
   fixtureCli("event", "--name", "forge-e2e", "--type", "DISPATCH", "--stage", "coding", "--worker", "codex-a");
   await expect(page.getByText(/coding is running for alpha on codex-a/)).toBeVisible({ timeout: 15_000 });
 });
@@ -119,7 +128,7 @@ test("activity is one live line and interims are one expandable line each", asyn
   await open(page);
   fixtureCli("turn-start", "--name", "forge-e2e", "--text", "work request");
   fixtureCli("tool-start", "--name", "forge-e2e", "--summary", "pytest -q");
-  await expect(page.locator(".stage-line")).toContainText("Running a command: pytest -q", { timeout: 5000 });
+  await expect(banner(page)).toContainText("Running a command: pytest -q", { timeout: 5000 });
   const before = await page.locator(".transcript-list > li").count();
   fixtureCli("interim", "--name", "forge-e2e", "--key", "one", "--text", "First update\n\nFull first body");
   fixtureCli("interim", "--name", "forge-e2e", "--key", "two", "--text", "Second update\n\nFull second body");
@@ -132,15 +141,16 @@ test("activity is one live line and interims are one expandable line each", asyn
   await expect(first.getByText("Full first body")).toBeVisible();
 });
 
-test("F-005: a long unbroken token wraps instead of overflowing the stage line or an interim body", async ({ page }) => {
+test("F-005: a long unbroken token wraps instead of overflowing the activity banner or an interim body", async ({ page }) => {
   removeAsk("alpha");
   await open(page);
   const longToken = "x".repeat(150);
   fixtureCli("turn-start", "--name", "forge-e2e", "--text", "work request");
   fixtureCli("tool-start", "--name", "forge-e2e", "--summary", longToken);
-  await expect(page.locator(".stage-line")).toContainText(longToken, { timeout: 5000 });
-  const stageLine = page.locator(".stage-line").first();
-  await expect.poll(() => stageLine.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  await expect(banner(page)).toContainText(longToken, { timeout: 5000 });
+  const activity = banner(page).locator(".activity-now");
+  await expect.poll(() => activity.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  await expect.poll(() => banner(page).evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
   fixtureCli("interim", "--name", "forge-e2e", "--key", "wide", "--text", `${longToken}\n\nFull body ${longToken}`);
   const interim = page.locator("details.interim").first();
   await expect(interim).toBeVisible({ timeout: 5000 });
@@ -179,7 +189,7 @@ test("session view, fleet card and inbox agree on background work", async ({ pag
   await page.goto("/");
   await page.getByRole("button", { name: /^forge-e2e/ }).click();
   fixtureCli("agent-start", "--name", "forge-e2e", "--label", "digest agent");
-  await expect(page.locator(".stage-line")).toContainText("Waiting on background work", { timeout: 5000 });
+  await expect(banner(page)).toContainText("Waiting on background work", { timeout: 5000 });
   await expect(page.locator('.fi-row[data-group="running"]').getByRole("button", { name: /waiting on background work/i })).toBeVisible();
   const fleet = await (await page.request.get("/api/fleet")).json();
   expect(fleet.sessions[0].status).toBe("waiting_work");
@@ -189,5 +199,5 @@ test("auto-background fallback remains Idle and states the accepted limit", asyn
   removeAsk("alpha");
   await open(page);
   fixtureCli("untracked-background", "--name", "forge-e2e");
-  await expect(page.locator(".stage-line")).toContainText(/Idle.*not tracked/i, { timeout: 5000 });
+  await expect(banner(page)).toContainText(/Idle.*not tracked/i, { timeout: 5000 });
 });

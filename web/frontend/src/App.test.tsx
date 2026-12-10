@@ -563,6 +563,67 @@ it("Stop is on the selected row and requests a stop for that exact session after
  expect(await screen.findByText("Stop REQUESTED for b.")).toBeInTheDocument();
  expect(screen.queryByRole("button",{name:"Stop"})).toBeNull();                              // nothing in the header
 });
+// command-center-activity-banner (C7, Required behavior "Clear status when changing sessions").
+const panes=[{pane:0,label:"orchestrator",used_pct:17,tokens:"170k"},{pane:3,label:"codex-a",used_pct:0,tokens:null}];
+const disclosure=()=>document.querySelector("details.context-disclosure");
+it("keeps the Context used choice across a session switch, a poll and both rail toggles, collapsed on first visit",async()=>{
+ let rev=1;vi.mocked(api.getFleet).mockImplementation(async()=>({...fleet(),revision:rev}));
+ vi.mocked(api.getSession).mockImplementation(async key=>({...detail(key),revision:rev,pane_context:panes}));
+ mount();fireEvent.click(await screen.findByRole("button",{name:/^a · /}));
+ expect(await screen.findByText("Orchestrator · 17%")).toBeInTheDocument();
+ expect(disclosure()).not.toHaveAttribute("open");
+ fireEvent.click(screen.getByText("Context used"));
+ await waitFor(()=>expect(disclosure()).toHaveAttribute("open"));
+ const first=disclosure();
+ fireEvent.click(screen.getByRole("button",{name:/^b · /}));
+ await waitFor(()=>expect(screen.getByRole("heading",{name:"b"})).toBeInTheDocument());
+ expect(disclosure()).not.toBe(first);                                                    // a new, keyed pane
+ expect(disclosure()).toHaveAttribute("open");
+ rev=2;await waitFor(()=>expect(vi.mocked(api.getSession).mock.calls.length).toBeGreaterThanOrEqual(4),{timeout:5000});
+ expect(disclosure()).toHaveAttribute("open");
+ fireEvent.click(screen.getByRole("button",{name:"Collapse Projects panel"}));
+ fireEvent.click(screen.getByRole("button",{name:"Collapse Sessions panel"}));
+ expect(disclosure()).toHaveAttribute("open");
+ fireEvent.click(screen.getByRole("button",{name:"Expand Sessions panel"}));
+ fireEvent.click(screen.getByRole("button",{name:"Expand Projects panel"}));
+ expect(disclosure()).toHaveAttribute("open");
+ fireEvent.click(screen.getByText("Context used"));
+ await waitFor(()=>expect(disclosure()).not.toHaveAttribute("open"));
+ fireEvent.click(screen.getByRole("button",{name:/^a · /}));
+ await waitFor(()=>expect(screen.getByRole("heading",{name:"a"})).toBeInTheDocument());
+ expect(disclosure()).not.toHaveAttribute("open");                                        // closing is kept too
+},15000);
+it("switching sessions shows the new session's status, never the previous session's activity",async()=>{
+ vi.mocked(api.getSession).mockImplementation(async key=>key==="a"
+   ?{...detail(key),orchestrator:orchestrator({state:"working",live:{...orchestrator().summary.live,state:"working",line:"Running a command: pytest -q",kind:"tool",observed_by:"hook"}})}
+   :{...detail(key),orchestrator:null});
+ mount();fireEvent.click(await screen.findByRole("button",{name:/^a · /}));
+ const pane=()=>document.querySelector(".session-view") as HTMLElement;
+ await waitFor(()=>expect(pane()).toHaveTextContent("Running a command: pytest -q"));
+ fireEvent.click(screen.getByRole("button",{name:/^b · /}));
+ await waitFor(()=>expect(screen.getByRole("heading",{name:"b"})).toBeInTheDocument());
+ const banner=within(pane()).getByRole("region",{name:"Orchestrator activity"});
+ expect(banner).toHaveTextContent("Status unconfirmed");
+ expect(banner).toHaveTextContent("Orchestrator status unavailable for this session.");
+ expect(pane()).not.toHaveTextContent("pytest");
+});
+it("keeps the app-wide Board busy apart from the selected orchestrator's freshness",async()=>{
+ vi.mocked(api.getFleet).mockResolvedValue({...fleet(),board:{...fleet().board,busy:true,collection_state:"busy"}});
+ vi.mocked(api.getSession).mockImplementation(async key=>({...detail(key),orchestrator:orchestrator({state:"working",live:{...orchestrator().summary.live,state:"working",line:"Working.",kind:"tool",observed_by:"hook"}})}));
+ mount();fireEvent.click(await screen.findByRole("button",{name:/^a · /}));
+ expect(await screen.findByText("Board busy")).toBeInTheDocument();
+ const banner=await screen.findByRole("region",{name:"Orchestrator activity"});
+ expect(within(banner).getByText("Working")).toBeInTheDocument();
+ expect(banner).not.toHaveTextContent(/Last known|collection deferred|Board/);
+});
+it("dates the banner against the fleet poll clock, so a retained view's Last observed keeps growing",async()=>{
+ vi.mocked(api.getFleet).mockResolvedValue({...fleet(),generated_at:"2026-12-04T12:00:00Z"});
+ vi.mocked(api.getSession).mockImplementation(async key=>({...detail(key),generated_at:"2026-12-04T11:50:00Z",
+   orchestrator:orchestrator({state:"idle",live:{...orchestrator().summary.live,state:"idle",line:"Idle · last turn complete.",observed_by:"hook",observed_at:"2026-12-04T11:49:00Z"}},{collection:"stale"})}));
+ mount();fireEvent.click(await screen.findByRole("button",{name:/^a · /}));
+ const banner=await screen.findByRole("region",{name:"Orchestrator activity"});
+ await waitFor(()=>expect(banner).toHaveTextContent("Last observed 11m ago"));       // 1m if App stops passing now
+});
 it("Send and next never jumps to a session outside the scope",async()=>{
  const f=twoProjects();f.sessions=f.sessions.map(c=>({...c,open_ask_count:1}));vi.mocked(api.getFleet).mockResolvedValue(f);
  vi.mocked(api.getSession).mockImplementation(async key=>({...detail(key),asks:[{...theAsk,object_key:`k-${key}`,ask_id:`ask-${key}`}]}));

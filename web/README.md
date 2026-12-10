@@ -152,10 +152,15 @@ available, but it is not modal approval.
 
 ## The orchestrator view (Summary and Transcript)
 
-Selecting a session opens an owner-facing **Summary**: the orchestrator's state (working,
-waiting for you, waiting in the terminal, queued, idle, or unconfirmed), the current pipeline
-stage, the latest update, and every open obligation. **Transcript** shows the pane-0
-conversation. The composer, **Reply to orchestrator**, is available in both. Controls, stage
+Selecting a session opens an owner-facing **Orchestrator activity** banner above the
+conversation: the orchestrator's state (working, waiting on background work, waiting for you,
+waiting in the terminal, queued, idle, or unconfirmed) with its current activity and any evidence
+or freshness qualifier (a retained view reads **Last known**), then **Last completed** (the
+recorded stage from the context file, never queued or returned work) and **Needs you** (the
+leading open obligation and a count, in the inbox's order). A collapsed **Context used**
+disclosure follows it; the choice to open it is kept across session switches, polls and rail
+toggles until the page is reloaded. The objective and the latest captured reply are under
+**Details**. **Transcript** shows the pane-0 conversation. The composer, **Reply to orchestrator**, is available in both. Controls, stage
 facts, the feed, sources and the collection budget are under **Session controls and
 diagnostics**, collapsed by default.
 

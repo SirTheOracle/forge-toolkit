@@ -279,7 +279,7 @@ if 'park' in args:
     path.write_text(yaml.safe_dump(data));raise SystemExit
 if args[:1] in (['turn-start'], ['turn-complete'], ['perm'], ['event'], ['tool-start'], ['tool-end'],
                 ['interim'], ['tail-append'], ['agent-start'], ['agent-stop'], ['harness-turn'], ['pane-gone'],
-                ['agent-exited'], ['untracked-background']):
+                ['agent-exited'], ['untracked-background'], ['queue-message'], ['stage-complete']):
     s=next(s for s in state['sessions'] if s['name']==value('--name'))
     dev=Path(s['root'])/'.dev'
     if args[0] == 'turn-start':        # direct terminal turn, working
@@ -320,6 +320,17 @@ if args[:1] in (['turn-start'], ['turn-complete'], ['perm'], ['event'], ['tool-s
         if callback.exists(): callback.unlink()
         turn_write(s, capture_id(), origin='terminal', tstate='complete', owner='background request', assistant='started')
         live_write(s, event='posttooluse', untracked={'kind': 'background command', 'at': precise()})
+    elif args[0] == 'queue-message':   # a seat message pane 0 has not picked up yet: queued, no turn
+        did='cc-'+uuid.uuid4().hex[:10];at=precise();text=value('--text','queued message')
+        drel=f'.dev/attention/payloads/display.{did}.txt'
+        (Path(s['root'])/drel).write_text(text)
+        write(dev/'attention'/f'dispatch-{did}.json',{'schema':'cc-dispatch/1','event':'dispatch','session':s['name'],'root':s['root'],'dispatch_id':did,'dispatched_at':stamp(),'instruction_snippet':text,'sender':'seat',
+              'target_pane':0,'session_id':s['id'],'session_created':str(s['created']),'identity':'exact','dispatched_at_precise':at,
+              'delivery':'queued','delivery_at':at,'display_path':drel,'display_state':'full','display_bytes':len(text.encode()),'display_raw_bytes':len(text.encode())})
+    elif args[0] == 'stage-complete':  # the context file records a completed stage (as forge-bridge writes it)
+        (dev/f"forge-context.{s['name']}.yml").write_text(yaml.safe_dump({'active_pipeline':value('--slug',s['slug']),
+            'last_stage_completed':value('--stage','verify'),'last_stage_status':value('--status','done'),
+            'last_worker':value('--worker','claude-sonnet'),'next_stage':'qa','updated_at':stamp()}))
     elif args[0] == 'perm':            # pane-0 AskUserQuestion permission, exact identity
         q=value('--question','Pick one');opts=(value('--options','a,b')).split(',')
         write(dev/'attention'/('perm.%s.%s.json' % (s['name'], uuid.uuid4().hex[:8])),   # parenthesised: `/` and `%` share precedence, so Path % tuple raised TypeError

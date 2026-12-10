@@ -151,8 +151,26 @@ svg.lucide.fi-project-icon { color: var(--project, var(--muted)); }
 .spawn .card { margin: 12px 0 0; }
 .spawn-none { margin: 0 0 10px; color: var(--muted); font-size: var(--fs-13); }
 
-/* ── session pane: header, stage line, strip, conversation or Details, docked composer ── */
-.session-view { flex: 1; min-height: 0; display: grid; grid-template-rows: auto auto minmax(120px, 1fr) auto; }
+/* ── session pane: header, activity banner, Context used, conversation or Details, docked composer ── */
+/* The conversation row (3) gives up space under pressure before anything else does, but it is
+ * not 0: a grid item whose overflow is not visible gets an automatic minimum size of zero (the
+ * CSS Sizing spec's "automatic minimum size" rule), and this row's own `.conversation` has
+ * `overflow-y: auto` — so without a real floor here, the docked composer below (row 4, which
+ * has its own real floor to protect a single open question, A3) would win every byte of a
+ * tight viewport and leave the newest reply painted over entirely (VQ-1/VQ-2's own scenario,
+ * three open questions + a receipt, at 1024x700/1280x720/1440x900). qa-fix round 2 (F2) tried
+ * restoring this to its original 120px (PR 114, before the activity banner shipped) and reverted
+ * it: measured, 120px leaves the dock too little room at 1024x700 for a DIFFERENT, already-green
+ * guarantee (A3/C3: a single open question is never clipped at that exact size) to keep holding —
+ * tray `scrollHeight` 106 vs `clientHeight` 84 at 120px, genuinely clipped where it was not at
+ * 60px. 60px is therefore the floor kept: the smallest reduction already proven (by VQ-1/VQ-2,
+ * unchanged by this round) to leave three-question VQ-1/VQ-2 holding, and the only one that also
+ * leaves one-question C3 holding at this same viewport. In VQ-1/VQ-2's own three-question
+ * scenario this row's floor isn't actually what binds either way: the dock's own auto-sized
+ * track already wants more room than it has there, bounded only by its own `max-height`, so it
+ * claims every byte above whatever this row's floor is set to — see
+ * e2e/ask-lifecycle.spec.ts's own VQ-1/VQ-2 assertion, measured at exactly 60 regardless. */
+.session-view { flex: 1; min-height: 0; display: grid; grid-template-rows: auto auto minmax(60px, 1fr) auto; }
 .session-head, .session-summary, .conversation-col, .details-col, .composer, .dock-outcome { width: 100%; }
 .session-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px 12px;
   padding: 15px 16px 0; }
@@ -168,16 +186,53 @@ svg.lucide.fi-project-icon { color: var(--project, var(--muted)); }
 .session-actions .confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .confirm-text { font-size: var(--fs-13); color: var(--warn); }
 .session-actions .confirm-yes { border-color: var(--warn); background: var(--warnBg); color: var(--warn); font-weight: 600; }
-.session-summary { padding: 0 16px; }
-/* the stage line: bold state + pending stage, then the fully wrapping activity */
-.stage-line { margin: 14px 0 12px; display: grid; gap: 3px; color: var(--muted); overflow-wrap: anywhere; }
-.stage-line p { margin: 0; }
-.fi-stage { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; font-size: var(--fs-12); }
-.fi-detail-copy { font-size: var(--fs-13); color: var(--muted); overflow-wrap: anywhere; }
-/* context used per pane: one quiet meter each, same measure for every agent */
-.context { margin: 0 0 13px; }
-.context-caption { margin: 0; font-size: var(--fs-12); font-weight: 550; color: var(--muted); }
-.context-meters { display: grid; grid-template-columns: repeat(auto-fit, minmax(84px, 1fr)); gap: 7px; margin: 5px 0 0; }
+/* the Orchestrator activity banner (command-center-activity-banner, the approved Status banner):
+ * a lightly tinted card whose signal colour comes from the theme tokens only — blue for work,
+ * violet for a queue, amber for an owner or terminal action, muted for idle, unconfirmed and
+ * retained views, green for a recorded completion. Every colour is paired with a label and icon. */
+.session-summary { display: grid; gap: 8px; padding: 8px 16px 2px; }
+.activity-banner { --signal: var(--muted); display: grid; gap: 8px; min-width: 0; padding: 8px 12px;
+  border: 1px solid color-mix(in srgb, var(--signal) 38%, var(--line)); border-radius: var(--r-8);
+  background: color-mix(in srgb, var(--signal) 6%, var(--panel)); overflow-wrap: anywhere; }
+.activity-queued { --signal: var(--purple); }
+.activity-working { --signal: var(--accent); }
+.activity-attention { --signal: var(--warn); }
+.activity-neutral { --signal: var(--muted); }
+.activity-head { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
+.activity-orb { display: grid; place-items: center; flex: none; width: 40px; height: 40px; border-radius: var(--r-8);
+  border: 1px solid color-mix(in srgb, var(--signal) 27%, transparent);
+  background: color-mix(in srgb, var(--signal) 13%, var(--panel)); color: var(--signal); }
+.activity-orb svg.lucide { inline-size: 19px; block-size: 19px; }
+.activity-main { display: grid; gap: 3px; flex: 1; min-width: 0; }
+.activity-banner p, .activity-title { margin: 0; }
+.activity-title { font-size: var(--fs-12); font-weight: 600; color: var(--muted); }
+.activity-state { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
+.activity-label { font-size: var(--fs-16); font-weight: 700; color: var(--signal); }
+.activity-pending { font-size: var(--fs-12); color: var(--muted); }
+.activity-now { font-size: var(--fs-14); font-weight: 650; color: var(--text); }
+.activity-evidence { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; font-size: var(--fs-12); color: var(--muted); }
+.activity-stale { color: var(--warn); }
+/* Last completed and Needs you read as a pair while there is room and stack when there is not,
+ * from the banner's own width, so rail toggles and narrow layouts need no breakpoint. */
+.activity-foot { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); gap: 8px 12px;
+  padding-top: 5px; border-top: 1px solid var(--line); }
+.activity-aux { display: flex; align-items: flex-start; gap: 6px; min-width: 0; font-size: var(--fs-12); color: var(--muted); }
+.activity-aux > svg.lucide { margin-top: 2px; }
+.activity-aux-label { font-weight: 600; color: var(--text); }
+.activity-completed.is-complete > svg.lucide { color: var(--green); }
+.activity-needs.is-needed, .activity-needs.is-needed .activity-aux-label { color: var(--warn); }
+.activity-more, .activity-route { color: var(--muted); }
+/* Context used: one compact line, the per-pane meters on demand (a native disclosure) */
+.context-disclosure { min-width: 0; border: 1px solid var(--line); border-radius: 6px; font-size: var(--fs-12); }
+.context-summary { position: relative; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 3px 8px; min-height: 30px; padding: 5px 8px; list-style: none; cursor: pointer; }
+.context-summary::-webkit-details-marker { display: none; }
+.context-summary::after { content: ""; position: absolute; left: 0; right: 0;
+  top: min(0px, calc((100% - var(--tap)) / 2)); bottom: min(0px, calc((100% - var(--tap)) / 2)); }
+.context-label { display: inline-flex; align-items: center; gap: 4px; font-weight: 600; color: var(--text); }
+.context-disclosure[open] .context-chevron { transform: rotate(90deg); }
+.context-line { color: var(--muted); font-variant-numeric: tabular-nums; }
+.context-meters { display: grid; grid-template-columns: repeat(auto-fit, minmax(84px, 1fr)); gap: 7px; margin: 0; padding: 3px 8px 3px; }
 .context-meter { min-width: 0; font-size: var(--fs-12); color: var(--muted); }
 .context-meter dt { overflow-wrap: anywhere; }
 .context-meter dd { display: flex; align-items: center; gap: 5px; margin: 1px 0 0; }
@@ -187,21 +242,7 @@ svg.lucide.fi-project-icon { color: var(--project, var(--muted)); }
 .context-high .context-fill { background: var(--warn); }
 .context-high .context-value { color: var(--warn); font-weight: 600; }
 .context-unknown .context-value { color: var(--muted); }
-.stage-state { font-weight: 650; color: var(--accent); }
-.stage-waiting_owner .stage-state, .stage-waiting_terminal .stage-state { color: var(--warn); }
-/* the summary, ruled rather than boxed (mock); Working on is kept (D7) */
-.summary-strip { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1fr); gap: 10px; padding-block: 9px;
-  border-block: 1px solid var(--line); }
-.strip-cell { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.strip-label { font-size: var(--fs-12); font-weight: 600; color: var(--muted); }
-.strip-age { font-weight: 400; }
-.strip-warn { color: var(--warn); }
-.strip-value { font-size: var(--fs-13); line-height: 1.45; overflow-wrap: anywhere; }
-.strip-clamp { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.strip-warn + .strip-value { font-weight: 600; }
-.strip-muted { color: var(--muted); }
-.strip-more { font-weight: 400; color: var(--muted); }
-.strip-note { font-size: var(--fs-12); color: var(--muted); }
+.latest-reply { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .conversation, .details-panel { min-height: 0; overflow-y: auto; padding: 15px 16px; }
 .conversation-col, .details-col { display: flex; flex-direction: column; gap: 16px; }
@@ -250,10 +291,13 @@ svg.lucide.fi-project-icon { color: var(--project, var(--muted)); }
 
 /* docked composer: the tray and the outcome card are allowed to shrink (and scroll inside
  * themselves); the composer (reply box + Send) never does, so it is always fully in view even
- * when several questions are open (VQ-1, VQ-2). The dock's own max-height is the budget that
- * keeps the conversation row above it from being squeezed out. */
-.composer-dock { min-width: 0; min-height: 0; max-height: min(52vh, 30rem); padding: 13px 16px;
-  background: var(--panel); display: flex; flex-direction: column; overflow: hidden; }
+ * when several questions are open (VQ-1, VQ-2) — that heavier scenario is expected to need its
+ * own internal scroll and keeps shrinking below this floor exactly as before (the conversation
+ * row above claims its own floor first, see .session-view). qa-fix round 3: clipping below a
+ * ~700px-tall window is a known, pre-existing issue (present at baseline, before this feature),
+ * tracked as a separate issue — not solved here, and not by adding a min-height guard back. */
+.composer-dock { min-width: 0; max-height: min(52vh, 30rem);
+  padding: 11px 16px; background: var(--panel); display: flex; flex-direction: column; overflow: hidden; }
 /* a real floor, not 0: enough for one Dismiss button to be scrolled fully into view even when
  * the dock's own budget is squeezed (VQ-1, VQ-2). The outcome card has no such floor — it is
  * the one piece here that is allowed to disappear under pressure. */
@@ -350,7 +394,6 @@ pre { font-size: var(--fs-12); white-space: pre-wrap; word-break: break-word; ba
   /* keep the tray short here so a sticky dock never eats the room the newest message needs (I-A02) */
   .question-tray { max-height: min(16vh, 7rem); overflow-y: auto; }
   .fact { grid-template-columns: 1fr; }
-  .summary-strip { grid-template-columns: minmax(0, 1fr); }
 }
 @container (max-width: 480px) {
   .fi-manage-body { grid-template-columns: minmax(0, 1fr); }

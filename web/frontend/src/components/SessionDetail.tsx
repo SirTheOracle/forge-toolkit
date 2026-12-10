@@ -4,8 +4,9 @@ import type { OperationReceipt, PaneContext, SessionDetailView } from "../types"
 import type { ActionBody } from "../api";
 import { Receipt, useActionDrafts } from "./ActionCards";
 import Composer from "./Composer";
+import Icon from "./Icon";
 import SessionDetailsPanel from "./SessionDetailsPanel";
-import { QuestionTray, StageLine, SummaryStrip, TranscriptPanel } from "./OrchestratorView";
+import { ActivityBanner, QuestionTray, TranscriptPanel } from "./OrchestratorView";
 import { useReplyTarget } from "../hooks/useReplyTarget";
 
 /** The latest outcome for THIS session's intent, rendered beside the control that produced it. */
@@ -42,6 +43,13 @@ interface Props {
   /** D6: present only for an unassigned regular session with an eligible Git repository. */
   onSaveAsProject?: () => void;
   saveAsProjectDisabled?: boolean;
+  /** The Context used disclosure, held by App so it survives the keyed remount of a session
+   * switch, polling and rail toggles. Without it the pane keeps its own (collapsed) state. */
+  contextOpen?: boolean;
+  onContextOpenChange?: (open: boolean) => void;
+  /** The poll clock (the fleet's generated_at) for the banner's elapsed and observation ages. A
+   * retained (stale) detail keeps its old generated_at, so it is only the fallback. */
+  now?: string;
 }
 
 /** Outcomes of these open Details once per request id and render inside it. */
@@ -59,15 +67,11 @@ function OutcomeView({ outcome }: { outcome: Outcome }) {
   );
 }
 
-/** The session pane (plan §3.4): header, stage line, summary strip, the conversation or Details,
- * and the docked reply box. */
 /** How full each pane's context window is, one small meter per pane. Both agent families are
  * shown the same way: percent used. A pane whose status line could not be read shows a dash. */
 export function ContextMeters({ panes }: { panes: PaneContext[] }) {
   if (panes.length === 0) return null;
   return (
-    <div className="context">
-      <p className="context-caption">Context used</p>
       <dl className="context-meters" aria-label="Context used per pane">
       {panes.map((p) => {
         const known = p.used_pct !== null;
@@ -82,19 +86,47 @@ export function ContextMeters({ panes }: { panes: PaneContext[] }) {
               <span className="context-track" aria-hidden="true">
                 <span className="context-fill" style={{ width: `${known ? p.used_pct : 0}%` }} />
               </span>
-              <span className="context-value">{known ? `${p.used_pct}%` : "–"}</span>
+              <span className="context-value">
+                {known ? `${p.used_pct}%` : <><span aria-hidden="true">–</span><span className="fi-sr-only">unavailable</span></>}
+              </span>
             </dd>
           </div>
         );
       })}
       </dl>
-    </div>
   );
 }
 
+/** "Context used", collapsed by default (C7): the compact line names the orchestrator's (pane 0)
+ * reading; the meters show on demand. A native disclosure, so it is keyboard operable. Absent
+ * when no pane was read. */
+export function ContextDisclosure({ panes, open, onOpenChange }: {
+  panes: PaneContext[]; open: boolean; onOpenChange: (open: boolean) => void;
+}) {
+  if (panes.length === 0) return null;
+  const orchestrator = panes.find((p) => p.pane === 0);
+  const line = !orchestrator ? null
+    : orchestrator.used_pct === null ? "Orchestrator · unavailable" : `Orchestrator · ${orchestrator.used_pct}%`;
+  return (
+    <details className="context-disclosure" open={open}
+      onToggle={(event) => { const next = event.currentTarget.open; if (next !== open) onOpenChange(next); }}>
+      <summary className="context-summary">
+        <span className="context-label"><Icon name="chevron-right" className="context-chevron" />Context used</span>
+        {line && <span className="context-line">{line}</span>}
+      </summary>
+      <ContextMeters panes={panes} />
+    </details>
+  );
+}
+
+/** The session pane: header, the Orchestrator activity banner, the Context used disclosure, the
+ * conversation or Details, and the docked reply box. */
 export default function SessionDetail(props: Props) {
   const { detail, outcome } = props;
   const [open, setOpen] = useState(false);
+  const [ownContext, setOwnContext] = useState(false);
+  const contextOpen = props.contextOpen ?? ownContext;
+  const setContextOpen = props.onContextOpenChange ?? setOwnContext;
   // Clearing cannot be undone, so the button asks once before it sends anything.
   const [confirmClear, setConfirmClear] = useState(false);
   useEffect(() => { setConfirmClear(false); }, [detail.identity.key]);
@@ -159,9 +191,8 @@ export default function SessionDetail(props: Props) {
         </div>
       </header>
       <div className="session-summary">
-        <StageLine view={detail.orchestrator} stage={detail.stage} generatedAt={detail.generated_at} />
-        <ContextMeters panes={detail.pane_context ?? []} />
-        <SummaryStrip detail={detail} />
+        <ActivityBanner detail={detail} now={props.now} />
+        <ContextDisclosure panes={detail.pane_context ?? []} open={contextOpen} onOpenChange={setContextOpen} />
       </div>
       <TranscriptPanel detail={detail} hidden={open} />
       {open && (

@@ -1,112 +1,84 @@
-import { Fragment, useMemo, useRef, useState, useEffect } from "react";
-import type { ReactNode } from "react";
+import { Fragment, useId, useMemo, useRef, useState, useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ApiProblem, getTranscript } from "../api";
 import type {
-  AwaitingOwner, OrchestratorView, SessionDetailView, StageFacts, TranscriptMessage, TranscriptPage,
+  AwaitingOwner, SessionDetailView, TranscriptMessage, TranscriptPage,
 } from "../types";
 import { AskCards, TERMINAL_REQUIRED } from "./ActionCards";
+import Icon from "./Icon";
+import type { IconName } from "./Icon";
 import RichText from "./RichText";
-import { findAskingMessage, isPaneZeroDialog, summaryCells, workerNotices } from "../session";
+import { findAskingMessage, isPaneZeroDialog, workerNotices } from "../session";
+import { activitySignals, announcement } from "../activity";
+import type { ActivityState } from "../activity";
 import { relativeAge } from "../text";
 import { useStickToBottom } from "../hooks/useStickToBottom";
 
-const STATE_LABEL: Record<OrchestratorView["summary"]["state"], string> = {
-  queued: "Queued",
-  working: "Working",
-  waiting_work: "Waiting on background work",
-  waiting_owner: "Waiting for you",
-  waiting_terminal: "Waiting for you in the terminal",
-  idle: "Idle",
-  unknown: "Status unconfirmed",
+const STATE_ICON: Record<ActivityState, IconName> = {
+  queued: "list-ordered",
+  working: "activity",
+  waiting_work: "clock-3",
+  waiting_owner: "message-square",
+  waiting_terminal: "terminal",
+  idle: "circle-pause",
+  unknown: "circle-help",
 };
 
-function elapsed(since: string | null, now: string): string | null {
-  if (!since) return null;
-  const start = Date.parse(since);
-  const end = Date.parse(now);
-  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return null;
-  const seconds = Math.floor((end - start) / 1000);
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.floor(seconds / 60);
-  return minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
-}
-
-/** One live status line. Tool, agent, command and worker activity never create transcript rows. */
-export function StageLine({ view, stage, generatedAt }: {
-  view: OrchestratorView | null | undefined; stage: StageFacts; generatedAt?: string;
-}) {
-  if (!view) return <p className="stage-line unknown">Orchestrator status unavailable for this session.</p>;
-  const s = view.summary;
-  const live = s.live;
-  const idleDetail = s.state === "idle" && /not tracked|returned, not yet picked up/i.test(live.line);
-  // F-029 (regression): without real hook/pane evidence (no live record, or a live record that
-  // only carries the generic placeholder), `live.line` is just the fallback line this view itself
-  // computed — never prefer it over a worker/stage's own progress text when one exists.
-  const genericLive = (live.observed_by === "none" || live.observed_by === "records")
-    && (live.kind === "model" || live.kind === "none");
-  // F-034: a generic live line that nonetheless carries the accepted-limit detail (idleDetail)
-  // must still be shown, even when a stage progress text also exists to compete with it (C6).
-  const preferProgress = genericLive && Boolean(s.progress) && !idleDetail;
-  const liveState = (s.state === "working" || s.state === "waiting_work"
-    || (s.state === "unknown" && live.unknown_reason !== null) || idleDetail) && !preferProgress;
-  const liveLine = idleDetail
-    ? live.line.replace(/^Idle(?: · last turn complete)?\.?\s*·?\s*/i, "")
-    : live.line;
-  const source = s.progress ? /\s*\(([^()]+)\)\s*$/.exec(s.progress.text) : null;
-  const progress = s.progress ? s.progress.text.replace(/\s*\([^()]+\)\s*$/, "") : null;
-  const duration = generatedAt ? elapsed(live.since, generatedAt) : null;
-  // F-009: `waiting_owner` never takes the liveState branch, so the background-task note the
-  // fleet card already carries in this same `live.line` was silently dropped here.
-  const waitingBgNote = s.state === "waiting_owner" ? /· (\d+ background tasks? still running)(?=\.?$)/.exec(live.line) : null;
-  // The activity line: the same facts and qualifiers as before, now on their own wrapping line.
-  const parts: ReactNode[] = [];
-  if (liveState) parts.push(<span key="live">{liveLine}{duration ? ` · ${duration}` : ""}</span>);
-  else {
-    if (progress) parts.push(<span key="progress" title={source ? `Source: ${source[1]}` : undefined}>{progress}</span>);
-    if (s.progress && !s.progress.fresh) parts.push(<span key="fresh">not recently confirmed</span>);
-    if (waitingBgNote) parts.push(<span key="bg">{waitingBgNote[1]}</span>);
-  }
-  if (s.evidence !== "exact") {
-    parts.push(<span key="evidence">{s.evidence === "legacy" ? "limited evidence (legacy records)" : "no orchestrator turn recorded yet"}</span>);
-  }
-  if (view.collection === "stale") parts.push(<span key="stale">collection deferred; showing the last good view</span>);
+/** The approved Status banner (command-center-activity-banner): what the orchestrator is doing
+ * now, then a ruled footer with Last completed and Needs you. It sits above the transcript and
+ * never creates transcript rows; the full questions stay in the transcript and question tray. */
+export function ActivityBanner({ detail, now }: { detail: SessionDetailView; now?: string }) {
+  const id = useId();
+  // `now` is the fleet poll clock; activitySignals compares against the later of it and the
+  // detail's own generated_at. The transcript (MessageItem) keeps detail.generated_at (C8).
+  const a = activitySignals(detail, detail.orchestrator ? [] : boardTerminal(detail), now ?? null);
+  const owed = a.needs.kind === "terminal" || a.needs.kind === "ask" || a.needs.kind === "message";
+  const evidence = [...a.evidence, ...(a.observed ? [a.observed] : [])];
   return (
-    <div className={`stage-line stage-${s.state}`}>
-      <p className="fi-stage">
-        <strong className="stage-state">{STATE_LABEL[s.state]}</strong>
-        {stage.session_pending_stage && <span className="fi-meta stage-pending">{stage.session_pending_stage}</span>}
-      </p>
-      {parts.length > 0 && (
-        <p className="fi-detail-copy stage-activity">
-          {parts.map((part, index) => <Fragment key={index}>{index > 0 && " · "}{part}</Fragment>)}
-        </p>
-      )}
-    </div>
-  );
-}
-
-/** Working on / Latest / Waiting on you (plan §3.4 item 3). The third cell never disappears. */
-export function SummaryStrip({ detail }: { detail: SessionDetailView }) {
-  const cells = summaryCells(detail);
-  return (
-    <div className="summary-strip">
-      <div className="strip-cell">
-        <span className="strip-label">Working on</span>
-        <span className="strip-value strip-clamp" title={cells.working.title}>{cells.working.text}</span>
+    <section className={`activity-banner activity-${a.tone}`} aria-labelledby={id} data-state={a.state}
+      data-stale={a.stale || undefined}>
+      <div className="activity-head">
+        <span className="activity-orb"><Icon name={a.stale ? "clock-3" : STATE_ICON[a.state]} /></span>
+        <div className="activity-main">
+          <h4 className="activity-title" id={id}>Orchestrator activity</h4>
+          <p className="activity-state">
+            <strong className="activity-label">{a.label}</strong>
+            {a.pendingStage && <span className="activity-pending">{a.pendingStage}</span>}
+          </p>
+          <p className="activity-now">
+            {a.activity.map((part, index) => (
+              <Fragment key={part.key}>{index > 0 && " · "}<span title={part.title}>{part.text}</span></Fragment>
+            ))}
+          </p>
+          {evidence.length > 0 && (
+            <p className={a.stale ? "activity-evidence activity-stale" : "activity-evidence"}>
+              {a.stale && <Icon name="clock-3" />}<span>{evidence.join(" · ")}</span>
+            </p>
+          )}
+        </div>
       </div>
-      <div className="strip-cell">
-        <span className="strip-label">Latest{cells.latest.age && <span className="strip-age"> · {cells.latest.age}</span>}</span>
-        <span className="strip-value strip-clamp">{cells.latest.text}</span>
-        {cells.latest.note && <span className="strip-note">{cells.latest.note}</span>}
+      <div className="activity-foot">
+        <div className={a.completed.stage && !a.completed.outcome ? "activity-aux activity-completed is-complete" : "activity-aux activity-completed"}>
+          <Icon name={a.completed.stage ? "circle-check" : "minus"} />
+          <div>
+            <p className="activity-aux-label">Last completed</p>
+            <p className="activity-aux-value">{a.completed.text}</p>
+          </div>
+        </div>
+        <div className={owed ? "activity-aux activity-needs is-needed" : "activity-aux activity-needs"}>
+          <Icon name={!owed ? "minus" : a.needs.kind === "terminal" ? "terminal" : "message-square"} />
+          <div>
+            <p className="activity-aux-label">Needs you</p>
+            <p className="activity-aux-value">
+              {owed && a.needs.lastKnown ? "Last known: " : ""}{a.needs.text}
+              {a.needs.more > 0 && <span className="activity-more"> +{a.needs.more} more</span>}
+            </p>
+            {a.needs.route && <p className="activity-route">{a.needs.route}</p>}
+          </div>
+        </div>
       </div>
-      <div className="strip-cell">
-        <span className={cells.waiting.active ? "strip-label strip-warn" : "strip-label"}>Waiting on you</span>
-        <span className={cells.waiting.active ? "strip-value strip-clamp" : "strip-value strip-muted"}>
-          {cells.waiting.text}{cells.waiting.more > 0 && <span className="strip-more"> +{cells.waiting.more} more</span>}
-        </span>
-      </div>
-    </div>
+      <p className="fi-sr-only" role="status" aria-atomic="true">{announcement(a)}</p>
+    </section>
   );
 }
 

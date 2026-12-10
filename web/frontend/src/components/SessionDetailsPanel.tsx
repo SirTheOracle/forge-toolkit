@@ -5,6 +5,7 @@ import ActionCards, { ReadOnlyAsks } from "./ActionCards";
 import type { ActionDrafts } from "./ActionCards";
 import Feed from "./Feed";
 import SourceDrawer from "./SourceDrawer";
+import { latestReply } from "../session";
 
 interface Props {
   detail: SessionDetailView;
@@ -24,6 +25,7 @@ interface Props {
  * "Insert forge-resume", "How sending works", read-only asks, feed with responses, sources. */
 export default function SessionDetailsPanel({ detail, drafts, onInsertResume, outcome, ...props }: Props) {
   const stage = detail.stage;
+  const latest = latestReply(detail);
   return (
     <div className="details-panel" role="region" aria-label="Details">
       <div className="details-col">
@@ -64,6 +66,23 @@ export default function SessionDetailsPanel({ detail, drafts, onInsertResume, ou
             </>
           ) : (
             <p className="unknown">No problem statement excerpt available. {detail.objective_source ?? ""}</p>
+          )}
+        </div>
+
+        {/* command-center-activity-banner: the banner reports activity only; the latest captured
+            reply excerpt and its provenance stay reachable here (the reply itself is in the
+            transcript). Rendered as text, never HTML. */}
+        <div className="card">
+          <h3>Latest reply</h3>
+          {latest ? (
+            <>
+              <p className="latest-reply">{latest.text}</p>
+              <p className="provenance">
+                {[latest.age ? `Captured ${latest.age}` : "Capture time unknown", latest.note].filter(Boolean).join(" · ")}
+              </p>
+            </>
+          ) : (
+            <p className="provenance">No reply captured yet.</p>
           )}
         </div>
 
