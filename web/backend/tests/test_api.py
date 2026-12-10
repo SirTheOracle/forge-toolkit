@@ -326,13 +326,14 @@ def test_the_transcript_route_is_read_only_and_paged(client, checkout):
 
 
 def _perm_record(root, *, name="forge-x", sid="$4", created="1700000000",
-                 options=("Yes",), question_count=1, multi_select=False, tool_name="AskUserQuestion"):
+                 options=("Yes",), question_count=1, multi_select=False, tool_name="AskUserQuestion",
+                 pane_index="0"):
     import datetime
 
     now = datetime.datetime.now(datetime.timezone.utc)
     return {
         "schema": "cc-attention/1", "event": "permissionrequest", "variant": "permission",
-        "session": name, "root": str(root), "pane_index": "0", "role": "orchestrator",
+        "session": name, "root": str(root), "pane_index": pane_index, "role": "orchestrator",
         "emitted_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "emitted_at_precise": now.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
         "state": "needs-input", "tool_name": tool_name, "command": "", "command_hash": "00000000",
@@ -340,6 +341,18 @@ def _perm_record(root, *, name="forge-x", sid="$4", created="1700000000",
         "question_count": question_count, "multi_select": multi_select,
         "session_id": sid, "session_created": created,
     }
+
+
+def _stamped_record(root, *, name="forge-x", sid="$4", created="1700000000", **extra):
+    """A stop/prompt record with exact tmux identity, stamped at the current instant."""
+    import datetime
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    rec = {"schema": "cc-attention/1", "session": name, "root": str(root), "pane_index": "0",
+          "emitted_at": now.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+          "session_id": sid, "session_created": created}
+    rec.update(extra)
+    return rec
 
 
 def _await_answerable(client, key):
@@ -366,13 +379,14 @@ def _await_exited(client, operation_id):
     raise AssertionError("the operation never finished")
 
 
-def test_answer_terminal_sends_the_option_digit(client):
+def test_answer_terminal_sends_the_option_digit(client, checkout):
     root = client.forge_root
     (root / ".dev/attention/perm.forge-x.0000000a.json").write_text(json.dumps(_perm_record(root)))
     client.post("/api/refresh")
     fleet = wait_for_session(client)
     key = fleet["sessions"][0]["identity"]["key"]
     detail, entry = _await_answerable(client, key)
+    checkout.set_screen(["  1. Yes"])
     response = client.post("/api/sessions/%s/actions/answer-terminal" % key, json={
         "revision": detail["revision"], "request_id": RID,
         "dialog_id": entry["dialog_id"], "option_index": 1})
@@ -395,6 +409,43 @@ def test_answer_terminal_refuses_an_out_of_range_option(client):
     assert response.status_code == 422 and response.json()["code"] == "not_actionable"
 
 
+def test_answer_terminal_refuses_when_the_option_is_not_on_screen(client, checkout):
+    # Finding 1c: the screen check fails CLOSED when the chosen option never shows up — the
+    # fixture's default (empty) capture, here left unset, must refuse rather than send.
+    root = client.forge_root
+    (root / ".dev/attention/perm.forge-x.0000000a.json").write_text(json.dumps(_perm_record(root)))
+    client.post("/api/refresh")
+    fleet = wait_for_session(client)
+    key = fleet["sessions"][0]["identity"]["key"]
+    detail, entry = _await_answerable(client, key)
+    response = client.post("/api/sessions/%s/actions/answer-terminal" % key, json={
+        "revision": detail["revision"], "request_id": RID,
+        "dialog_id": entry["dialog_id"], "option_index": 1})
+    assert response.status_code == 200
+    receipt = _await_exited(client, response.json()["operation_id"])
+    assert receipt["state"] == "refused" and "not visible" in receipt["summary"]
+
+
+def test_answer_terminal_sends_the_digit_with_a_wrapped_truncated_label(client, checkout):
+    # A 60-char-clipped label, re-wrapped by a narrow terminal: only a short prefix must match.
+    root = client.forge_root
+    long_option = "This option label is long enough that the server clips it at sixty chars"
+    (root / ".dev/attention/perm.forge-x.0000000a.json").write_text(
+        json.dumps(_perm_record(root, options=(long_option,))))
+    client.post("/api/refresh")
+    fleet = wait_for_session(client)
+    key = fleet["sessions"][0]["identity"]["key"]
+    detail, entry = _await_answerable(client, key)
+    clipped = long_option[:60]
+    checkout.set_screen(["  1. %s" % clipped[:30], clipped[30:]])
+    response = client.post("/api/sessions/%s/actions/answer-terminal" % key, json={
+        "revision": detail["revision"], "request_id": RID,
+        "dialog_id": entry["dialog_id"], "option_index": 1})
+    assert response.status_code == 200
+    receipt = _await_exited(client, response.json()["operation_id"])
+    assert receipt["state"] == "exited" and receipt["rc"] == 0
+
+
 def test_answer_terminal_refuses_an_unknown_dialog_id(client):
     fleet = wait_for_session(client)
     key = fleet["sessions"][0]["identity"]["key"]
@@ -405,7 +456,7 @@ def test_answer_terminal_refuses_an_unknown_dialog_id(client):
     assert response.status_code == 404 and response.json()["code"] == "unknown_object"
 
 
-def test_answer_terminal_refuses_a_dialog_replaced_before_launch(client):
+def test_answer_terminal_refuses_a_dialog_replaced_before_launch(client, checkout):
     root = client.forge_root
     (root / ".dev/attention/perm.forge-x.0000000a.json").write_text(json.dumps(_perm_record(root)))
     client.post("/api/refresh")
@@ -413,14 +464,181 @@ def test_answer_terminal_refuses_a_dialog_replaced_before_launch(client):
     key = fleet["sessions"][0]["identity"]["key"]
     detail, entry = _await_answerable(client, key)
     # A new question overwrites the live dialog before this action's lock-time revalidation runs.
+    # Its option IS on screen (the screen check is a separate, earlier gate; this exercises the
+    # object-version mismatch specifically, not finding 1c).
     (root / ".dev/attention/perm.forge-x.0000000a.json").write_text(
         json.dumps(_perm_record(root, options=("No",))))
+    checkout.set_screen(["  1. No"])
     response = client.post("/api/sessions/%s/actions/answer-terminal" % key, json={
         "revision": detail["revision"], "request_id": RID,
         "dialog_id": entry["dialog_id"], "option_index": 1})
     assert response.status_code == 200
     receipt = _await_exited(client, response.json()["operation_id"])
     assert receipt["state"] == "refused" and "changed between display and launch" in receipt["summary"]
+
+
+def test_answer_terminal_refuses_when_the_record_is_gone_before_launch(client):
+    root = client.forge_root
+    path = root / ".dev/attention/perm.forge-x.0000000a.json"
+    path.write_text(json.dumps(_perm_record(root)))
+    client.post("/api/refresh")
+    fleet = wait_for_session(client)
+    key = fleet["sessions"][0]["identity"]["key"]
+    detail, entry = _await_answerable(client, key)
+    path.unlink()                                      # posttooluse archived it
+    response = client.post("/api/sessions/%s/actions/answer-terminal" % key, json={
+        "revision": detail["revision"], "request_id": RID,
+        "dialog_id": entry["dialog_id"], "option_index": 1})
+    assert response.status_code == 200
+    receipt = _await_exited(client, response.json()["operation_id"])
+    assert receipt["state"] == "refused" and "changed between display and launch" in receipt["summary"]
+
+
+def test_answer_terminal_refuses_when_a_newer_bash_permission_supersedes(client):
+    root = client.forge_root
+    (root / ".dev/attention/perm.forge-x.0000000a.json").write_text(json.dumps(_perm_record(root)))
+    client.post("/api/refresh")
+    fleet = wait_for_session(client)
+    key = fleet["sessions"][0]["identity"]["key"]
+    detail, entry = _await_answerable(client, key)
+    (root / ".dev/attention/perm.forge-x.0000000b.json").write_text(
+        json.dumps(_perm_record(root, tool_name="Bash", options=())))
+    response = client.post("/api/sessions/%s/actions/answer-terminal" % key, json={
+        "revision": detail["revision"], "request_id": RID,
+        "dialog_id": entry["dialog_id"], "option_index": 1})
+    assert response.status_code == 200
+    receipt = _await_exited(client, response.json()["operation_id"])
+    assert receipt["state"] == "refused" and "changed between display and launch" in receipt["summary"]
+
+
+def test_answer_terminal_refuses_a_dialog_a_later_stop_closed(client):
+    root = client.forge_root
+    (root / ".dev/attention/perm.forge-x.0000000a.json").write_text(json.dumps(_perm_record(root)))
+    client.post("/api/refresh")
+    fleet = wait_for_session(client)
+    key = fleet["sessions"][0]["identity"]["key"]
+    detail, entry = _await_answerable(client, key)
+    (root / ".dev/attention/stop.forge-x.json").write_text(json.dumps(_stamped_record(root)))
+    response = client.post("/api/sessions/%s/actions/answer-terminal" % key, json={
+        "revision": detail["revision"], "request_id": RID,
+        "dialog_id": entry["dialog_id"], "option_index": 1})
+    assert response.status_code == 200
+    receipt = _await_exited(client, response.json()["operation_id"])
+    assert receipt["state"] == "refused" and "changed between display and launch" in receipt["summary"]
+
+
+def test_answer_terminal_refuses_a_dialog_a_completed_turn_closed(client):
+    # Finding 1b at the endpoint: an Esc-interrupted dialog is also closed by the turn that
+    # follows it completing, read cheaply off `turns/current` (no Stop record at all here).
+    from forge_web.orchestrator import inc_key
+
+    root = client.forge_root
+    (root / ".dev/attention/perm.forge-x.0000000a.json").write_text(json.dumps(_perm_record(root)))
+    client.post("/api/refresh")
+    fleet = wait_for_session(client)
+    key = fleet["sessions"][0]["identity"]["key"]
+    detail, entry = _await_answerable(client, key)
+    turns = root / ".dev/attention/turns"
+    turns.mkdir(parents=True, exist_ok=True)
+    name, sid, created = "forge-x", "$4", "1700000000"
+    now = __import__("datetime").datetime.now(__import__("datetime").timezone.utc)
+    stamp = now.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    key_hash = inc_key(str(root), name, sid, created)
+    (turns / ("current.%s.json" % key_hash)).write_text(json.dumps({
+        "schema": "cc-orchestrator-current/1", "kind": "orchestrator-current", "root": str(root),
+        "session": name, "session_id": sid, "session_created": created, "capture_id": "c1",
+        "state": "complete", "updated_at": stamp, "recent": [{"capture_id": "c1", "turn_id": None}],
+    }))
+    response = client.post("/api/sessions/%s/actions/answer-terminal" % key, json={
+        "revision": detail["revision"], "request_id": RID,
+        "dialog_id": entry["dialog_id"], "option_index": 1})
+    assert response.status_code == 200
+    receipt = _await_exited(client, response.json()["operation_id"])
+    assert receipt["state"] == "refused" and "changed between display and launch" in receipt["summary"]
+
+
+def test_answer_terminal_refuses_a_dialog_a_newer_prompt_closed(client):
+    # Finding 1a at the endpoint: an Esc-interrupted dialog emits no Stop, but the owner's next
+    # prompt proves it is gone.
+    root = client.forge_root
+    (root / ".dev/attention/perm.forge-x.0000000a.json").write_text(json.dumps(_perm_record(root)))
+    client.post("/api/refresh")
+    fleet = wait_for_session(client)
+    key = fleet["sessions"][0]["identity"]["key"]
+    detail, entry = _await_answerable(client, key)
+    (root / ".dev/attention/prompt.forge-x.json").write_text(
+        json.dumps(_stamped_record(root, event="userpromptsubmit", prompt_snippet="next")))
+    response = client.post("/api/sessions/%s/actions/answer-terminal" % key, json={
+        "revision": detail["revision"], "request_id": RID,
+        "dialog_id": entry["dialog_id"], "option_index": 1})
+    assert response.status_code == 200
+    receipt = _await_exited(client, response.json()["operation_id"])
+    assert receipt["state"] == "refused" and "changed between display and launch" in receipt["summary"]
+
+
+def test_answer_terminal_ignores_a_worker_pane_record_and_still_sends(client, checkout):
+    # A pane_index != 0 permission record shares the same "perm.<session>.*.json" filename
+    # prefix; it must never supersede the pane-0 dialog.
+    root = client.forge_root
+    (root / ".dev/attention/perm.forge-x.0000000a.json").write_text(json.dumps(_perm_record(root)))
+    client.post("/api/refresh")
+    fleet = wait_for_session(client)
+    key = fleet["sessions"][0]["identity"]["key"]
+    detail, entry = _await_answerable(client, key)
+    (root / ".dev/attention/perm.forge-x.0000000b.json").write_text(
+        json.dumps(_perm_record(root, tool_name="Bash", options=(), pane_index="2")))
+    checkout.set_screen(["  1. Yes"])
+    response = client.post("/api/sessions/%s/actions/answer-terminal" % key, json={
+        "revision": detail["revision"], "request_id": RID,
+        "dialog_id": entry["dialog_id"], "option_index": 1})
+    assert response.status_code == 200
+    receipt = _await_exited(client, response.json()["operation_id"])
+    assert receipt["state"] == "exited" and receipt["rc"] == 0
+
+
+def test_answer_terminal_refuses_a_dialog_id_from_another_session(client, checkout):
+    other = client.forge_root.parent / "other-proj"
+    (other / ".dev" / "attention" / "payloads").mkdir(parents=True)
+    checkout.set_sessions([("forge-x", str(client.forge_root), "$4", "1700000000"),
+                           ("forge-y", str(other), "$5", "1700000001")])
+    (client.forge_root / ".dev/attention/perm.forge-x.0000000a.json").write_text(
+        json.dumps(_perm_record(client.forge_root)))
+    client.post("/api/refresh")
+    fleet = None
+    for _ in range(80):
+        fleet = client.get("/api/fleet").json()
+        if len(fleet["sessions"]) >= 2:
+            break
+        import time
+
+        time.sleep(0.05)
+    sessions = {s["identity"]["name"]: s["identity"]["key"] for s in fleet["sessions"]}
+    detail, entry = _await_answerable(client, sessions["forge-x"])
+    response = client.post("/api/sessions/%s/actions/answer-terminal" % sessions["forge-y"], json={
+        "revision": client.get("/api/sessions/%s" % sessions["forge-y"]).json()["revision"],
+        "request_id": RID, "dialog_id": entry["dialog_id"], "option_index": 1})
+    assert response.status_code == 409 and response.json()["code"] == "object_changed"
+
+
+def test_answer_terminal_refuses_when_mutations_are_disabled(checkout, tmp_path):
+    from fastapi.testclient import TestClient
+
+    from forge_web.app import create_app
+
+    root = tmp_path / "proj"
+    (root / ".dev" / "proposals").mkdir(parents=True)
+    (root / ".dev" / "attention" / "payloads").mkdir(parents=True)
+    (root / ".dev/attention/perm.forge-x.0000000a.json").write_text(json.dumps(_perm_record(root)))
+    checkout.set_sessions([("forge-x", str(root), "$4", "1700000000")])
+    checkout.env["FORGE_WEB_MUTATIONS_ENABLED"] = "0"
+    with TestClient(create_app(checkout.cfg())) as test_client:
+        fleet = wait_for_session(test_client)
+        key = fleet["sessions"][0]["identity"]["key"]
+        detail, entry = _await_answerable(test_client, key)
+        response = test_client.post("/api/sessions/%s/actions/answer-terminal" % key, json={
+            "revision": detail["revision"], "request_id": RID,
+            "dialog_id": entry["dialog_id"], "option_index": 1})
+        assert (response.status_code, response.json()["code"]) == (409, "mutations_disabled")
 
 
 def test_answer_terminal_refuses_a_stale_revision(client):

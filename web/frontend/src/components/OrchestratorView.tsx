@@ -96,9 +96,15 @@ function boardTerminal(detail: SessionDetailView): AwaitingOwner[] {
 export type TerminalAnswerAction = (action: "answer-terminal", body: { dialog_id: string; option_index: number }) => void;
 interface TerminalAnswerOutcome { action: string; receipt?: OperationReceipt; error?: string }
 
-function TerminalBlock({ item, name, onAnswer, busy, outcome }: {
+//: SHOULD-FIX 2(b) — a wrong keystroke-sequence guess must not look like success forever: if
+//: the terminal has not visibly confirmed (the dialog's record is still the SAME one) after
+//: about two polls, re-enable the buttons rather than trusting a bare "delivered" receipt.
+const SENT_CONFIRM_TIMEOUT_MS = 5000;
+
+function TerminalBlock({ item, name, onAnswer, busy, outcome, mutationsEnabled }: {
   item: AwaitingOwner; name: string;
   onAnswer?: TerminalAnswerAction; busy?: boolean; outcome?: TerminalAnswerOutcome | null;
+  mutationsEnabled?: boolean;
 }) {
   const [picked, setPicked] = useState<number | null>(null);
   const [resolved, setResolved] = useState<"sent" | "refused" | null>(null);
@@ -107,7 +113,12 @@ function TerminalBlock({ item, name, onAnswer, busy, outcome }: {
     if (busy || picked === null || resolved !== null || !matching) return;
     setResolved(matching.receipt?.components.delivered === true ? "sent" : "refused");
   }, [busy, picked, resolved, matching]);
-  const disabled = Boolean(busy) || resolved === "sent";
+  useEffect(() => {
+    if (resolved !== "sent") return;
+    const timer = setTimeout(() => { setResolved(null); setPicked(null); }, SENT_CONFIRM_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [resolved]);
+  const disabled = Boolean(busy) || resolved === "sent" || mutationsEnabled === false;
   const choose = (n: number) => {
     if (!onAnswer || !item.dialog_id || disabled) return;
     setPicked(n); setResolved(null);
@@ -134,7 +145,7 @@ function TerminalBlock({ item, name, onAnswer, busy, outcome }: {
         <ul className="feed">{item.options.map((o) => <li key={o}>{o}</li>)}</ul>
       ))}
       {showButtons && resolved === "sent" && picked !== null && (
-        <p className="provenance">Sent — option {picked}.</p>
+        <p className="provenance">Sent option {picked} — waiting for the terminal to confirm.</p>
       )}
       {showButtons && resolved === "refused" && (
         <p role="alert">{matching?.error ?? matching?.receipt?.summary ?? "The option was not sent."}</p>
@@ -154,9 +165,10 @@ function TerminalBlock({ item, name, onAnswer, busy, outcome }: {
 /** What is still open, after the last message (plan §3.4 item 5). Render-only except for the
  * pane-0 answer buttons (command-center-terminal-answer-buttons). `matched` holds the
  * conversational questions already marked in place in the transcript. */
-export function OpenItems({ detail, matched, onAnswer, busy, outcome }: {
+export function OpenItems({ detail, matched, onAnswer, busy, outcome, mutationsEnabled }: {
   detail: SessionDetailView; matched: Set<AwaitingOwner>;
   onAnswer?: TerminalAnswerAction; busy?: boolean; outcome?: TerminalAnswerOutcome | null;
+  mutationsEnabled?: boolean;
 }) {
   const items = detail.orchestrator?.summary.awaiting_owner;
   const dialogs = items ? items.filter(isPaneZeroDialog) : boardTerminal(detail);
@@ -165,7 +177,8 @@ export function OpenItems({ detail, matched, onAnswer, busy, outcome }: {
   return (
     <div className="open-items">
       {dialogs.map((item, n) => <TerminalBlock key={`t${n}${item.dialog_id ?? item.text}`} item={item}
-        name={detail.identity.name} onAnswer={onAnswer} busy={busy} outcome={outcome} />)}
+        name={detail.identity.name} onAnswer={onAnswer} busy={busy} outcome={outcome}
+        mutationsEnabled={mutationsEnabled} />)}
       {questions.map((item, n) => (
         <div className="open-item asking" key={`m${n}`}>
           <p className="open-meta">Orchestrator is asking</p>
@@ -255,9 +268,10 @@ function merge(a: TranscriptMessage[], b: TranscriptMessage[]): TranscriptMessag
 /** The conversation, always mounted for the selected session (hidden, not unmounted, while Details
  * is open). Keyed by session + transcript revision so a bare 2 s poll never refetches; earlier
  * pages are kept across revisions. Open items follow the last message. */
-export function TranscriptPanel({ detail, hidden = false, onAnswer, busy, outcome }: {
+export function TranscriptPanel({ detail, hidden = false, onAnswer, busy, outcome, mutationsEnabled }: {
   detail: SessionDetailView; hidden?: boolean;
   onAnswer?: TerminalAnswerAction; busy?: boolean; outcome?: TerminalAnswerOutcome | null;
+  mutationsEnabled?: boolean;
 }) {
   const sessionKey = detail.identity.key;
   const view = detail.orchestrator;
@@ -342,7 +356,8 @@ export function TranscriptPanel({ detail, hidden = false, onAnswer, busy, outcom
               : ""}
           </p>
         )}
-        <OpenItems detail={detail} matched={matched} onAnswer={onAnswer} busy={busy} outcome={outcome} />
+        <OpenItems detail={detail} matched={matched} onAnswer={onAnswer} busy={busy} outcome={outcome}
+          mutationsEnabled={mutationsEnabled} />
       </div>
     </div>
   );

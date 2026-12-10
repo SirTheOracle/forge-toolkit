@@ -21,7 +21,7 @@ from fastapi import Body, FastAPI, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import orchestrator, project_api
+from . import orchestrator, panes, project_api
 from .actions import ActionRefused, ActionRunner, Plan
 from .ack import ack_scope
 from .collector import Collector
@@ -420,6 +420,14 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                 tool, perm["_identity"], question_count, bool(perm.get("multi_select")), options)
             if not answerable or not (1 <= payload.option_index <= len(options)):
                 return "gone", ""
+            # Finding 1c: under the lock, immediately before the send, prove the chosen option
+            # is actually on screen. Fail CLOSED — a capture error, an empty capture or no
+            # matching line refuses the send rather than guessing the dialog is still open.
+            screen = panes.capture_pane0(cfg, "%s:0.0" % identity.session_id)
+            if not panes.option_visible(screen, payload.option_index, options[payload.option_index - 1]):
+                raise ActionRefused(
+                    "object_changed",
+                    "the chosen option is not visible on the orchestrator's screen right now")
             version = str(perm.get("emitted_at_precise") or perm.get("emitted_at") or "")
             return version, HandleTable.compute_key(
                 "terminal_dialog", identity.key, "terminal-dialog", version)

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactElement } from "react";
@@ -394,7 +394,16 @@ describe("OpenItems", () => {
     expect(screen.getByText("A")).toBeInTheDocument();
     expect(screen.getByText("Question 1 of 2")).toBeInTheDocument();
     expect(screen.getByText(/not a Forge ask/)).toBeInTheDocument();
+    expect(screen.getByText(/cannot be answered from the browser/)).toBeInTheDocument();
     expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("never claims the browser cannot approve it once buttons are shown (finding 3)", () => {
+    const item = terminal({ question_count: 1, answerable: true, dialog_id: "o-1" });
+    openItems(detail({ orchestrator: orch({ state: "waiting_terminal", awaiting_owner: [item] }) }),
+      { onAnswer: vi.fn(), busy: false });
+    expect(screen.queryByText(/cannot be answered from the browser/)).toBeNull();
+    expect(screen.queryByText(/the browser cannot approve it/)).toBeNull();
   });
 
   it("renders an answer button per option only when the dialog is answerable, and posts the chosen index", () => {
@@ -414,6 +423,16 @@ describe("OpenItems", () => {
     for (const button of screen.getAllByRole("button")) expect(button).toBeDisabled();
   });
 
+  it("disables the answer buttons when mutations are off (finding 6)", () => {
+    const onAnswer = vi.fn();
+    const item = terminal({ question_count: 1, answerable: true, dialog_id: "o-1" });
+    openItems(detail({ orchestrator: orch({ awaiting_owner: [item] }) }),
+      { onAnswer, busy: false, mutationsEnabled: false });
+    for (const button of screen.getAllByRole("button")) expect(button).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "A" }));
+    expect(onAnswer).not.toHaveBeenCalled();
+  });
+
   it("shows a sent confirmation after delivery and keeps the buttons disabled", () => {
     const onAnswer = vi.fn();
     const item = terminal({ question_count: 1, answerable: true, dialog_id: "o-1" });
@@ -422,8 +441,27 @@ describe("OpenItems", () => {
     fireEvent.click(screen.getByRole("button", { name: "B" }));
     view.rerender(<OpenItems detail={d} matched={new Set()} onAnswer={onAnswer} busy={false}
       outcome={{ action: "answer-terminal", receipt: receipt("answer-terminal") }} />);
-    expect(screen.getByText("Sent — option 2.")).toBeInTheDocument();
+    expect(screen.getByText("Sent option 2 — waiting for the terminal to confirm.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "B" })).toBeDisabled();
+  });
+
+  it("re-enables the buttons if the terminal has not confirmed within the timeout (2b)", () => {
+    vi.useFakeTimers();
+    try {
+      const onAnswer = vi.fn();
+      const item = terminal({ question_count: 1, answerable: true, dialog_id: "o-1" });
+      const d = detail({ orchestrator: orch({ awaiting_owner: [item] }) });
+      const view = render(<OpenItems detail={d} matched={new Set()} onAnswer={onAnswer} busy={false} />);
+      fireEvent.click(screen.getByRole("button", { name: "B" }));
+      view.rerender(<OpenItems detail={d} matched={new Set()} onAnswer={onAnswer} busy={false}
+        outcome={{ action: "answer-terminal", receipt: receipt("answer-terminal") }} />);
+      expect(screen.getByRole("button", { name: "B" })).toBeDisabled();
+      act(() => { vi.advanceTimersByTime(5000); });
+      expect(screen.getByRole("button", { name: "B" })).not.toBeDisabled();
+      expect(screen.queryByText(/waiting for the terminal to confirm/)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("shows the server's refusal reason and re-enables the buttons", () => {

@@ -39,6 +39,12 @@ exit "${STUB_RC:-0}"
 """
 
 _TMUX = """#!/bin/bash
+for a in "$@"; do
+  if [ "$a" = "capture-pane" ]; then
+    [ -f "${FAKE_TMUX_SCREEN:-/nonexistent}" ] && cat "$FAKE_TMUX_SCREEN"
+    exit "${FAKE_TMUX_RC:-0}"
+  fi
+done
 [ -f "${FAKE_TMUX_TSV:-/nonexistent}" ] && cat "$FAKE_TMUX_TSV"
 exit "${FAKE_TMUX_RC:-0}"
 """
@@ -56,6 +62,7 @@ class Checkout:
         self.env = env
         self.stub_log = Path(env["FORGE_STUB_LOG"])
         self.tmux_tsv = Path(env["FAKE_TMUX_TSV"])
+        self.tmux_screen = Path(env["FAKE_TMUX_SCREEN"])
 
     def cfg(self) -> Config:
         return config_module.load(self.env)
@@ -69,6 +76,10 @@ class Checkout:
         self.tmux_tsv.write_text(
             "".join("%s\t%s\t%s\t%s\n" % row for row in rows)
         )
+
+    def set_screen(self, lines: list[str]) -> None:
+        """What `tmux capture-pane` reports for pane 0:0.0 (the answer-terminal screen check)."""
+        self.tmux_screen.write_text("\n".join(lines) + ("\n" if lines else ""))
 
 
 @pytest.fixture(autouse=True)
@@ -115,13 +126,14 @@ def checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Checkout:
         "FORGE_WEB_ALLOW_TEST_OVERRIDES": "1",
         "FORGE_STUB_LOG": str(tmp_path / "stub.log"),
         "FAKE_TMUX_TSV": str(tmp_path / "sessions.tsv"),
+        "FAKE_TMUX_SCREEN": str(tmp_path / "screen.txt"),
         "PATH": "%s:%s" % (tools, BASE_PATH),
         "HOME": str(home),
     }
     (tmp_path / "sessions.tsv").write_text("")
     # child_env() copies HOME and the permitted overrides from the PROCESS environment, so the
     # process must agree with the config env for the child to be reproducible.
-    for key in ("HOME", "FORGE_STUB_LOG", "FAKE_TMUX_TSV", "FORGE_WEB_ALLOW_TEST_OVERRIDES"):
+    for key in ("HOME", "FORGE_STUB_LOG", "FAKE_TMUX_TSV", "FAKE_TMUX_SCREEN", "FORGE_WEB_ALLOW_TEST_OVERRIDES"):
         monkeypatch.setenv(key, env[key])
     monkeypatch.setenv("FORGE_WATCH_TRIGGER", "0")
     env["FORGE_WATCH_TRIGGER"] = "0"

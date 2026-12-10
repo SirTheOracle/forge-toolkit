@@ -82,13 +82,13 @@ def turn(root, n, *, state="complete", origin="terminal", started=0.0, completed
     return c
 
 
-def current(root, c, state="working", sid=SID, created=None, name="forge-a"):
+def current(root, c, state="working", sid=SID, created=None, name="forge-a", offset=0.0):
     created = str(created if created is not None else CREATED)
     key = orch.inc_key(str(root), name, sid, created)
     write_json(root / ".dev/attention/turns" / ("current.%s.json" % key),
                {"schema": "cc-orchestrator-current/1", "kind": "orchestrator-current", "root": str(root),
                 "session": name, "session_id": sid, "session_created": created, "capture_id": c,
-                "state": state, "updated_at": iso(0), "recent": [{"capture_id": c, "turn_id": None}]})
+                "state": state, "updated_at": iso(offset), "recent": [{"capture_id": c, "turn_id": None}]})
 
 
 def dispatch(root, did, *, offset=0.0, sender="seat", exact=True, delivery="queued", display="hello", rec_root=None,
@@ -463,6 +463,16 @@ def test_a_later_stop_ends_the_permission(root):
     assert s.awaiting_owner == [] and s.state != "waiting_terminal"
 
 
+def test_a_later_prompt_ends_the_permission(root):
+    # Finding 1a, display side: an Esc-interrupted dialog emits no Stop, but the owner's next
+    # prompt proves it is gone.
+    perm(root, offset=10)
+    lww(root, "prompt", 15, session_id=SID, session_created=str(CREATED), prompt_snippet="next")
+    _, pub = build(root)
+    s = view(pub, at(20)).summary
+    assert s.awaiting_owner == [] and s.state != "waiting_terminal"
+
+
 # ── live_terminal_perm (the action's narrow, fresh re-read — command-center-terminal-answer) ──
 
 
@@ -489,6 +499,48 @@ def test_live_terminal_perm_picks_the_newest_of_several_records(root):
     perm(root, offset=10, options=("No",), question_count=1, h="00000002")
     found = orch.live_terminal_perm(sess(root))
     assert found is not None and found["question_options"] == ["No"]
+
+
+def test_live_terminal_perm_is_none_once_a_later_prompt_lands(root):
+    # Finding 1a: an Esc-interrupted dialog emits no Stop and completes no turn, but the
+    # owner's NEXT prompt proves it is gone — `live_terminal_perm` must see that too, exactly
+    # as `project_view`'s display gate does.
+    perm(root, offset=10, options=("Yes",), question_count=1)
+    lww(root, "prompt", 15, session_id=SID, session_created=str(CREATED), prompt_snippet="next")
+    assert orch.live_terminal_perm(sess(root)) is None
+
+
+def test_live_terminal_perm_ignores_a_limited_identity_prompt(root):
+    perm(root, offset=10, options=("Yes",), question_count=1)
+    lww(root, "prompt", 15, prompt_snippet="next")              # no session_id/session_created
+    found = orch.live_terminal_perm(sess(root))
+    assert found is not None
+
+
+def test_live_terminal_perm_is_none_once_the_turn_completes(root):
+    # Finding 1b: the re-check must apply the same turn-completion ("last_done") exclusion the
+    # display uses, via the cheap `turns/current` read (no full conversation index needed).
+    perm(root, offset=10, options=("Yes",), question_count=1)
+    c = turn(root, 1, state="complete", started=11, completed=12)
+    current(root, c, state="complete", offset=15)
+    assert orch.live_terminal_perm(sess(root)) is None
+
+
+def test_live_terminal_perm_survives_a_still_working_current(root):
+    perm(root, offset=10, options=("Yes",), question_count=1)
+    c = turn(root, 1, state="working", started=11)
+    current(root, c, state="working", offset=15)
+    found = orch.live_terminal_perm(sess(root))
+    assert found is not None
+
+
+def test_live_terminal_perm_ignores_a_loosely_named_perm_file(root):
+    # Finding 5: mirror `_load_perm`'s exact filename regex, not a bare glob. The stray file is
+    # NEWER and carries different options; if it were not excluded by name it would win.
+    perm(root, offset=10, options=("Yes",), question_count=1)
+    perm(root, offset=20, options=("No",), question_count=1, h="not-a-valid-hex-suffix")
+    found = orch.live_terminal_perm(sess(root))
+    assert found is not None and found["question_options"] == ["Yes"]
 
 
 def test_a_limited_permission_is_shown_but_never_sets_waiting_terminal(root):

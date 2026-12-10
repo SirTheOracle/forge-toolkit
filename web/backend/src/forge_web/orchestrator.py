@@ -953,23 +953,53 @@ def answerable_perm(tool: str, ident: str, question_count: int | None,
             and not multi_select and len(options) >= 1)
 
 
+def _dialog_superseded(at: float, *, stop_at: float | None, last_done: float,
+                       prompt_at: float | None) -> bool:
+    """R-fix1: the ONE rule for "this pane-0 dialog is no longer open", shared by the display
+    gate (`project_view`) and the under-lock re-check (`live_terminal_perm`) so the two cannot
+    drift (review finding 1). A dialog at `at` is gone once any of these happened LATER: a Stop,
+    a turn completing, or a new owner prompt — the last case covers an Esc-interrupted dialog,
+    which emits no Stop and completes no turn, but does start the orchestrator's next prompt."""
+    if stop_at is not None and stop_at > at:
+        return True                             # a later Stop ended the dialog
+    if last_done > at:
+        return True                             # a later turn completed (cleared the dialog)
+    if prompt_at is not None and prompt_at > at:
+        return True                             # a later owner prompt means the dialog is gone
+    return False
+
+
 def live_terminal_perm(session: LiveSession) -> dict[str, Any] | None:
     """Fresh, narrow re-read of this session's pane-0 permission record straight off disk,
     bypassing the cached collector snapshot entirely. Used ONLY to revalidate an
     answer-terminal action immediately before it sends a keystroke (R9): the cached view can
     be a couple of seconds stale, and nothing typed into the pane may be chosen from state
     that old. Mirrors `ConversationIndex._load_perm`'s validation and `project_view`'s newest-
-    record and Stop-exclusion rules; does NOT replicate the turn-completion ("last_done")
-    exclusion, which needs the full conversation index — a dialog a completed turn already
-    cleared disappears from the display's buttons on the NEXT poll either way."""
+    record, Stop-, prompt- and turn-completion exclusion rules via `_dialog_superseded`
+    (review finding 1a/1b) — the turn-completion check reads `turns/current` directly rather
+    than the full conversation index, which is cheap and exact: `current.state == "complete"`
+    means `current.updated_at` IS that turn's `completed_at` (bin/forge-cc-hook turn_stop)."""
     adir = os.path.join(session.root, ".dev", "attention")
     sstate, srec = _read_record(os.path.join(adir, "stop.%s.json" % session.name))
     stop_at = None
     if sstate == "ok" and isinstance(srec, dict) and identity_of(srec, session, "emitted_at") is not None:
         stop_at = _epoch(srec.get("emitted_at"))
+    pstate, prec = _read_record(os.path.join(adir, "prompt.%s.json" % session.name))
+    prompt_at = None
+    if pstate == "ok" and isinstance(prec, dict) and identity_of(prec, session, "emitted_at") == "exact":
+        prompt_at = _epoch(prec.get("emitted_at"))
+    tdir = os.path.join(session.root, ".dev", "attention", "turns")
+    cstate, crec = _read_record(os.path.join(tdir, "current.%s.json" % inc_key(
+        os.path.realpath(session.root), session.name, session.session_id, session.created)))
+    last_done = 0.0
+    if cstate == "ok" and isinstance(crec, dict) and crec.get("schema") == "cc-orchestrator-current/1" \
+            and crec.get("state") == "complete" and identity_of(crec, session, "updated_at") == "exact":
+        last_done = _epoch(crec.get("updated_at")) or 0.0
     pattern = os.path.join(adir, "perm.%s.*.json" % glob.escape(session.name))
     newest: tuple[float, dict[str, Any]] | None = None
     for path in glob.glob(pattern):
+        if not re.match(r"^perm\.%s\.[0-9a-f]{8}\.json$" % re.escape(session.name), os.path.basename(path)):
+            continue                            # review finding 5: mirror _load_perm's name check
         state, rec = _read_record(path)
         if state != "ok" or not isinstance(rec, dict) or rec.get("variant") != "permission" \
                 or rec.get("schema") != "cc-attention/1" or rec.get("event") != "permissionrequest" \
@@ -981,8 +1011,8 @@ def live_terminal_perm(session: LiveSession) -> dict[str, Any] | None:
         at = _epoch(rec.get("emitted_at_precise")) or _epoch(rec.get("emitted_at"))
         if at is None or time.time() - at > PERM_FRESH_S:
             continue
-        if stop_at is not None and stop_at > at:
-            continue                            # a later Stop ended the dialog
+        if _dialog_superseded(at, stop_at=stop_at, last_done=last_done, prompt_at=prompt_at):
+            continue
         if newest is None or at > newest[0]:
             newest = (at, {**rec, "_identity": ident})
     return newest[1] if newest is not None else None
@@ -1006,14 +1036,16 @@ def project_view(pub: Published | None, *, asks: list[AskCard], rows: list[Board
     stop_at = _epoch(pub.stop.get("emitted_at")) if pub.stop else None
     last_done = max((_epoch(t.get("completed_at")) or 0.0 for t in pub.turns
                      if t.get("state") == "complete"), default=0.0)
+    prompt_at = (_epoch(pub.prompt.get("emitted_at"))
+                if pub.prompt and pub.prompt.get("_identity") == "exact" else None)
     exact_perm = False
     live_perms: list[tuple[float, dict[str, Any]]] = []
     for perm in pub.perms:
         at = _epoch(perm.get("emitted_at_precise")) or _epoch(perm.get("emitted_at"))
         if at is None or now - at > PERM_FRESH_S:
             continue
-        if (stop_at is not None and stop_at > at) or last_done > at:
-            continue                            # a later Stop / completion ended the dialog
+        if _dialog_superseded(at, stop_at=stop_at, last_done=last_done, prompt_at=prompt_at):
+            continue                            # a later Stop / completion / prompt ended the dialog
         live_perms.append((at, perm))
     live_perms.sort(key=lambda pair: pair[0])
     # A pane holds at most ONE open permission dialog (bin/forge-cc-hook states this and supersedes
@@ -1040,8 +1072,9 @@ def project_view(pub: Published | None, *, asks: list[AskCard], rows: list[Board
             evidence=ident, answerable=answerable, dialog_id=dialog_id,
             text=("The orchestrator is asking in the terminal: %s" % question if question
                   else "The orchestrator needs terminal permission for %s." % (tool or "a tool")),
-            detail="Answer in the terminal. This is not a Forge ask; the browser cannot approve it."
-                   + ("" if ident == "exact" else " (identity limited: no tmux session id on the record)")))
+            detail=("Answer in the terminal." if answerable else
+                   "Answer in the terminal. This is not a Forge ask; the browser cannot approve it."
+                   + ("" if ident == "exact" else " (identity limited: no tmux session id on the record)"))))
     if board_fresh:
         for row in rows:
             if row.condition != "NEEDS-PERMISSION":
