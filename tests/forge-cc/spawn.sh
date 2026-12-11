@@ -386,6 +386,127 @@ out=$(qspawn qidle --root "$R" 2>&1); rc=$?
 { [ "$rc" -eq 0 ] && ! echo "$out" | grep -q PANES-NOT-READY && [ "$(grep -c '^pane-state ' "$BRIDGE_LOG")" = 5 ]; } \
   && ok "T-READY-6 qualified all idle: no marker" || bad "T-READY-6 idle rc=$rc out=$out"
 
+echo "── pane-relaunch: launch table == forge-start's launch lines, populate and plain forms (T-RELAUNCH-TABLE, step 16) ──"
+new_repo relroot
+printf 'relsess\t%s\n' "$R" > "$WORK/rel.tsv"
+python3 - "$ROOT/bin/forge-start" "$R" relsess > "$WORK/rel.expected" <<'PY'
+import re, sys
+src = open(sys.argv[1]).read(); root, sess = sys.argv[2], sys.argv[3]
+assert '_RP0="FORGE_ROLE=orchestrator "; _RP1="FORGE_ROLE=worker "; _RP2="FORGE_ROLE=worker "' in src
+assert '_RP0=""; _RP1=""; _RP2=""' in src
+forms = {"populate": {"${_RP0}": "FORGE_ROLE=orchestrator ", "${_RP1}": "FORGE_ROLE=worker ", "${_RP2}": "FORGE_ROLE=worker "},
+         "plain": {"${_RP0}": "", "${_RP1}": "", "${_RP2}": ""}}
+lines = re.findall(r'^tmux send-keys -t "\$SESSION:\.(\d)" "(.*)" Enter$', src, re.M)
+assert [i for i, _ in lines] == ["0", "1", "2", "3", "4"], lines
+for form, roles in forms.items():
+    for i, body in lines:
+        for k, v in roles.items():
+            body = body.replace(k, v)
+        print(form, i, body.replace("$PHYSICAL_ROOT", root).replace("$SESSION", sess))
+PY
+: > "$WORK/rel.actual"
+for form in populate plain; do
+  init=""; [ "$form" = populate ] && init=relsess
+  for p in 0 1 2 3 4; do
+    printf '%s %s %s\n' "$form" "$p" "$(FAKE_INITIATIVE="$init" TMUX_LOG="$WORK/rel.table.log" FORGE_TMUX_BIN="$RFAKE" \
+      FORGE_TMUX_LIST="$WORK/rel.tsv" "$FORGE" pane-relaunch --session relsess --pane "$p" --print)" >> "$WORK/rel.actual"
+  done
+done
+cmp -s "$WORK/rel.expected" "$WORK/rel.actual" \
+  && ok "T-RELAUNCH-TABLE the relaunch table equals bin/forge-start's five launch lines (populate form for a spawn session, plain form otherwise)" \
+  || bad "T-RELAUNCH-TABLE drift: $(diff "$WORK/rel.expected" "$WORK/rel.actual" | head -6)"
+
+echo "── pane-relaunch: refuses work in flight, the qualified route and its own pane; relaunches an idle pane (T-RELAUNCH) ──"
+RBRK="$WORK/fake-broker-paths"; cat > "$RBRK" <<'SH'
+#!/bin/bash
+[ "$1" = paths ] || exit 0
+[ "${FAKE_BROKER_FAIL:-0}" = 1 ] && exit 3
+printf '{"schema":"forge-broker-paths/1","protected":"%s"}\n' "$FAKE_PROTECTED"
+SH
+chmod +x "$RBRK"
+PROT="$WORK/prot"; mkdir -p "$PROT/active" "$PROT/deliveries"
+relaunch(){ HOME="$FHOME" PYTHONPATH="$USERSITE" FORGE_TMUX_LIST="$WORK/rel.tsv" TMUX_LOG="$TMUX_LOG" BRIDGE_LOG="$BRIDGE_LOG" \
+  FORGE_TMUX_BIN="$RFAKE" FORGE_BRIDGE_BIN="$RBR" FORGE_BROKER_BIN="$RBRK" FAKE_PROTECTED="$PROT" \
+  FORGE_PANES_PS_FIXTURE="$PSFX" FORGE_PANES_READY_INTERVAL_S=0.1 FORGE_SPAWN_READY_TIMEOUT_S=1 "${RELAUNCH_FORGE:-$FORGE}" pane-relaunch "$@"; }
+rlogs rel1
+out=$(FAKE_STATE_3=busy relaunch --session relsess --pane 3 2>&1); rc=$?
+{ [ "$rc" -ne 0 ] && echo "$out" | grep -q 'REFUSED .*pane 3 (codex-a) is busy' && ! grep -q 'respawn-pane' "$TMUX_LOG"; } \
+  && ok "T-RELAUNCH refuses a busy pane, no override" || bad "T-RELAUNCH busy rc=$rc out=$out"
+rlogs rel2
+printf 'entries:\n  - timestamp: "2026-12-10T00:00:00Z"\n    pipeline: relp\n    stage: coding\n    to: codex-a\n    session: relsess\n    response: null\n' > "$R/.dev/forge-log.yml"
+out=$(relaunch --session relsess --pane 3 2>&1); rc=$?
+{ [ "$rc" -ne 0 ] && echo "$out" | grep -q 'codex-a has an open pending stage: relp/coding' && ! grep -q 'respawn-pane' "$TMUX_LOG"; } \
+  && ok "T-RELAUNCH refuses a pane whose worker has an open pending stage (the dispatch gate's summary log)" || bad "T-RELAUNCH pending rc=$rc out=$out"
+rlogs rel2b
+printf 'entries:\n  - timestamp: "2026-12-10T00:00:00Z"\n    pipeline: relp\n    stage: coding\n    to: codex\n    session: relsess\n    response: null\n' > "$R/.dev/forge-log.yml"
+out=$(relaunch --session relsess --pane 3 2>&1); rc=$?
+{ [ "$rc" -ne 0 ] && echo "$out" | grep -q 'codex-a has an open pending stage: relp/coding' && ! grep -q 'respawn-pane' "$TMUX_LOG"; } \
+  && ok "T-RELAUNCH a historical 'to: codex' pending row is normalised to codex-a and refuses" || bad "T-RELAUNCH alias rc=$rc out=$out"
+rm -f "$R/.dev/forge-log.yml"
+rlogs rel2c
+mkdir -p "$R/.dev/proposals/legacy"; printf 'entries:\n  - files:-\n  - : :\n' > "$R/.dev/proposals/legacy/forge-log.yml"
+out=$(relaunch --session relsess --pane 3 2>&1); rc=$?
+{ [ "$rc" -eq 0 ] && echo "$out" | grep -q '^RELAUNCHED @relsess pane 3: '; } \
+  && ok "T-RELAUNCH a malformed legacy per-pipeline log does not refuse (only the summary log is read)" || bad "T-RELAUNCH legacy log rc=$rc out=$out"
+rm -rf "$R/.dev/proposals/legacy"
+rlogs rel3
+printf '{"delivery_id":"delivery-rel"}\n' > "$PROT/active/relsess.p3.json"
+printf '{"state":"open"}\n' > "$PROT/deliveries/delivery-rel.json"
+out=$(relaunch --session relsess --pane 3 2>&1); rc=$?
+{ [ "$rc" -ne 0 ] && echo "$out" | grep -q 'pane 3 has an open broker delivery delivery-rel' && ! grep -q 'respawn-pane' "$TMUX_LOG"; } \
+  && ok "T-RELAUNCH refuses a pane with an open broker delivery" || bad "T-RELAUNCH delivery rc=$rc out=$out"
+printf '{"state":"completed"}\n' > "$PROT/deliveries/delivery-rel.json"
+rlogs rel4
+out=$(FAKE_BROKER_FAIL=1 relaunch --session relsess --pane 3 2>&1); rc=$?
+{ [ "$rc" -ne 0 ] && echo "$out" | grep -q 'could not confirm the pane has no work in flight' && ! grep -q 'respawn-pane' "$TMUX_LOG"; } \
+  && ok "T-RELAUNCH refuses when in-flight work cannot be ruled out (fail closed)" || bad "T-RELAUNCH unverifiable rc=$rc out=$out"
+rlogs rel5
+out=$(FAKE_PROVIDER_0=codex relaunch --session relsess --pane 3 2>&1); rc=$?
+{ [ "$rc" -ne 0 ] && echo "$out" | grep -q 'REFUSED — relsess is on the qualified orchestrator route' && ! grep -q 'respawn-pane' "$TMUX_LOG"; } \
+  && ok "T-RELAUNCH refuses a qualified-route session (pane 0 carries @forge-provider)" || bad "T-RELAUNCH qualified rc=$rc out=$out"
+rlogs rel5b
+out=$(FAKE_STATE_3=prompting relaunch --session relsess --pane 3 2>&1); rc=$?
+{ [ "$rc" -ne 0 ] && echo "$out" | grep -q 'pane 3 (codex-a) is at an approval prompt' && ! grep -q 'respawn-pane' "$TMUX_LOG"; } \
+  && ok "T-RELAUNCH refuses a pane at an approval prompt (work in flight)" || bad "T-RELAUNCH prompting rc=$rc out=$out"
+rlogs rel5c
+out=$(TMUX_PANE=%fake-3 relaunch --session relsess --pane 3 2>&1); rc=$?
+{ [ "$rc" -ne 0 ] && echo "$out" | grep -q 'is the pane this command runs in' && ! grep -q 'respawn-pane' "$TMUX_LOG"; } \
+  && ok "T-RELAUNCH refuses to relaunch the pane it runs in" || bad "T-RELAUNCH self-pane rc=$rc out=$out"
+rlogs rel6
+out=$(relaunch --session relsess --pane 3 2>&1); rc=$?
+{ [ "$rc" -eq 0 ] && echo "$out" | grep -q '^RELAUNCHED @relsess pane 3: ' \
+  && grep -qx "respawn-pane -k -t relsess:.3 -c $R" "$TMUX_LOG" \
+  && grep -qx "send-keys -t relsess:.3 forge codex-launch --root '$R' --session 'relsess' --pane 3 --effort high Enter" "$TMUX_LOG" \
+  && grep -q '^pane-state ' "$BRIDGE_LOG" && echo "$out" | grep -q '^PANES-READY @relsess'; } \
+  && ok "T-RELAUNCH an idle pane is respawned, its launch line typed, then panes-ready re-checks (closed delivery no longer blocks)" \
+  || bad "T-RELAUNCH success rc=$rc out=$out tmux=$(cat "$TMUX_LOG")"
+rlogs rel7
+rm -f "$(rec_of "$R" relsess)"
+out=$(FAKE_STATE_1=busy relaunch --session relsess --pane 3 2>&1); rc=$?
+{ [ "$rc" -eq 0 ] && echo "$out" | grep -q '^PANES-READY @relsess 3:codex-a:idle' \
+  && [ ! -e "$(rec_of "$R" relsess)" ] && ! grep -q -- '--pane 1 ' "$BRIDGE_LOG"; } \
+  && ok "T-RELAUNCH re-checks only the relaunched pane: a busy sibling raises no record" \
+  || bad "T-RELAUNCH sibling rc=$rc out=$out"
+rlogs rel8
+mkdir -p "$R/.dev/attention"
+printf '{"schema":"cc-spawn/1","state":"panes-not-ready","session":"relsess","route":"legacy","panes":[{"idx":3,"worker":"codex-a","state":"unrecognised"},{"idx":4,"worker":"codex-b","state":"exited"}]}\n' > "$(rec_of "$R" relsess)"
+out=$(relaunch --session relsess --pane 3 2>&1); rc=$?
+python3 - "$(rec_of "$R" relsess)" <<'PY' && ok "T-RELAUNCH merges the record: the relaunched pane is dropped, pane 4 kept" || bad "T-RELAUNCH merge rc=$rc out=$out"
+import json, sys
+r = json.load(open(sys.argv[1]))
+assert [p["idx"] for p in r["panes"]] == [4], r["panes"]
+PY
+rlogs rel9
+out=$(FAKE_PROVIDER_FAIL=1 relaunch --session relsess --pane 3 2>&1); rc=$?
+{ [ "$rc" -ne 0 ] && echo "$out" | grep -q 'could not read the route of relsess' && ! grep -q 'respawn-pane' "$TMUX_LOG"; } \
+  && ok "T-RELAUNCH refuses when pane 0's route cannot be read (fail closed)" || bad "T-RELAUNCH unreadable pane 0 rc=$rc out=$out"
+mkdir -p "$R/sub"; printf 'relsub\t%s\n' "$R/sub" > "$WORK/relsub.tsv"
+out=$(TMUX_LOG="$WORK/rel.sub.log" FORGE_TMUX_BIN="$RFAKE" FORGE_TMUX_LIST="$WORK/relsub.tsv" "$FORGE" pane-relaunch --session relsub --pane 3 --print 2>&1)
+[ "$out" = "forge codex-launch --root '$R' --session 'relsub' --pane 3 --effort high" ] \
+  && ok "T-RELAUNCH a session started in a subdirectory relaunches Codex with the physical Git root" || bad "T-RELAUNCH subdir root: $out"
+nou=$(cat "$WORK"/tmux.*.log "$WORK"/rel.*.log 2>/dev/null | grep '^NO-U ' | head -3)
+[ -z "$nou" ] && ok "every tab-format list-panes reader passes tmux -u (lib/forge_panes.py)" || bad "list-panes without -u: $nou"
+
 echo
 echo "═══════════════════════════════════════"
 printf 'PASS: %d\nFAIL: %d\n' "$PASS" "$FAIL"

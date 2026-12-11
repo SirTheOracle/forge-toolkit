@@ -52,6 +52,12 @@
 #                  [--route legacy|qualified] [--clear-only] [--pane N]...
 #                  is every pane at its input prompt? only `idle` is ever called ready;
 #                  exit 0 all idle, 1 not ready (PANES-NOT-READY line + each pane's last line)
+#   forge pane-relaunch --session S --pane N [--print]
+#                  relaunch one legacy-route pane with its canonical launch line; refuses a pane
+#                  that is busy or prompting or has an open pending/delivery, the pane it runs
+#                  in, and qualified-route sessions
+#   forge cli-drift [--all] [--session S] [--json]
+#                  per forge pane: running vs installed CLI version, stale/unmanaged/drift/ok (read-only)
 #
 # Dispatch REUSES `forge-bridge send claude` (the proven 3-step cmd_send split);
 # it never reimplements tmux send-keys. Every write lands under the target root's
@@ -2662,6 +2668,84 @@ _spawn_ready_reconcile() {
     ( cmd_panes_ready --session "$1" --root "$2" --clear-only ) >/dev/null 2>&1 || true
 }
 
+# ── pane-relaunch (headless-start-update-prompts step 16; ruling 6) ──────────
+# The ONE launch table for a legacy-route seat. Pinned equal to bin/forge-start's five send-keys
+# lines, in BOTH of that file's forms, by tests/forge-cc/spawn.sh T-RELAUNCH-TABLE: populate form
+# (FORGE_ROLE= prefixes on panes 0-2) for a session `forge spawn` created, plain form (no prefix;
+# forge-start HC4/HC5 keep plain sessions stamp-free) for a plain `forge-start` session. Codex
+# lines carry the physical Git root, as forge-start's $PHYSICAL_ROOT does.
+_relaunch_line() {   # _relaunch_line <pane> <physical-root> <session> <populate:0|1>
+    local rp0="" rpw=""
+    if [ "${4:-0}" = 1 ]; then rp0="FORGE_ROLE=orchestrator "; rpw="FORGE_ROLE=worker "; fi
+    case "$1" in
+        0) printf '%s\n' "${rp0}claude --model claude-opus-5-5" ;;
+        1) printf '%s\n' "${rpw}claude --model claude-opus-5-5 --permission-mode acceptEdits" ;;
+        2) printf '%s\n' "${rpw}claude --model claude-sonnet-5 --permission-mode acceptEdits" ;;
+        3) printf '%s\n' "forge codex-launch --root '$2' --session '$3' --pane 3 --effort high" ;;
+        4) printf '%s\n' "forge codex-launch --root '$2' --session '$3' --pane 4 --effort medium" ;;
+        *) return 1 ;;
+    esac
+}
+
+# forge pane-relaunch --session S --pane N [--print] — command-line only, one named pane, on
+# request (ruling 6). Refuses, with no override, a pane with work in flight (busy, at an approval
+# prompt, an open pending stage for that worker, or an open broker delivery for that pane), every
+# qualified-route session, and the pane this command itself runs in. The route is the session's
+# own: a qualified populate stamps @forge-provider on pane 0 (forge-orchestrator-host
+# populate_launch) and a legacy session never carries it (legacy_ensure refuses one that does) —
+# the same signal panes-ready and forge-watch use. The pane's shell is respawned (tmux
+# respawn-pane -k, cwd = session root; the pane object keeps its @forge-worker stamp) and the
+# seat's launch line is typed into it exactly as forge-start does, so a CLI that later exits
+# leaves a shell (reported `exited`), never a closed pane. Then panes-ready --record. Runnable
+# from any shell, seat or orchestrator.
+cmd_pane_relaunch() {
+    local session="" pane="" print_only=0 root="" phys="" line="" provider="" populate=0 initiative="" reasons=""
+    local orch_idx=0
+    while [ $# -gt 0 ]; do case "$1" in
+        --session) [ $# -ge 2 ] || die "pane-relaunch: --session requires a value"; session="$2"; shift 2 ;;
+        --pane) [ $# -ge 2 ] || die "pane-relaunch: --pane requires a value"; pane="$2"; shift 2 ;;
+        --print) print_only=1; shift ;;
+        *) die "pane-relaunch: unknown flag $1" ;;
+    esac; done
+    [ -n "$session" ] && [ -n "$pane" ] || die "pane-relaunch requires --session S --pane N"
+    case "$pane" in 0|1|2|3|4) ;; *) die "pane-relaunch: --pane must be 0-4" ;; esac
+    root="$(session_root "$session")" || die "pane-relaunch: session '$session' is not live"
+    root="$(cd "$root" 2>/dev/null && pwd -P)" || die "pane-relaunch: no such root for '$session'"
+    phys="$(git -C "$root" rev-parse --show-toplevel 2>/dev/null)" || phys="$root"
+    phys="$(cd "$phys" 2>/dev/null && pwd -P)" || phys="$root"
+    # A spawn-created session carries FORGE_INITIATIVE (cmd_spawn new-session -e) and was populated
+    # with forge-start's FORGE_ROLE prefixes; a plain forge-start session was not. Captured first,
+    # never piped into grep -q (pipefail + an early grep exit races the writer).
+    initiative="$("$FORGE_TMUX_BIN" show-environment -t "$session" FORGE_INITIATIVE 2>/dev/null || true)"
+    if [ -n "$(printf '%s\n' "$initiative" | sed -n 's/^FORGE_INITIATIVE=//p')" ]; then populate=1; fi
+    line="$(_relaunch_line "$pane" "$phys" "$session" "$populate")"
+    if [ "$print_only" = 1 ]; then printf '%s\n' "$line"; return 0; fi
+    # Pane 0 is the orchestrator seat; a variable target, never a literal pane-0 target
+    # (forge-bridge alias-self-test refuses raw pane targets in bin/forge).
+    provider="$("$FORGE_TMUX_BIN" display-message -p -t "$session:.$orch_idx" '#{@forge-provider}' 2>/dev/null)" \
+        || die "pane-relaunch: REFUSED — could not read the route of $session (pane 0 unreadable)"
+    [ -z "$provider" ] || die "pane-relaunch: REFUSED — $session is on the qualified orchestrator route (pane 0 runs a qualified $provider orchestrator); forge relaunches only legacy-route panes. Stop the session and start it again to relaunch its panes."
+    if [ -n "${TMUX_PANE:-}" ] && [ "$("$FORGE_TMUX_BIN" display-message -p -t "$session:.$pane" '#{pane_id}' 2>/dev/null || true)" = "$TMUX_PANE" ]; then
+        die "pane-relaunch: REFUSED — $session pane $pane is the pane this command runs in"
+    fi
+    reasons="$(FORGE_TMUX_BIN="$FORGE_TMUX_BIN" FORGE_BRIDGE_BIN="$FORGE_BRIDGE_BIN" \
+        python3 "$(_toolkit_root)/lib/forge_pane_probe.py" in-flight --session "$session" --root "$root" --pane "$pane" 2>&1)" \
+        || die "pane-relaunch: REFUSED — pane $pane of $session has work in flight: $(printf '%s' "$reasons" | tr '\n' ';')"
+    "$FORGE_TMUX_BIN" respawn-pane -k -t "$session:.$pane" -c "$root" || die "pane-relaunch: respawn-pane failed for $session pane $pane"
+    "$FORGE_TMUX_BIN" send-keys -t "$session:.$pane" "$line" Enter || die "pane-relaunch: could not type the launch line into $session pane $pane"
+    echo "RELAUNCHED @$session pane $pane: $line"
+    local t="${FORGE_SPAWN_READY_TIMEOUT_S:-60}"
+    case "$t" in ''|*[!0-9]*) t=60 ;; esac
+    ( cmd_panes_ready --session "$session" --root "$root" --route legacy --pane "$pane" --record --timeout "$t" ) || true
+}
+
+# forge cli-drift [--all] [--session S] [--json] — step 20. The step 15 probe by hand: per forge
+# pane, running vs installed version and stale / unmanaged / drift / ok. Claude panes are drift
+# only, never stale while their file exists. Read-only; writes no records.
+cmd_cli_drift() {
+    FORGE_TMUX_BIN="$FORGE_TMUX_BIN" python3 "$(_toolkit_root)/lib/forge_pane_probe.py" drift "$@"
+}
+
 cmd_gc() {
     local root="" days="$TTL_D" action=""
     while [ $# -gt 0 ]; do case "$1" in
@@ -4199,6 +4283,8 @@ PY
     recover)   shift; cmd_recover "$@" ;;
     parked)    shift; cmd_parked "$@" ;;
     panes-ready) shift; cmd_panes_ready "$@" ;;
+    pane-relaunch) shift; cmd_pane_relaunch "$@" ;;
+    cli-drift) shift; cmd_cli_drift "$@" ;;
     -h|--help|help) sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//' ;;
-    *) die "unknown verb '$1' (try: dispatch reply spawn ask asks preflight register worktree root-assets status board tasks gc recover parked codex-broker web-contract-version)" ;;
+    *) die "unknown verb '$1' (try: dispatch reply spawn ask asks preflight register worktree root-assets status board tasks gc recover parked panes-ready pane-relaunch cli-drift codex-broker web-contract-version)" ;;
 esac

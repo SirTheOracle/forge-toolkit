@@ -6031,6 +6031,61 @@ _constraint_carrier_stage() {   # <stage>
     grep -q '<<<INCLUDE _operator_constraints>>>' "$t"
 }
 
+# _pane_binary_probe <session> <idx> <root> [managed] — headless-start-update-prompts step 15.
+# One word from lib/forge_pane_probe.py: `stale <path>` | unmanaged | ok | none | unknown.
+# Process facts only (pane pid tree, lsof of the codex process); never the screen. Any error is
+# `unknown`, which never blocks and never reports. `managed` asks for the broker's ordered
+# needle scan over the live argv (worker panes only; information only).
+_pane_binary_probe() {
+    local lib pid
+    lib="$(dirname "$(_forge_sibling_bin)")/../lib/forge_pane_probe.py"
+    [ -f "$lib" ] || { printf 'unknown'; return 0; }
+    pid="$(tmux display-message -p -t "$1:$WINDOW.$2" '#{pane_pid}' 2>/dev/null)" || pid=""
+    local -a extra=()
+    [ "${4:-}" = managed ] && extra=(--managed --root "$3")
+    python3 "$lib" pane --pid "${pid:-0}" --key "$2" --verdict ${extra[@]+"${extra[@]}"} 2>/dev/null || printf 'unknown'
+}
+
+# _stale_binary_guard <slug> <stage> <worker_canonical> <worker_pane> <project_root> —
+# headless-start-update-prompts step 18 (ruling 5: report first, then refuse). Its own guard with
+# its own switch, called unconditionally from cmd_dispatch: OUTSIDE the hygiene enforce-only
+# block and the --supersede exemption. It is not a hygiene block, so the
+# FORGE_WORKER_HYGIENE_MODE=observe kill-switch contract is untouched.
+#   FORGE_STALE_BINARY_GUARD=report (initial default) warn, emit GUARD_WARN reason=worker-binary-stale, proceed
+#   FORGE_STALE_BINARY_GUARD=refuse                    HOOK BLOCKED with the relaunch command
+# The default flips to `refuse` in a follow-up one-line commit after live gate G3. A typo'd mode
+# is a hard error (the P2-2 precedent): a run meant to refuse must not quietly dispatch.
+_stale_binary_guard() {
+    case "$3" in codex-a|codex-b) ;; *) return 0 ;; esac
+    local mode="${FORGE_STALE_BINARY_GUARD:-report}" verdict relaunch
+    case "$mode" in
+        report|refuse) ;;
+        *) _emit_event ERROR "$1" "stage=$2 reason=stale-guard-mode-invalid worker=$3"
+           echo "ERROR: FORGE_STALE_BINARY_GUARD must be report|refuse." >&2
+           return 1 ;;
+    esac
+    verdict="$(_pane_binary_probe "$SESSION" "$4" "$5")"
+    case "$verdict" in stale\ *) ;; *) return 0 ;; esac
+    # Never offer a command that will refuse (plan step 9, §5): forge pane-relaunch refuses a
+    # qualified-route session, whose pane 0 carries @forge-provider (variable target: the
+    # alias-self-test literal scan stays clean).
+    local orch_idx=0 provider=""
+    provider="$(tmux display-message -p -t "$SESSION:$WINDOW.$orch_idx" '#{@forge-provider}' 2>/dev/null || true)"
+    if [ -n "$provider" ]; then
+        relaunch="stop session $SESSION and start it again (qualified route; forge pane-relaunch refuses it)"
+    else
+        relaunch="forge pane-relaunch --session $SESSION --pane $4"
+    fi
+    if [ "$mode" = refuse ]; then
+        _emit_event GUARD_BLOCK "$1" "stage=$2 reason=worker-binary-stale worker=$3"
+        echo "HOOK BLOCKED: $3 is running a Codex binary that was replaced on disk — relaunch: $relaunch" >&2
+        return 1
+    fi
+    _emit_event GUARD_WARN "$1" "stage=$2 reason=worker-binary-stale worker=$3"
+    echo "WARN: $3 is running a Codex binary that was replaced on disk (${verdict#stale }); dispatching anyway (FORGE_STALE_BINARY_GUARD=report) — relaunch: $relaunch" >&2
+    return 0
+}
+
 # dispatch — render a stage prompt, write it, log, send.
 #   forge-bridge dispatch --slug <s> --stage <s> --worker <w>
 #                          [--clear] [--dry-run]
@@ -6529,6 +6584,9 @@ PYEOF
     else
         _work_start_guard "$project_root" "dispatch" "$allow_blocked" "" "" || return 1
     fi
+
+    # headless-start-update-prompts step 18: unconditional — both hygiene modes and --supersede.
+    _stale_binary_guard "$slug" "$stage" "$worker_canonical" "$worker_pane" "$project_root" || return 1
 
     # ---- Worker-context-hygiene enforcement (Step 7) ----
     # P2-2: a typo'd mode is a hard error, never a silent observe fall-through, so a run
@@ -11611,6 +11669,31 @@ cmd_health() {
             continue
         fi
 
+        # headless-start-update-prompts step 17: process facts before screen text. A Codex pane
+        # (worker, or a pane-0 Codex orchestrator) whose binary was replaced on disk still reads
+        # `OK idle` from its screen. Operator ruling 9 (warn first, fail later, like ruling 5):
+        # while FORGE_STALE_BINARY_GUARD is report (the default; any value other than `refuse`)
+        # health prints a `WARN … reason=stale-binary` line and the pane is then classified from
+        # its screen as before, so counts and exit status are unchanged. Only under `refuse` is it
+        # the wrong process (counted under wrong, health exits 1). `unmanaged` (a worker whose
+        # live argv fails the broker's needle scan) only appends a suffix: counts and exit status
+        # are unchanged. A probe error is `unknown` and changes nothing.
+        local _probe="" _note=""
+        case "$kind" in
+            codex-*)
+                if [ "$idx" = "$ORCH_IDX" ]; then _probe="$(_pane_binary_probe "$SESSION" "$idx" "$ID_target_root")"
+                else _probe="$(_pane_binary_probe "$SESSION" "$idx" "$ID_target_root" managed)"; fi ;;
+        esac
+        case "$_probe" in
+            stale\ *)
+                if [ "${FORGE_STALE_BINARY_GUARD:-report}" = refuse ]; then
+                    echo "WRONG_PROCESS pane=$name idx=$idx expected=$kind got=stale-binary path=${_probe#stale }"
+                    wrong=$((wrong+1)); continue
+                fi
+                echo "WARN pane=$name idx=$idx reason=stale-binary path=${_probe#stale } guard=${FORGE_STALE_BINARY_GUARD:-report} counted=no" ;;
+            unmanaged) _note=" note=unmanaged-argv" ;;
+        esac
+
         raw_file="$tmpdir/pane-$idx.txt"
         tmux capture-pane -p -t "$SESSION:$WINDOW.$idx" -S -50 > "$raw_file" 2>/dev/null
         if [ ! -s "$raw_file" ]; then
@@ -11738,9 +11821,9 @@ print(f"OK kind={family(detected_kind)} state={state}")
 PYEOF
 )
         case "$out" in
-            OK*)            echo "OK pane=$name idx=$idx ${out#OK }"; ok=$((ok+1)) ;;
-            WRONG_PROCESS*) echo "WRONG_PROCESS pane=$name idx=$idx expected=$kind ${out#WRONG_PROCESS }"; wrong=$((wrong+1)) ;;
-            *)              echo "UNKNOWN pane=$name idx=$idx ${out#UNKNOWN }"; unknown=$((unknown+1)) ;;
+            OK*)            echo "OK pane=$name idx=$idx ${out#OK }$_note"; ok=$((ok+1)) ;;
+            WRONG_PROCESS*) echo "WRONG_PROCESS pane=$name idx=$idx expected=$kind ${out#WRONG_PROCESS }$_note"; wrong=$((wrong+1)) ;;
+            *)              echo "UNKNOWN pane=$name idx=$idx ${out#UNKNOWN }$_note"; unknown=$((unknown+1)) ;;
         esac
     done
 

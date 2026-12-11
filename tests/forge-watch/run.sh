@@ -44,6 +44,11 @@ new_env() {
     # per-env file, never unset. Unset would send every assertion in this suite down the real
     # `tmux capture-pane` path and read the developer's live panes.
     export FORGE_WATCH_TMUX_PANES="$TDIR/panes.tsv"
+    # headless-start-update-prompts step 19: same discipline for the CODEX-PANE-STALE pass — an
+    # EMPTY per-env pane-pid file, never unset (unset = real tmux + real ps/lsof on live panes).
+    : > "$TDIR/panepids.tsv"
+    export FORGE_WATCH_TMUX_PANE_PIDS="$TDIR/panepids.tsv"
+    unset FORGE_PANE_EXE_FIXTURE 2>/dev/null || true
     unset FORGE_WATCH_PANE_CAPTURE_BUDGET_S 2>/dev/null || true
     CAP="$TDIR/notify.cap"; : > "$CAP"
     export FORGE_WATCH_SINK_CAPTURE="$CAP"
@@ -1531,6 +1536,50 @@ run_status | grep -q "forge-2 — panes not at their input prompt: pane 4 codex-
   || bad "SPAWN-PANES-NOT-READY qualified remedy missing"
 rm -f "$(attn "$R")"/spawn-forge-*-panes-not-ready.json
 assert_status_missing "panes not at their input prompt" "removed record clears SPAWN-PANES-NOT-READY"
+
+echo "── CODEX-PANE-STALE: live per-pane finding, pane 0 included (headless-start-update-prompts step 19) ──"
+new_env cstale
+R=$(mk_root proj); live_session forge-1 "$R"; live_session forge-q "$R"
+CX="$TDIR/Caskroom/codex"; mkdir -p "$CX/0.175.0"; : > "$CX/0.175.0/codex"
+printf 'forge-1\t3\t9100\tcodex-a\t\nforge-1\t4\t9200\tcodex-b\t\nforge-1\t1\t9300\tclaude-opus\t\nforge-q\t0\t9000\tclaude\tcodex\n' > "$FORGE_WATCH_TMUX_PANE_PIDS"
+cat > "$TDIR/exe.json" <<JSON
+{"procs": [
+ {"pid": 9100, "ppid": 1, "comm": "/bin/zsh"},
+ {"pid": 9101, "ppid": 9100, "comm": "/opt/homebrew/bin/codex", "exe": "$CX/0.173.0/codex"},
+ {"pid": 9102, "ppid": 9101, "comm": "$CX/0.173.0/codex-code-mode-host", "exe": "$CX/0.173.0/codex-code-mode-host"},
+ {"pid": 9200, "ppid": 1, "comm": "/bin/zsh"},
+ {"pid": 9201, "ppid": 9200, "comm": "/opt/homebrew/bin/codex", "exe": "$CX/0.175.0/codex"},
+ {"pid": 9300, "ppid": 1, "comm": "claude", "exe": "$TDIR/claude-gone"},
+ {"pid": 9000, "ppid": 1, "comm": "/opt/homebrew/bin/codex", "exe": "$CX/0.172.0/codex"}]}
+JSON
+export FORGE_PANE_EXE_FIXTURE="$TDIR/exe.json"
+run_status --board | python3 -c '
+import json,sys
+b=json.load(sys.stdin)
+rows=sorted(((r["session"], r.get("pane")), r) for r in b["hot"] if r["condition"]=="CODEX-PANE-STALE")
+keys=[k for k,_ in rows]
+assert keys==[("forge-1","3"),("forge-q","0")], keys
+m=dict(rows)
+assert m[("forge-1","3")]["state"]=="needs-input"
+assert "relaunch: forge pane-relaunch --session forge-1 --pane 3" in m[("forge-1","3")]["msg"], m[("forge-1","3")]["msg"]
+assert "0.173.0/codex)" in m[("forge-1","3")]["msg"]
+assert "forge pane-relaunch" not in m[("forge-q","0")]["msg"] and "stop session forge-q" in m[("forge-q","0")]["msg"]
+' && ok "CODEX-PANE-STALE one HOT row per stale Codex pane (pane 0 too); helper child and Claude pane ignored" \
+  || bad "CODEX-PANE-STALE board rows wrong"
+: > "$CAP"; run_check >/dev/null
+assert_notified "runs a Codex binary that was replaced on disk" "CODEX-PANE-STALE notifies on transition"
+mkdir -p "$CX/0.173.0"; : > "$CX/0.173.0/codex"
+run_status | grep -q "forge-1 — pane 3 (codex-a) runs a Codex binary" \
+  && bad "CODEX-PANE-STALE persisted after the path exists again" \
+  || ok "CODEX-PANE-STALE disappears when the binary path exists again (no record file to clean)"
+FORGE_WATCH_PANE_CAPTURE_BUDGET_S=0 run_status | grep -q "runs a Codex binary that was replaced" \
+  && bad "CODEX-PANE-STALE reported with the pane budget disabled" \
+  || ok "CODEX-PANE-STALE bounded by the pane budget (0 disables it, nothing reported)"
+printf '{"error": true}\n' > "$TDIR/exe-error.json"
+FORGE_PANE_EXE_FIXTURE="$TDIR/exe-error.json" run_status | grep -q "runs a Codex binary that was replaced" \
+  && bad "CODEX-PANE-STALE reported on a probe error" \
+  || ok "CODEX-PANE-STALE a probe error reports nothing"
+unset FORGE_PANE_EXE_FIXTURE
 
 echo "── spawn-state: ancient event is residue; removed file clears (T-WATCH-SPAWN-CLEAR) ──"
 new_env cspawn4
