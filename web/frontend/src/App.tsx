@@ -385,7 +385,7 @@ export default function App() {
   );
   return <div className="shell">
     <header className="fi-top product-head">
-      <span className="fi-brand product-name">Forge Command Center</span>
+      <span className="fi-brand product-name"><span className="fi-mark" aria-hidden="true" />Forge Command Center</span>
       <ProjectPicker projects={projectItems} scope={scope} onToggle={toggleProject} onAll={() => onlyProject(null)} />
       <span className="head-actions">
         {snapshot && <span className={boardOk ? "fi-board fi-board-ok" : "fi-board"} title={boardTitle}>

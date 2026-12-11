@@ -29,6 +29,13 @@ beforeEach(()=>{
  vi.mocked(api.postAction).mockResolvedValue(receipt());vi.mocked(api.getOperation).mockResolvedValue(receipt("exited"));
  vi.mocked(api.getTranscript).mockResolvedValue({messages:[],has_older:false,older_cursor:null,coverage:"complete",coverage_note:"",transcript_revision:"r"});
 });
+it("shows the brand mark beside the product name as decoration, and the name stays the text (command-center-logo)",async()=>{
+ mount();const name=await screen.findByText("Forge Command Center");
+ expect(name).toHaveClass("fi-brand");expect(name).toHaveTextContent(/^Forge Command Center$/);
+ const mark=name.querySelector(".fi-mark");expect(mark).not.toBeNull();expect(mark).toHaveAttribute("aria-hidden","true");
+ expect(mark).toBeEmptyDOMElement();expect(name.firstElementChild).toBe(mark);
+ expect(within(name).queryByRole("img")).toBeNull();
+});
 it("polls a queued receipt to a partial outcome and keeps it on its originating session",async()=>{
  mount();await screen.findByRole("button",{name:/^a · /});fireEvent.click(screen.getByRole("button",{name:/^a · /}));
  fireEvent.change(await screen.findByLabelText("message"),{target:{value:"hello"}});fireEvent.click(screen.getByRole("button",{name:"Send"}));
