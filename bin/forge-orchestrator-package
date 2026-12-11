@@ -389,6 +389,9 @@ def stage_contents(ctx, provider, binary, model, files, worker_binaries, definit
         argv = [str(binary), "-C", str(ctx.root), "--strict-config", "--sandbox", "danger-full-access",
                 "--ask-for-approval", "on-request", "-c", "allow_login_shell=false",
                 "-c", "shell_environment_policy.experimental_use_profile=false",
+                # headless-start-update-prompts ruling 1: a forge-launched Codex never shows the
+                # start-up update screen; the operator takes the update host-wide.
+                "-c", "check_for_update_on_startup=false",
                 # codex-cli 0.171 installs OpenAI curated remote plugins at TUI startup
                 # unless remote_plugin is off; `--disable plugins` alone does not stop it.
                 "--disable", "plugins", "--disable", "remote_plugin", "--enable", "hooks", "--disable", "shell_snapshot",

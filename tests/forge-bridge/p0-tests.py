@@ -746,7 +746,7 @@ os.execv('''+repr(realrm)+''',['''+repr(realrm)+''',*sys.argv[1:]])
         rc,out=self.run_cli(self.forge,'web-contract-version');self.assertEqual((rc,out),(0,'forge-web-contract/1\n'))
         rc,out=self.run_cli(self.forge,'help');self.assertEqual(rc,0,out)
         for text in ('web-contract-version','--expected-session-id','forge board --json'):self.assertIn(text,out)
-        self.assertEqual(out.rstrip().splitlines()[-1],'                 disposition interrupted preparation after original resources are terminal')  # whole usage block (command-center-end-session A1)
+        self.assertEqual(out.rstrip().splitlines()[-1],'                 per forge pane: running vs installed CLI version, stale/unmanaged/drift/ok (read-only)')  # whole usage block (command-center-end-session A1; last line shifts to headless-start-update-prompts' cli-drift doc once that feature's merge extends the header past orchestrator-recover)
         self.assertIn('  forge gc [--root PATH] [--days N]',out.splitlines()); self.assertIn('  forge end --finish END_ID --root PATH [--json]',out.splitlines())
 
 class WebBridgeContractTests(WebContractFixture):

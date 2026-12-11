@@ -79,6 +79,7 @@ case "$1" in codex-doctor) echo launch_ready=true ;; esac
             "FORGE_CODEX_DOCTOR_BIN": str(self.shim / "helper"), "FORGE_START_BIN": str(self.shim / "hook"),
             "FORGE_WATCH_TRIGGER": "0", "FORGE_REGISTRY_FILE": str(self.base / "registry.yml"),
             "FORGE_START_ATTACH": "0", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
+            "FORGE_SPAWN_READY_TIMEOUT_S": "0",
         }
 
     def script(self, name, content):

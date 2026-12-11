@@ -4,6 +4,7 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"; B="$ROOT/bin/forge-broker"; W="$(mk
 trap 'rm -rf "$W"' EXIT
 python3 "$ROOT/tests/forge-broker/test_tmux_context.py"
 python3 "$ROOT/tests/forge-broker/test_control_reply.py"
+python3 "$ROOT/tests/forge-broker/test_launch_argv.py"
 R="$W/repo"; git init -q "$R"; git -C "$R" config user.name test; git -C "$R" config user.email test@local
 echo one > "$R/a.txt"; git -C "$R" add a.txt; git -C "$R" commit -qm base
 G="$(git -C "$R" rev-parse --absolute-git-dir)"; RID="$(python3 - "$R" "$G" <<'PY'

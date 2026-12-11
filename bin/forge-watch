@@ -121,7 +121,7 @@ fw_notify() {
 # Human-readable findings go to stdout. When notify_out is a file, one
 # "title<TAB>body" line per notification-to-deliver is appended to it.
 run_engine() {
-    FORGE_BROKER_BIN="${FORGE_BROKER_BIN:-$(dirname "$SELF")/forge-broker}" \
+    FORGE_BROKER_BIN="${FORGE_BROKER_BIN:-$(dirname "$SELF")/forge-broker}" FORGE_WATCH_SELF="$SELF" \
     python3 - "$1" "$2" "${3:-}" <<'PYEOF'
 import sys, os, re, glob, hashlib, json, time, fcntl, datetime, subprocess
 
@@ -1586,6 +1586,33 @@ _HARNESS_TAG = re.compile(
 def _harness_injected(rec):
     return bool(_HARNESS_TAG.match((rec.get('prompt_snippet') or '').lstrip()))
 
+# headless-start-update-prompts step 5 (review M1): a codex-update-available record names the
+# version it was written against (`installed`); once the operator updates, that no longer
+# matches and the record is dropped, so the board item clears host-wide. Resolved once per
+# scan and only when such a record exists. The binary is the toolkit's configured Codex;
+# FORGE_WATCH_CODEX_BIN is the test seam. None (unknown) never drops a record.
+_TOOLKIT_DIR = os.path.dirname(os.path.dirname(os.path.realpath(os.environ.get('FORGE_WATCH_SELF') or '.')))
+_CODEX_INSTALLED = []
+def installed_codex_version():
+    if _CODEX_INSTALLED:
+        return _CODEX_INSTALLED[0]
+    binary = os.environ.get('FORGE_WATCH_CODEX_BIN')
+    if not binary:
+        try:
+            with open(os.path.join(_TOOLKIT_DIR, 'config', 'codex-forge-runtime.json')) as f:
+                binary = json.load(f)['codex']['binary']
+        except (OSError, ValueError, KeyError, TypeError):
+            binary = 'codex'
+    version = None
+    try:
+        cp = subprocess.run([binary, '--version'], capture_output=True, text=True, timeout=5)
+        m = re.search(r'(\d+\.\d+\.\d+\S*)', cp.stdout) if cp.returncode == 0 else None
+        version = m.group(1) if m else None
+    except (OSError, subprocess.SubprocessError):
+        version = None
+    _CODEX_INSTALLED.append(version)
+    return version
+
 def _load_att(path):
     try:
         with open(path) as f:
@@ -1853,6 +1880,38 @@ def scan_attention(root, label):
             add_finding('WORKTREE-DIRTY-SOURCE', root, f"{sess}\tdirty-source",
                         f"{label} · {sess} — worktree cut from dirty source" + (f": {det}" if det else ""),
                         policy='once', session=sess)
+        elif st == 'codex-update-available':
+            # headless-start-update-prompts step 5. Finding key = root + condition, so records
+            # from several sessions at one root collapse to one board item. HOT + policy='never'
+            # is the visible-but-silent row (review B2): reported, never rung.
+            inst, now_inst = rec.get('installed'), installed_codex_version()
+            if inst and now_inst and inst != now_inst:
+                continue          # the operator updated; this record describes the old binary
+            add_finding('CODEX-UPDATE-AVAILABLE', root, 'codex-update',
+                        f"{label} — Codex update available" + (f": {det}" if det else ""),
+                        policy='never')
+        elif st == 'panes-not-ready':
+            # headless-start-update-prompts step 13: name each pane, its true state, the last
+            # line of its screen and the fix — the relaunch command (legacy route) or the
+            # record's remedy (qualified route, step 9). The row describes live panes: a record
+            # whose session is gone renders nothing (it ages out with the attention GC).
+            if sess not in SESSIONS:
+                continue
+            parts = []
+            for p in (rec.get('panes') or []):
+                if not isinstance(p, dict):
+                    continue
+                lines = [ln.strip() for ln in str(p.get('excerpt') or '').splitlines() if ln.strip()]
+                part = f"pane {p.get('idx')} {p.get('worker')} {p.get('state')}"
+                if lines:
+                    part += f" — “{lines[-1][:120]}”"
+                if p.get('relaunch'):
+                    part += f" — relaunch: {p.get('relaunch')}"
+                parts.append(part)
+            msg = f"{label} · {sess} — panes not at their input prompt: " + ('; '.join(parts) or det or '?')
+            if rec.get('remedy'):
+                msg += f" — {rec.get('remedy')}"
+            add_finding('SPAWN-PANES-NOT-READY', root, f"{sess}\tpanes-not-ready", msg, session=sess)
 
     # ── worker per-turn ingestion (Step 2/3): NEVER touches the session lifecycle ──
     adir_p = os.path.join(adir, 'payloads')
@@ -2247,6 +2306,92 @@ for root in discover_roots():
     except Exception as e:
         config_warnings.append(f"usage scan error in {root_label(root)}: {e}")
 
+# ── CODEX-PANE-STALE (headless-start-update-prompts step 19) ─────────────
+# A Codex pane whose executable was replaced on disk (an update taken anywhere) still reads
+# `OK idle` from its screen. Process facts only, through lib/forge_pane_probe.py: one ps per
+# tick, `lsof` once per Codex pid (cached in this watcher's own state, keyed pid:ppid), then only
+# os.path.exists. Covers pane 0 — a stale Codex orchestrator has no dispatch gate, so the board
+# is its only report. No record file and no cross-root write: the finding disappears when the
+# pane is relaunched. Bounded by PANE_CAPTURE_BUDGET_S; on overrun it reports nothing.
+# Test seams: FORGE_WATCH_TMUX_PANE_PIDS ('session<TAB>pane<TAB>pid<TAB>worker<TAB>provider'
+# lines instead of tmux) and the probe's FORGE_PANE_EXE_FIXTURE.
+def codex_stale_panes():
+    if PANE_CAPTURE_BUDGET_S <= 0:
+        return [], set()
+    deadline = time.monotonic() + PANE_CAPTURE_BUDGET_S
+    inject = os.environ.get('FORGE_WATCH_TMUX_PANE_PIDS')
+    if inject is not None:
+        try:
+            with open(inject) as f:
+                lines = f.read().splitlines()
+        except OSError:
+            return [], set()
+    else:
+        try:
+            out = subprocess.run(['tmux', '-u', 'list-panes', '-a', '-F',
+                                  '#{session_name}\t#{pane_index}\t#{pane_pid}\t#{@forge-worker}\t#{@forge-provider}'],
+                                 capture_output=True, text=True, timeout=min(2, PANE_CAPTURE_BUDGET_S))
+        except (OSError, subprocess.SubprocessError):
+            return [], set()
+        if out.returncode != 0:
+            return [], set()
+        lines = out.stdout.splitlines()
+    parsed = [p for p in (ln.split('\t') for ln in lines) if len(p) >= 5]
+    # A qualified populate stamps @forge-provider on pane 0; forge pane-relaunch refuses those sessions.
+    qualified = {p[0] for p in parsed if p[1] == ORCH_PANE_INDEX and p[4]}
+    rows = [p[:5] for p in parsed if p[3].startswith('codex-') or p[4] == 'codex']
+    if not rows:
+        return [], qualified
+    try:
+        import importlib.util
+        lib = os.environ.get('FORGE_WATCH_PROBE_LIB') or os.path.join(_TOOLKIT_DIR, 'lib', 'forge_pane_probe.py')
+        spec = importlib.util.spec_from_file_location('forge_pane_probe', lib)
+        probe = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(probe)
+        table = probe.process_table()
+    except Exception:
+        return [], qualified
+    cache = state.get('codex_exe_cache')
+    if not isinstance(cache, dict):
+        cache = state['codex_exe_cache'] = {}
+    live, stale = set(), []
+    for sess, pane, pid, worker, provider in rows:
+        if time.monotonic() > deadline:
+            return [], qualified          # over budget → report nothing, by design
+        try:
+            cpid = probe.cli_process(table, pid, 'codex')
+            if cpid is None:
+                continue
+            key = f"{cpid}:{table[cpid][0]}"
+            live.add(key)
+            path = cache.get(key)
+            if not path:
+                path = probe.mapped_executable(cpid)
+                cache[key] = path
+        except Exception:
+            continue                      # probe error → unknown → never reports
+        if not os.path.exists(path):
+            stale.append((sess, pane, worker, path))
+    for k in list(cache):
+        if k not in live:
+            del cache[k]
+    return stale, qualified
+
+_stale_panes, _qualified_sessions = codex_stale_panes()
+for _sess, _pane, _worker, _path in _stale_panes:
+    _root = SESSIONS.get(_sess)
+    if not _root:
+        continue
+    if _pane == ORCH_PANE_INDEX or _sess in _qualified_sessions:
+        _fix = "stop session " + _sess + " and start it again (no single-pane relaunch for this pane)"
+    else:
+        _fix = f"relaunch: forge pane-relaunch --session {_sess} --pane {_pane}"
+    _f = add_finding('CODEX-PANE-STALE', _root, f"{_sess}\t{_pane}",
+                     f"{root_label(_root)} · {_sess} — pane {_pane} ({_worker or 'orchestrator'}) runs a Codex "
+                     f"binary that was replaced on disk ({_path}); {_fix}",
+                     policy='once', session=_sess)
+    _f['pane'] = _pane
+
 # ── delivery audit → DELIVERY-UNVERIFIED (Step 5) ─────────────────────────
 # Read the LAST delivered.log line: a nonzero rc means the ring is unverified. A later
 # successful delivery appends an rc:0 line → the finding self-clears. Machine-scoped (keyed to
@@ -2467,7 +2612,8 @@ if MODE == 'check':
     save_state(state)
 
 # ── output ───────────────────────────────────────────────────────────────
-NOTIFY = ['SPAWN-POPULATE-FAILED', 'SPAWN-NEEDS-REPAIR', 'DELIVERY-UNVERIFIED',
+NOTIFY = ['SPAWN-POPULATE-FAILED', 'SPAWN-NEEDS-REPAIR', 'SPAWN-PANES-NOT-READY', 'DELIVERY-UNVERIFIED',
+          'CODEX-UPDATE-AVAILABLE', 'CODEX-PANE-STALE',
           'NEEDS-ASK', 'NEEDS-REPLY', 'NEEDS-DECISION', 'ITEM-BLOCKED', 'NEEDS-PERMISSION',
           'PARK-INCONSISTENT', 'ITEM-BLOCKED-ABANDONED', 'TASK-STUCK', 'EPISODE-STUCK',
           'STAGE-ERROR', 'PIPELINE-ERROR', 'WORKER-STALLED', 'WORKER-STALL-EVENT',
@@ -2499,6 +2645,7 @@ findings.sort(key=lambda f: (order.get(f['condition'], 99), f['msg']))
 # `◐N` says how many panes are low, `N!` says there is something on the board you have not
 # looked at. Acking removes it from `N!` and leaves `◐N`.
 HOT = {'SPAWN-POPULATE-FAILED', 'SPAWN-NEEDS-REPAIR', 'SPAWN-FIRST-LAUNCH', 'WORKTREE-DIRTY-SOURCE',
+       'CODEX-UPDATE-AVAILABLE', 'SPAWN-PANES-NOT-READY', 'CODEX-PANE-STALE',
        'NEEDS-ASK', 'NEEDS-REPLY', 'NEEDS-DECISION', 'ITEM-BLOCKED', 'NEEDS-PERMISSION',
        'PARK-INCONSISTENT', 'ITEM-BLOCKED-ABANDONED', 'TASK-STUCK', 'EPISODE-STUCK', 'DELIVERY-UNVERIFIED',
        'STAGE-ERROR', 'PIPELINE-ERROR', 'WORKER-STALLED', 'WORKER-STALL-EVENT',
@@ -2531,7 +2678,8 @@ STATE_OF = {'SESSION-QUEUED': 'queued-input', 'SESSION-WORKING': 'working',
             'NEEDS-REPLY': 'needs-input', 'TASK-STUCK': 'needs-input',
             'DELIVERY-UNVERIFIED': 'needs-input',
             'SPAWN-NEEDS-REPAIR': 'needs-input', 'SPAWN-POPULATE-FAILED': 'needs-input',
-            'SPAWN-FIRST-LAUNCH': 'needs-input', 'WORKTREE-DIRTY-SOURCE': 'needs-input'}
+            'SPAWN-FIRST-LAUNCH': 'needs-input', 'WORKTREE-DIRTY-SOURCE': 'needs-input',
+            'SPAWN-PANES-NOT-READY': 'needs-input', 'CODEX-PANE-STALE': 'needs-input'}
 def _cls(c):
     if c == 'ITEM-PARKED':
         return 'parked'

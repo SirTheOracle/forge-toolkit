@@ -25,6 +25,9 @@ export FORGE_WATCH_TRIGGER=0
 python3 "$ROOT/tests/forge-bridge/p0-tests.py" WebBridgeContractTests WebInventoryContractTests WebNativeBridgeTests \
   && ok "C1 web routing/lifecycle/provenance/inventory contract" \
   || bad "C1 web routing/lifecycle/provenance/inventory contract"
+python3 "$ROOT/tests/forge-bridge/test_pane_probe.py" \
+  && ok "T-PANE-PROBE lib/forge_pane_probe.py + forge cli-drift (headless-start-update-prompts steps 15, 20)" \
+  || bad "T-PANE-PROBE lib/forge_pane_probe.py + forge cli-drift"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/fbid.XXXXXX")"; WORK="$(cd "$WORK" && pwd -P)"
 P0_HELPER="$ROOT/tests/forge-bridge/p0-harness.py"
 P0_EVIDENCE="${FORGE_BRIDGE_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/forge-bridge-evidence.XXXXXX")}"
@@ -1533,6 +1536,59 @@ if [ "$(rc_of d1sup-dispatch)" = 0 ] \
 else bad "T-D1-SUPERSEDE-ARCHIVE (ask not archived on supersede)"; fi
 guard_done d1sup adhoc codex-b 4 d1sup-clean || bad "D1-SUP close replacement"
 guard_require_clean "T-GUARD-HYGIENE-D1SUP" || exit 1
+
+# ---- headless-start-update-prompts step 18: the stale-binary dispatch guard ----
+SBX="$WORK/stale-exe"; mkdir -p "$SBX/0.175.0"; : > "$SBX/0.175.0/codex"
+cat > "$WORK/guard-stale.json" <<JSON
+{"panes": {"4": 93000}, "procs": [{"pid": 93000, "ppid": 1, "comm": "/bin/zsh"},
+ {"pid": 93001, "ppid": 93000, "comm": "/opt/homebrew/bin/codex", "args": "codex", "exe": "$SBX/0.173.0/codex"}]}
+JSON
+printf '{"error": true}\n' > "$WORK/guard-probe-error.json"
+SBG="FORGE_WATCH_TRIGGER=0 FORGE_PROMPTS_DIR=$GPROMPTS FORGE_PANE_EXE_FIXTURE=$WORK/guard-stale.json"
+run_in_pane "$GS:0.0" sbg-report "( cd $GROOT && $SBG FORGE_WORKER_HYGIENE_MODE=observe $BRIDGE dispatch --slug sbg-report --stage adhoc --worker codex-b )"
+if [ "$(rc_of sbg-report)" = 0 ] && out_of sbg-report | grep -q 'WARN: codex-b is running a Codex binary that was replaced on disk' \
+   && grep -q 'GUARD_WARN: pipeline=sbg-report stage=adhoc reason=worker-binary-stale worker=codex-b' "$GROOT/.dev/forge-tmp/orchestrator-events.log" \
+   && guard_capture_has 4 'codex-b-adhoc-sbg-report.txt'; then
+    ok "T-STALE-GUARD-REPORT report (default) warns, emits GUARD_WARN, and dispatches"
+else bad "T-STALE-GUARD-REPORT ($(out_of sbg-report | tail -3 | tr '\n' ' '))"; fi
+guard_done sbg-report adhoc codex-b 4 sbg-report-clean || bad "T-STALE-GUARD-REPORT close"
+for _m in observe enforce; do
+  run_in_pane "$GS:0.0" "sbg-refuse-$_m" "( cd $GROOT && $SBG FORGE_STALE_BINARY_GUARD=refuse FORGE_WORKER_HYGIENE_MODE=$_m $BRIDGE dispatch --slug sbg-refuse-$_m --stage adhoc --worker codex-b )"
+  if [ "$(rc_of "sbg-refuse-$_m")" != 0 ] \
+     && out_of "sbg-refuse-$_m" | grep -q "HOOK BLOCKED: codex-b is running a Codex binary that was replaced on disk — relaunch: forge pane-relaunch --session $GS --pane 4" \
+     && [ ! -e "$GROOT/.dev/proposals/sbg-refuse-$_m/forge-log.yml" ]; then
+      ok "T-STALE-GUARD-REFUSE-$_m refuse blocks before any log row (FORGE_WORKER_HYGIENE_MODE=$_m)"
+  else bad "T-STALE-GUARD-REFUSE-$_m ($(out_of "sbg-refuse-$_m" | tail -3 | tr '\n' ' '))"; fi
+done
+run_in_pane "$GS:0.0" sbg-sup "( cd $GROOT && $SBG FORGE_STALE_BINARY_GUARD=refuse FORGE_WORKER_HYGIENE_MODE=observe $BRIDGE dispatch --slug sbg-sup --stage adhoc --worker codex-b --supersede )"
+if [ "$(rc_of sbg-sup)" != 0 ] && out_of sbg-sup | grep -q 'HOOK BLOCKED: codex-b is running a Codex binary that was replaced on disk' \
+   && [ ! -e "$GROOT/.dev/proposals/sbg-sup/forge-log.yml" ]; then
+    ok "T-STALE-GUARD-SUPERSEDE --supersede is not an exemption"
+else bad "T-STALE-GUARD-SUPERSEDE ($(out_of sbg-sup | tail -3 | tr '\n' ' '))"; fi
+run_in_pane "$GS:0.0" sbg-typo "( cd $GROOT && $SBG FORGE_STALE_BINARY_GUARD=refsue FORGE_WORKER_HYGIENE_MODE=observe $BRIDGE dispatch --slug sbg-typo --stage adhoc --worker codex-b )"
+if [ "$(rc_of sbg-typo)" != 0 ] && out_of sbg-typo | grep -q 'FORGE_STALE_BINARY_GUARD must be report|refuse' \
+   && [ ! -e "$GROOT/.dev/proposals/sbg-typo/forge-log.yml" ]; then
+    ok "T-STALE-GUARD-MODE a typo'd mode is a hard error, never a silent report"
+else bad "T-STALE-GUARD-MODE ($(out_of sbg-typo | tail -3 | tr '\n' ' '))"; fi
+run_in_pane "$GS:0.0" sbg-perr "( cd $GROOT && FORGE_WATCH_TRIGGER=0 FORGE_PROMPTS_DIR=$GPROMPTS FORGE_PANE_EXE_FIXTURE=$WORK/guard-probe-error.json FORGE_STALE_BINARY_GUARD=refuse FORGE_WORKER_HYGIENE_MODE=observe $BRIDGE dispatch --slug sbg-perr --stage adhoc --worker codex-b )"
+if [ "$(rc_of sbg-perr)" = 0 ] && ! out_of sbg-perr | grep -q 'running a Codex binary that was replaced' \
+   && guard_capture_has 4 'codex-b-adhoc-sbg-perr.txt'; then
+    ok "T-STALE-GUARD-PROBE-ERROR a probe error never blocks, even in refuse"
+else bad "T-STALE-GUARD-PROBE-ERROR ($(out_of sbg-perr | tail -3 | tr '\n' ' '))"; fi
+guard_done sbg-perr adhoc codex-b 4 sbg-perr-clean || bad "T-STALE-GUARD-PROBE-ERROR close"
+# The hint names no command that would refuse: the guard is driven directly with a stub tmux
+# (pane 0 carries @forge-provider ⇒ qualified; empty ⇒ legacy) and the stale fixture, in refuse.
+sed -n '/^_pane_binary_probe()/,/^}$/p; /^_stale_binary_guard()/,/^}$/p' "$BRIDGE" > "$WORK/sbg-funcs.sh"
+sbg_hint(){ ( WINDOW=0; SESSION="$GS"; export FORGE_PANE_EXE_FIXTURE="$WORK/guard-stale.json" FORGE_STALE_BINARY_GUARD=refuse
+  _emit_event(){ :; }; _forge_sibling_bin(){ printf '%s/bin/forge' "$ROOT"; }
+  . "$WORK/sbg-funcs.sh"; _sbg_p="$1"; tmux(){ case "$*" in *@forge-provider*) printf '%s\n' "$_sbg_p" ;; *pane_pid*) echo 93000 ;; esac; }
+  _stale_binary_guard sbg-qual adhoc codex-b 4 "$GROOT"; echo "rc=$?" ) 2>&1; }
+_q="$(sbg_hint codex)"; _l="$(sbg_hint "")"
+if printf '%s\n' "$_q" | grep -q "relaunch: stop session $GS and start it again" && ! printf '%s\n' "$_q" | grep -q 'relaunch: forge pane-relaunch' \
+   && printf '%s\n' "$_q" | grep -qx 'rc=1' && printf '%s\n' "$_l" | grep -q "relaunch: forge pane-relaunch --session $GS --pane 4"; then
+    ok "T-STALE-GUARD-QUALIFIED a qualified session is never offered pane-relaunch (it would refuse); a legacy one is"
+else bad "T-STALE-GUARD-QUALIFIED (q=$(printf '%s' "$_q" | tr '\n' ' ') l=$(printf '%s' "$_l" | tr '\n' ' '))"; fi
+guard_require_clean "T-STALE-GUARD-FIXTURE-HYGIENE" || exit 1
 
 # T-UNK-SUPERSEDE-COEXIST (fix-plan §R3-4 bullet 2) — the MAJ-1 case NO test covered.
 # R2 normalised `unknown` -> '' inside _sup_pendings. With actor_i non-empty that made a
@@ -4519,6 +4575,43 @@ h5="$(FORGE_HEALTH_FIXTURE="$HFIX/claude-opus-clear-before.txt" _worker_health s
 [ "$h5" = "$h3" ] && ok "T-ACM-HEALTH-COMPAT an unwritable copy-out never changes the verdict" \
   || bad "T-ACM-HEALTH-COMPAT unwritable path leaked: $h5"
 
+echo "── pane-state: the bridge entry IS _worker_health (headless-start-update-prompts step 7) ──"
+# Same function, so this is a wiring test: for every fixture the CLI prints byte-for-byte what
+# the sourced classifier returns.
+_ps_bad=""
+for _fx in claude-opus-clear-before.txt claude-opus-idle-low.txt claude-sonnet-clear-after.txt \
+           codex-a-clear-after.txt codex-a-clear-before.txt codex-b-clear-before.txt \
+           deep-conversation-before.txt startup-screens/codex-update-synthetic.txt; do
+  case "$_fx" in
+    claude-sonnet*) _k=claude-sonnet ;;
+    codex-b*) _k=codex-b ;;
+    codex-*|startup-screens/codex-*) _k=codex-a ;;
+    *) _k=claude-opus ;;
+  esac
+  _want="$(FORGE_IDLE_PROMPTS_FILE="$ROOT/config/idle-prompts.yml" FORGE_HEALTH_FIXTURE="$HFIX/$_fx" _worker_health s 3 "$_k")"
+  _got="$(FORGE_IDLE_PROMPTS_FILE="$ROOT/config/idle-prompts.yml" FORGE_HEALTH_FIXTURE="$HFIX/$_fx" "$BRIDGE" pane-state --session s --pane 3 --kind "$_k")"
+  [ -n "$_want" ] && [ "$_want" = "$_got" ] || _ps_bad="$_ps_bad $_fx:$_want/$_got"
+done
+[ -z "$_ps_bad" ] && ok "T-PANE-STATE pane-state prints exactly _worker_health's verdict on every fixture" \
+  || bad "T-PANE-STATE diverged:$_ps_bad"
+# Review B3: an update (or any start-up) screen must never classify idle. The G1 control
+# capture of the real Codex update screen (and G6's Claude capture, if one appears) is committed
+# into fixtures/startup-screens/ beside the synthetic one; this loop then covers it.
+_ss_bad=""; _ss_n=0
+for _fx in "$HFIX"/startup-screens/*.txt; do
+  _ss_n=$((_ss_n+1))
+  case "$(basename "$_fx")" in claude*) _k=claude-opus ;; *) _k=codex-a ;; esac
+  _st="$(FORGE_IDLE_PROMPTS_FILE="$ROOT/config/idle-prompts.yml" FORGE_HEALTH_FIXTURE="$_fx" "$BRIDGE" pane-state --session s --pane 3 --kind "$_k")"
+  [ "$_st" != idle ] || _ss_bad="$_ss_bad $(basename "$_fx")"
+done
+[ "$_ss_n" -ge 1 ] && [ -z "$_ss_bad" ] && ok "T-PANE-STATE-STARTUP $_ss_n start-up screen fixture(s) never read idle (B3)" \
+  || bad "T-PANE-STATE-STARTUP idle start-up screen(s):$_ss_bad (n=$_ss_n)"
+"$BRIDGE" pane-state --session s --pane 3 >/dev/null 2>&1; _rc1=$?
+"$BRIDGE" pane-state --session s --pane x --kind codex-a >/dev/null 2>&1; _rc2=$?
+"$BRIDGE" pane-state --session s --pane 3 --kind claude >/dev/null 2>&1; _rc3=$?
+[ "$_rc1" = 2 ] && [ "$_rc2" = 2 ] && [ "$_rc3" = 2 ] && ok "T-PANE-STATE usage errors exit 2" \
+  || bad "T-PANE-STATE usage rc=$_rc1/$_rc2/$_rc3"
+
 echo "── ACM §R: post-reset ledger truth ──"
 # D-2: the shipped HYG §Reset block unsets its tmux stub at run.sh:2132, ~800 lines above
 # this insertion point. _reset_worker_locked issues `tmux send-keys`, so without a stub this
@@ -5300,6 +5393,52 @@ for spec in 'claude 0' 'claude-opus 1' 'claude-sonnet 2' 'codex-a 3' 'codex-b 4'
   printf '%s\n' "$hout" | grep -q "pane=$1 idx=$2" || bad "T-HEALTH missing $1/$2: $hout"
 done
 ok "T-HEALTH names all five canonical pane/index pairs"
+# headless-start-update-prompts step 17: process facts join health through the probe seam.
+HSX="$WORK/health-exe"; mkdir -p "$HSX/0.175.0"; : > "$HSX/0.175.0/codex"
+# Every fixture maps panes 0, 3 and 4 to fixture pids, so no run ever probes a real process: when
+# this suite runs inside a live forge session, health may resolve that session's panes (the
+# pre-existing T-HEALTH reads whichever session identity resolves), and a real stale Codex there
+# must not leak into the comparison. The screen side is identical across the four runs.
+_hpids='"panes": {"0": 91090, "3": 91000, "4": 91040}'
+_hshells='{"pid": 91090, "ppid": 1, "comm": "/bin/zsh"}, {"pid": 91000, "ppid": 1, "comm": "/bin/zsh"}, {"pid": 91040, "ppid": 1, "comm": "/bin/zsh"}'
+printf '{%s, "procs": [%s]}\n' "$_hpids" "$_hshells" > "$WORK/health-none.json"
+printf '{%s, "procs": [%s, {"pid": 91001, "ppid": 91000, "comm": "/opt/homebrew/bin/codex", "args": "codex", "exe": "%s"}]}\n' \
+  "$_hpids" "$_hshells" "$HSX/0.173.0/codex" > "$WORK/health-stale.json"
+printf '{%s, "procs": [%s, {"pid": 91001, "ppid": 91000, "comm": "/opt/homebrew/bin/codex", "args": "codex", "exe": "%s"}]}\n' \
+  "$_hpids" "$_hshells" "$HSX/0.175.0/codex" > "$WORK/health-unmanaged.json"
+printf '{"error": true}\n' > "$WORK/health-probe-error.json"
+# The guard switch is cleared in every run (`env -u`) so a caller's FORGE_STALE_BINARY_GUARD cannot
+# leak in; the refuse run sets it explicitly after the unset.
+_hrun(){ ( cd "$rootA" && env -u FORGE_STALE_BINARY_GUARD TMUX_SESSION="$HH" FORGE_WATCH_TRIGGER=0 "$@" "$BRIDGE" health 2>&1 ); }
+_hpanes(){ printf '%s\n' "$1" | grep -E '^(OK|DEAD|WRONG_PROCESS|UNKNOWN|SUMMARY) ' | sed 's/ identity_state=.*$//'; }
+hbase="$(_hrun FORGE_PANE_EXE_FIXTURE="$WORK/health-none.json")"; hbase_rc=$?
+# Ruling 9: under the default guard (report) a stale pane is a WARN line only — every verdict
+# line, the SUMMARY counts and the exit status equal the no-stale run.
+hst="$(_hrun FORGE_PANE_EXE_FIXTURE="$WORK/health-stale.json")"; hst_rc=$?
+printf '%s\n' "$hst" | grep -qx "WARN pane=codex-a idx=3 reason=stale-binary path=$HSX/0.173.0/codex guard=report counted=no" \
+  && ! printf '%s\n' "$hst" | grep -q 'got=stale-binary' \
+  && [ "$(_hpanes "$hbase")" = "$(_hpanes "$hst")" ] && [ "$hbase_rc" = "$hst_rc" ] \
+  && ok "T-HEALTH-STALE guard=report (default): a replaced Codex binary prints a WARN line; verdict lines, SUMMARY and exit status unchanged (ruling 9)" \
+  || bad "T-HEALTH-STALE base_rc=$hbase_rc rc=$hst_rc: $(printf '%s\n' "$hst" | grep -E 'idx=3|^SUMMARY')"
+# Only under refuse is it the wrong process: counted under wrong, no WARN line, health exits 1.
+hsr="$(_hrun FORGE_STALE_BINARY_GUARD=refuse FORGE_PANE_EXE_FIXTURE="$WORK/health-stale.json")"; hsr_rc=$?
+_bw="$(printf '%s\n' "$hbase" | sed -n 's/^SUMMARY .* wrong=\([0-9]*\) .*/\1/p')"; _rw="$(printf '%s\n' "$hsr" | sed -n 's/^SUMMARY .* wrong=\([0-9]*\) .*/\1/p')"
+_b3w="$(printf '%s\n' "$hbase" | grep -c '^WRONG_PROCESS pane=codex-a idx=3 ')"
+printf '%s\n' "$hsr" | grep -qx "WRONG_PROCESS pane=codex-a idx=3 expected=codex-a got=stale-binary path=$HSX/0.173.0/codex" \
+  && ! printf '%s\n' "$hsr" | grep -q '^WARN ' && [ "$hsr_rc" = 1 ] \
+  && [ -n "$_rw" ] && [ "$_rw" = "$(( _bw + 1 - _b3w ))" ] \
+  && ok "T-HEALTH-STALE-REFUSE guard=refuse: WRONG_PROCESS got=stale-binary path=…, counted under wrong; health exits 1" \
+  || bad "T-HEALTH-STALE-REFUSE rc=$hsr_rc base_wrong=$_bw wrong=$_rw: $(printf '%s\n' "$hsr" | grep -E 'idx=3|^SUMMARY|^WARN')"
+hun="$(_hrun FORGE_PANE_EXE_FIXTURE="$WORK/health-unmanaged.json")"; hun_rc=$?
+_b3="$(printf '%s\n' "$hbase" | grep '^[A-Z_]* pane=codex-a idx=3 ')"; _u3="$(printf '%s\n' "$hun" | grep '^[A-Z_]* pane=codex-a idx=3 ')"
+[ "$(_hpanes "$hbase" | grep '^SUMMARY')" = "$(_hpanes "$hun" | grep '^SUMMARY')" ] && [ "$hbase_rc" = "$hun_rc" ] \
+  && [ "$_u3" = "$_b3 note=unmanaged-argv" ] \
+  && ok "T-HEALTH-UNMANAGED unmanaged argv adds a suffix only: SUMMARY counts and exit status identical (B4)" \
+  || bad "T-HEALTH-UNMANAGED base='$_b3' rc=$hbase_rc unmanaged='$_u3' rc=$hun_rc"
+hpe="$(_hrun FORGE_PANE_EXE_FIXTURE="$WORK/health-probe-error.json")"; hpe_rc=$?
+[ "$(_hpanes "$hbase")" = "$(_hpanes "$hpe")" ] && [ "$hbase_rc" = "$hpe_rc" ] \
+  && ok "T-HEALTH-PROBE-ERROR a probe error changes no health line, count or exit status" \
+  || bad "T-HEALTH-PROBE-ERROR output changed"
 tmux kill-session -t "$HH" 2>/dev/null
 
 python3 - "$FORGE_BROKER_CAPTURE" <<'PY' \

@@ -50,6 +50,16 @@
 #                  register/disable require the distinct qualified management entry
 #   forge orchestrator-recover --root PATH --launch-id ID
 #                  disposition interrupted preparation after original resources are terminal
+#   forge panes-ready --session S [--root PATH] [--timeout N] [--record] [--json]
+#                  [--route legacy|qualified] [--clear-only] [--pane N]...
+#                  is every pane at its input prompt? only `idle` is ever called ready;
+#                  exit 0 all idle, 1 not ready (PANES-NOT-READY line + each pane's last line)
+#   forge pane-relaunch --session S --pane N [--print]
+#                  relaunch one legacy-route pane with its canonical launch line; refuses a pane
+#                  that is busy or prompting or has an open pending/delivery, the pane it runs
+#                  in, and qualified-route sessions
+#   forge cli-drift [--all] [--session S] [--json]
+#                  per forge pane: running vs installed CLI version, stale/unmanaged/drift/ok (read-only)
 #
 # Dispatch REUSES `forge-bridge send claude` (the proven 3-step cmd_send split);
 # it never reimplements tmux send-keys. Every write lands under the target root's
@@ -276,8 +286,8 @@ registry_seed() {
 # findings by key; the real reason for keyed filenames is that a RESOLVED
 # state must be removable and files must not accumulate). Swept by the same
 # 7d/-maxdepth 2 attention GC (HC6). Never fails the caller.
-spawn_state_event() {   # spawn_state_event <root> <session> <state> <detail>
-    FORGE_SS_ROOT="$1" FORGE_SS_SESS="$2" FORGE_SS_STATE="$3" FORGE_SS_DET="${4:-}" \
+spawn_state_event() {   # spawn_state_event <root> <session> <state> <detail> [extra-json-object]
+    FORGE_SS_ROOT="$1" FORGE_SS_SESS="$2" FORGE_SS_STATE="$3" FORGE_SS_DET="${4:-}" FORGE_SS_EXTRA="${5:-}" \
     python3 - <<'PY' || true
 import os, json, datetime
 root = os.environ["FORGE_SS_ROOT"]; sess = os.environ["FORGE_SS_SESS"]
@@ -286,6 +296,10 @@ now  = datetime.datetime.now(datetime.timezone.utc)
 adir = os.path.join(root, ".dev", "attention"); os.makedirs(adir, exist_ok=True)
 rec  = {"schema": "cc-spawn/1", "event": "spawn-state", "session": sess, "root": root,
         "state": st, "detail": det, "emitted_at": now.strftime("%Y-%m-%dT%H:%M:%SZ")}
+try: extra = json.loads(os.environ.get("FORGE_SS_EXTRA") or "{}")
+except ValueError: extra = {}
+if isinstance(extra, dict):
+    for _k, _v in extra.items(): rec.setdefault(_k, _v)
 path = os.path.join(adir, f"spawn-{sess}-{st}.json"); tmp = path + f".tmp.{os.getpid()}"
 with open(tmp, "w") as f: json.dump(rec, f, indent=2)
 os.chmod(tmp, 0o600); os.replace(tmp, path)
@@ -2452,9 +2466,15 @@ cmd_spawn() {
         name="$(sanitize_name "$name")"
         local -a host_flags=()
         [ "$dry" = false ] || host_flags=(--dry-run)
+        # headless-start-update-prompts step 10a (review B1): the host's JSON stays the last
+        # stdout line and the exit status stays the host's; the readiness check (from THIS
+        # toolkit's bin/forge, not the staged package) only adds stderr, so host_json_result
+        # and every existing qualified-route caller are unchanged.
+        local hrc=0
         /usr/bin/python3 -I "$host_backend" spawn --root "$root" --session "$name" \
-            ${provider_request[@]+"${provider_request[@]}"} ${host_flags[@]+"${host_flags[@]}"}
-        return $?
+            ${provider_request[@]+"${provider_request[@]}"} ${host_flags[@]+"${host_flags[@]}"} || hrc=$?
+        if [ "$hrc" -eq 0 ] && [ "$dry" = false ]; then _spawn_ready_check "$name" "$root" qualified; fi
+        return "$hrc"
     fi
 
     # Explicit legacy reuse needs native process and receipt corroboration,
@@ -2511,6 +2531,7 @@ cmd_spawn() {
             fi
             rm -f "$root/.dev/attention/spawn-$at_root-needs-repair.json" \
                   "$root/.dev/attention/spawn-$at_root-population-failure.json" 2>/dev/null || true
+            _spawn_ready_reconcile "$at_root" "$root"
             echo "ENSURE @$at_root (already active at $root, ${pc} panes) — no-op"; return 0
         fi
         if [ "$dry" = true ]; then
@@ -2598,7 +2619,133 @@ cmd_spawn() {
     else
         spawn_state_event "$root" "$name" "needs-repair" "post-spawn verify: stamp='$stamp' panes=${fpc:-?}"
     fi
+    # headless-start-update-prompts step 10: "started" means every pane reached its input prompt,
+    # or the panes that did not are named. cmd_spawn is the ONLY owner of this check on the
+    # populate route (forge-start --populate-existing never probes), so there is no double wait.
+    if [ "$no_populate" = false ]; then _spawn_ready_check "$name" "$root" legacy; fi
     echo "SPAWNED @$name root=$root (stamps set; board via forge-watch)"
+}
+
+# ── panes-ready (headless-start-update-prompts steps 8-9) ─────────────────────
+# Polls every pane (lib/forge_panes.py) until all five are `idle` or --timeout ends; screen
+# verdicts come only from `forge-bridge pane-state`. --record writes or removes
+# .dev/attention/spawn-<S>-panes-not-ready.json; --clear-only (ENSURE) only ever removes it.
+cmd_panes_ready() {
+    local session="" root=""
+    local -a pass=()
+    while [ $# -gt 0 ]; do case "$1" in
+        --session) [ $# -ge 2 ] || die "panes-ready: --session requires a value"; session="$2"; shift 2 ;;
+        --root) [ $# -ge 2 ] || die "panes-ready: --root requires a value"; root="$2"; shift 2 ;;
+        --timeout|--route|--pane) [ $# -ge 2 ] || die "panes-ready: $1 requires a value"; pass+=("$1" "$2"); shift 2 ;;
+        --record|--json|--clear-only) pass+=("$1"); shift ;;
+        *) die "panes-ready: unknown flag $1" ;;
+    esac; done
+    [ -n "$session" ] || die "panes-ready requires --session S"
+    if [ -z "$root" ]; then root="$(session_root "$session")" || die "panes-ready: session '$session' is not live"; fi
+    root="$(cd "$root" 2>/dev/null && pwd -P)" || die "panes-ready: no such root '$root'"
+    FORGE_TMUX_BIN="$FORGE_TMUX_BIN" FORGE_BRIDGE_BIN="$FORGE_BRIDGE_BIN" \
+        python3 "$(_toolkit_root)/lib/forge_panes.py" ready --session "$session" --root "$root" ${pass[@]+"${pass[@]}"}
+}
+
+# _spawn_ready_check <session> <root> <route> — steps 10/10a. Waits up to
+# FORGE_SPAWN_READY_TIMEOUT_S (default 60; 0 skips) for every pane's input prompt; when one does
+# not arrive, prints PANES-NOT-READY @<session> <idx>:<worker>:<state>… and each pane's last
+# visible line to STDERR. Never changes the caller's stdout or exit status.
+_spawn_ready_check() {
+    local t="${FORGE_SPAWN_READY_TIMEOUT_S:-60}" out="" rc=0
+    case "$t" in ''|*[!0-9]*) t=60 ;; esac
+    [ "$t" -gt 0 ] || return 0
+    out="$( (cmd_panes_ready --session "$1" --root "$2" --route "$3" --record --timeout "$t") 2>&1 )" || rc=$?
+    [ "$rc" -eq 0 ] || printf '%s\n' "$out" >&2
+    return 0
+}
+
+# _spawn_ready_reconcile <session> <root> — step 11 (ENSURE). One poll; removes the not-ready
+# record only when no pane is unrecognised, exited or dead; never writes one, so a session
+# mid-pipeline cannot raise a false record. Same 0-skips switch.
+_spawn_ready_reconcile() {
+    local t="${FORGE_SPAWN_READY_TIMEOUT_S:-60}"
+    case "$t" in ''|*[!0-9]*) t=60 ;; esac
+    [ "$t" -gt 0 ] || return 0
+    ( cmd_panes_ready --session "$1" --root "$2" --clear-only ) >/dev/null 2>&1 || true
+}
+
+# ── pane-relaunch (headless-start-update-prompts step 16; ruling 6) ──────────
+# The ONE launch table for a legacy-route seat. Pinned equal to bin/forge-start's five send-keys
+# lines, in BOTH of that file's forms, by tests/forge-cc/spawn.sh T-RELAUNCH-TABLE: populate form
+# (FORGE_ROLE= prefixes on panes 0-2) for a session `forge spawn` created, plain form (no prefix;
+# forge-start HC4/HC5 keep plain sessions stamp-free) for a plain `forge-start` session. Codex
+# lines carry the physical Git root, as forge-start's $PHYSICAL_ROOT does.
+_relaunch_line() {   # _relaunch_line <pane> <physical-root> <session> <populate:0|1>
+    local rp0="" rpw=""
+    if [ "${4:-0}" = 1 ]; then rp0="FORGE_ROLE=orchestrator "; rpw="FORGE_ROLE=worker "; fi
+    case "$1" in
+        0) printf '%s\n' "${rp0}claude --model claude-opus-5-5" ;;
+        1) printf '%s\n' "${rpw}claude --model claude-opus-5-5 --permission-mode acceptEdits" ;;
+        2) printf '%s\n' "${rpw}claude --model claude-sonnet-5 --permission-mode acceptEdits" ;;
+        3) printf '%s\n' "forge codex-launch --root '$2' --session '$3' --pane 3 --effort high" ;;
+        4) printf '%s\n' "forge codex-launch --root '$2' --session '$3' --pane 4 --effort medium" ;;
+        *) return 1 ;;
+    esac
+}
+
+# forge pane-relaunch --session S --pane N [--print] — command-line only, one named pane, on
+# request (ruling 6). Refuses, with no override, a pane with work in flight (busy, at an approval
+# prompt, an open pending stage for that worker, or an open broker delivery for that pane), every
+# qualified-route session, and the pane this command itself runs in. The route is the session's
+# own: a qualified populate stamps @forge-provider on pane 0 (forge-orchestrator-host
+# populate_launch) and a legacy session never carries it (legacy_ensure refuses one that does) —
+# the same signal panes-ready and forge-watch use. The pane's shell is respawned (tmux
+# respawn-pane -k, cwd = session root; the pane object keeps its @forge-worker stamp) and the
+# seat's launch line is typed into it exactly as forge-start does, so a CLI that later exits
+# leaves a shell (reported `exited`), never a closed pane. Then panes-ready --record. Runnable
+# from any shell, seat or orchestrator.
+cmd_pane_relaunch() {
+    local session="" pane="" print_only=0 root="" phys="" line="" provider="" populate=0 initiative="" reasons=""
+    local orch_idx=0
+    while [ $# -gt 0 ]; do case "$1" in
+        --session) [ $# -ge 2 ] || die "pane-relaunch: --session requires a value"; session="$2"; shift 2 ;;
+        --pane) [ $# -ge 2 ] || die "pane-relaunch: --pane requires a value"; pane="$2"; shift 2 ;;
+        --print) print_only=1; shift ;;
+        *) die "pane-relaunch: unknown flag $1" ;;
+    esac; done
+    [ -n "$session" ] && [ -n "$pane" ] || die "pane-relaunch requires --session S --pane N"
+    case "$pane" in 0|1|2|3|4) ;; *) die "pane-relaunch: --pane must be 0-4" ;; esac
+    root="$(session_root "$session")" || die "pane-relaunch: session '$session' is not live"
+    root="$(cd "$root" 2>/dev/null && pwd -P)" || die "pane-relaunch: no such root for '$session'"
+    phys="$(git -C "$root" rev-parse --show-toplevel 2>/dev/null)" || phys="$root"
+    phys="$(cd "$phys" 2>/dev/null && pwd -P)" || phys="$root"
+    # A spawn-created session carries FORGE_INITIATIVE (cmd_spawn new-session -e) and was populated
+    # with forge-start's FORGE_ROLE prefixes; a plain forge-start session was not. Captured first,
+    # never piped into grep -q (pipefail + an early grep exit races the writer).
+    initiative="$("$FORGE_TMUX_BIN" show-environment -t "$session" FORGE_INITIATIVE 2>/dev/null || true)"
+    if [ -n "$(printf '%s\n' "$initiative" | sed -n 's/^FORGE_INITIATIVE=//p')" ]; then populate=1; fi
+    line="$(_relaunch_line "$pane" "$phys" "$session" "$populate")"
+    if [ "$print_only" = 1 ]; then printf '%s\n' "$line"; return 0; fi
+    # Pane 0 is the orchestrator seat; a variable target, never a literal pane-0 target
+    # (forge-bridge alias-self-test refuses raw pane targets in bin/forge).
+    provider="$("$FORGE_TMUX_BIN" display-message -p -t "$session:0.$orch_idx" '#{@forge-provider}' 2>/dev/null)" \
+        || die "pane-relaunch: REFUSED — could not read the route of $session (pane 0 unreadable)"
+    [ -z "$provider" ] || die "pane-relaunch: REFUSED — $session is on the qualified orchestrator route (pane 0 runs a qualified $provider orchestrator); forge relaunches only legacy-route panes. Stop the session and start it again to relaunch its panes."
+    if [ -n "${TMUX_PANE:-}" ] && [ "$("$FORGE_TMUX_BIN" display-message -p -t "$session:0.$pane" '#{pane_id}' 2>/dev/null || true)" = "$TMUX_PANE" ]; then
+        die "pane-relaunch: REFUSED — $session pane $pane is the pane this command runs in"
+    fi
+    reasons="$(FORGE_TMUX_BIN="$FORGE_TMUX_BIN" FORGE_BRIDGE_BIN="$FORGE_BRIDGE_BIN" \
+        python3 "$(_toolkit_root)/lib/forge_pane_probe.py" in-flight --session "$session" --root "$root" --pane "$pane" 2>&1)" \
+        || die "pane-relaunch: REFUSED — pane $pane of $session has work in flight: $(printf '%s' "$reasons" | tr '\n' ';')"
+    "$FORGE_TMUX_BIN" respawn-pane -k -t "$session:0.$pane" -c "$root" || die "pane-relaunch: respawn-pane failed for $session pane $pane"
+    "$FORGE_TMUX_BIN" send-keys -t "$session:0.$pane" "$line" Enter || die "pane-relaunch: could not type the launch line into $session pane $pane"
+    echo "RELAUNCHED @$session pane $pane: $line"
+    local t="${FORGE_SPAWN_READY_TIMEOUT_S:-60}"
+    case "$t" in ''|*[!0-9]*) t=60 ;; esac
+    ( cmd_panes_ready --session "$session" --root "$root" --route legacy --pane "$pane" --record --timeout "$t" ) || true
+}
+
+# forge cli-drift [--all] [--session S] [--json] — step 20. The step 15 probe by hand: per forge
+# pane, running vs installed version and stale / unmanaged / drift / ok. Claude panes are drift
+# only, never stale while their file exists. Read-only; writes no records.
+cmd_cli_drift() {
+    FORGE_TMUX_BIN="$FORGE_TMUX_BIN" python3 "$(_toolkit_root)/lib/forge_pane_probe.py" drift "$@"
 }
 
 cmd_gc() {
@@ -3897,9 +4044,51 @@ if contained and not version_known:
     else:
         print('version_admitted_by=none')
         print(f'NOTICE codex {version} is unrecorded and unknown_version_policy=refuse.')
+# headless-start-update-prompts step 3: the pending-update fact doctor already carries.
+# `true` only when `latest version` and codexVersion both parse as integer tuples and the
+# former is greater; a missing row, a pre-release suffix or anything malformed is `unknown`.
+# Never matches the English status string and never feeds launch_ready.
+upd=(rows.get('updates.status') or {}).get('details') or {}
+if not isinstance(upd,dict): upd={}
+def _vt(s):
+    parts=str(s or '').strip().split('.')
+    return tuple(int(p) for p in parts) if all(p.isascii() and p.isdigit() for p in parts) else None
+_latest=' '.join(str(upd.get('latest version') or '').split())
+_lt,_it=_vt(_latest),_vt(version)
+print('update_available=' + ('unknown' if _lt is None or _it is None else str(_lt>_it).lower()))
+print(f'update_latest={_latest}')
+print('update_action=' + ' '.join(str(upd.get('update action') or '').split()))
 print(f'contained_ready={str(contained).lower()}')
 print(f'launch_ready={str(contained and admitted).lower()}')
 PY
+}
+
+# headless-start-update-prompts step 4 (ruling 1: report the pending update, never take it).
+#   true    (re)write this session's codex-update-available record (temp file + rename, so two
+#           panes in the same second leave one valid record)
+#   false   the update was taken or none is pending: remove the record for EVERY session at this
+#           root (review M1 — the record is per session)
+#   unknown leave whatever is there
+# The invalidation count is panes stamped @forge-worker=codex-* OR @forge-provider=codex
+# (pane-0 Codex orchestrators, review M3), across every tmux session [MEDIUM].
+# Best-effort: nothing here may block or fail a launch.
+_codex_update_record() {   # _codex_update_record <root> <session> <codex-doctor output>
+    local root="$1" session="$2" ready="$3" avail latest action installed counts n m detail extra
+    avail="$(printf '%s\n' "$ready" | sed -n 's/^update_available=//p')"
+    case "$avail" in
+        true) ;;
+        false) rm -f "$root"/.dev/attention/spawn-*-codex-update-available.json 2>/dev/null || true; return 0 ;;
+        *) return 0 ;;
+    esac
+    latest="$(printf '%s\n' "$ready" | sed -n 's/^update_latest=//p')"
+    action="$(printf '%s\n' "$ready" | sed -n 's/^update_action=//p')"
+    installed="$(printf '%s\n' "$ready" | sed -n 's/^codex_version=//p')"
+    counts="$("$FORGE_TMUX_BIN" list-panes -a -F '#{session_name}|#{@forge-worker}|#{@forge-provider}' 2>/dev/null \
+        | awk -F'|' '$2 ~ /^codex-/ || $3 == "codex" { n++; s[$1] = 1 } END { m = 0; for (k in s) m++; printf "%d %d", n, m }')" || counts="0 0"
+    n="${counts% *}"; m="${counts#* }"
+    detail="Codex $latest is available (installed $installed). Forge-launched Codex skips the update screen; take the update once, host-wide, from a shell outside every forge pane: ${action:-see forge codex-doctor}. Do not update from inside a pane. Updating replaces the binary under $n running Codex pane(s) in $m session(s); each keeps running the deleted binary until it is relaunched. Afterwards every start on a qualified Codex-orchestrator root refuses with PROVIDER_VERSION_CHANGED until that root is re-qualified; the same applies to a qualified Claude orchestrator after Claude's background update."
+    extra="$(python3 -c 'import json,sys; print(json.dumps({"installed": sys.argv[1], "latest": sys.argv[2], "action": sys.argv[3]}))' "$installed" "$latest" "$action" 2>/dev/null)" || extra=""
+    spawn_state_event "$root" "$session" "codex-update-available" "$detail" "$extra"
 }
 
 cmd_codex_launch() {
@@ -3914,7 +4103,7 @@ cmd_codex_launch() {
     toolkit="$(_toolkit_root)"; runtime="$toolkit/config/codex-forge-runtime.json"
     bin="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["codex"]["binary"])' "$runtime")"
     if [ "$print_only" -eq 1 ]; then
-        printf '%s -C %s --strict-config --sandbox workspace-write --ask-for-approval never -c sandbox_workspace_write.network_access=false -c sandbox_workspace_write.writable_roots=[] -m gpt-6.2-sol -c model_reasoning_effort=%s -c service_tier=fast\n' "$bin" "$root" "$effort"
+        printf '%s -C %s --strict-config --sandbox workspace-write --ask-for-approval never -c sandbox_workspace_write.network_access=false -c sandbox_workspace_write.writable_roots=[] -c check_for_update_on_startup=false -m gpt-6.2-sol -c model_reasoning_effort=%s -c service_tier=fast\n' "$bin" "$root" "$effort"
         return 0
     fi
     local ready; ready="$(cmd_codex_doctor "$root")"; echo "$ready" | grep -q '^launch_ready=true$' || {
@@ -3938,10 +4127,12 @@ cmd_codex_launch() {
     elif [ -n "$session" ] && [ -n "$pane" ]; then
         tmux set-option -p -t "$session:.$pane" @forge-codex-admission "$_adm_tok" >/dev/null 2>&1 || true
     fi
+    # headless-start-update-prompts step 4: report a pending update on the board; never take it.
+    if [ -n "$session" ]; then _codex_update_record "$root" "$session" "$ready" || true; fi
     # The broker records the real Codex PID/argv immediately before it opens a
     # delivery. A pre-exec shell manifest would attest the wrong process.
     exec "$bin" -C "$root" --strict-config --sandbox workspace-write --ask-for-approval never \
-      -c sandbox_workspace_write.network_access=false -c 'sandbox_workspace_write.writable_roots=[]' \
+      -c sandbox_workspace_write.network_access=false -c 'sandbox_workspace_write.writable_roots=[]' -c check_for_update_on_startup=false \
       -m gpt-6.2-sol -c "model_reasoning_effort=$effort" -c service_tier=fast \
       -c 'tui.status_line=["model-with-reasoning","context-remaining","current-dir"]'
 }
@@ -4094,6 +4285,9 @@ PY
     recover)   shift; cmd_recover "$@" ;;
     end)       shift; exec /usr/bin/python3 -I "$(_toolkit_root)/lib/forge_end.py" "$@" ;;
     parked)    shift; cmd_parked "$@" ;;
-    -h|--help|help) sed -n '2,52p' "$0" | sed 's/^# \{0,1\}//' ;;
-    *) die "unknown verb '$1' (try: dispatch reply spawn ask asks preflight register worktree root-assets status board tasks gc recover end parked codex-broker web-contract-version)" ;;
+    panes-ready) shift; cmd_panes_ready "$@" ;;
+    pane-relaunch) shift; cmd_pane_relaunch "$@" ;;
+    cli-drift) shift; cmd_cli_drift "$@" ;;
+    -h|--help|help) sed -n '2,62p' "$0" | sed 's/^# \{0,1\}//' ;;
+    *) die "unknown verb '$1' (try: dispatch reply spawn ask asks preflight register worktree root-assets status board tasks gc recover end parked panes-ready pane-relaunch cli-drift codex-broker web-contract-version)" ;;
 esac

@@ -402,6 +402,7 @@ def test_finalize_ready_and_deferred_are_preserved():
          "forge: spawn — WARNING: forge-new has 1 panes after populate (expected 5).\n",
          "partial"),
         ("PLAN ATTACH session=forge-x root=/p/a billing=OK\n", "", "plan"),
+        ("SPAWNED @forge-new root=/p/a\n", "PANES-NOT-READY @forge-new 3:codex-a:unrecognised\n", "partial"),
     ],
 )
 def test_every_spawn_receipt_shape_is_recognised(out, err, expected):

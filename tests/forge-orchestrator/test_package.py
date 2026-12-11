@@ -254,6 +254,8 @@ class Package(unittest.TestCase):
         self.assertEqual(argv[argv.index("--sandbox") + 1], "danger-full-access")
         self.assertEqual(argv[argv.index("--ask-for-approval") + 1], "on-request")
         self.assertIn("allow_login_shell=false", argv)
+        # headless-start-update-prompts step 2: the packaged orchestrator never shows the update screen.
+        self.assertEqual(argv[argv.index("check_for_update_on_startup=false") - 1], "-c")
         self.assertIn("skip_host_skill_discovery", argv)
         hook_arg = next(arg for arg in argv if arg.startswith("hooks="))
         self.assertEqual(tomllib.loads(hook_arg), json.loads(Path(receipt["attention_hooks"]).read_text()))

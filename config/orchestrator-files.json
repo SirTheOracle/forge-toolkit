@@ -118,6 +118,8 @@
     "lib/forge_git_entry.py",
     "lib/forge_install.py",
     "lib/forge_orchestrator.py",
+    "lib/forge_panes.py",
+    "lib/forge_pane_probe.py",
     "lib/forge_python_entry.py",
     "lib/forge_runtime.py",
     "lib/forge_native.py",

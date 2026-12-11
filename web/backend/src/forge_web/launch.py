@@ -56,8 +56,13 @@ HEAD_SHOW_REF = "[git show-ref]"
 HEAD_ENSURE = "[forge worktree ensure]"
 HEAD_SPAWN = "[forge spawn]"
 
-PARTIAL_MARKERS = ("on_spawn FAILED", "panes after populate", "stamp missing")
+PARTIAL_MARKERS = ("on_spawn FAILED", "panes after populate", "stamp missing", "PANES-NOT-READY")
 NOT_CARRIED = "were not carried into the worktree"
+#: headless-start-update-prompts step 12: bin/forge cmd_spawn prints this to stderr when a pane
+#: did not reach its input prompt, on the legacy AND the qualified route (step 10a).
+_PANES_NOT_READY = re.compile(r"^PANES-NOT-READY @\S+((?: \d+:[A-Za-z0-9_-]+:[a-z]+)+)\s*$", re.M)
+#: Shown on the running receipt while forge spawn waits up to its settle timeout (review M7).
+CHECKING_PANES = "Starting the session, then checking panes… (each pane must reach its input prompt)"
 
 
 @dataclass(frozen=True)
@@ -221,6 +226,17 @@ def classify_spawn(stdout: str, stderr: str, name: str) -> str:
     if "ENSURE @" in stdout:
         return "refused_reuse"
     return "not_started"
+
+
+def panes_not_ready_summary(stdout: str, stderr: str, name: str) -> str | None:
+    """The step 12 summary when forge spawn printed PANES-NOT-READY, else None."""
+    match = _PANES_NOT_READY.search("%s\n%s" % (stdout, stderr))
+    if not match:
+        return None
+    panes = [token.split(":") for token in match.group(1).split()]
+    listed = ", ".join("%s (%s)" % (worker, state) for _idx, worker, state in panes)
+    return ("Started %s, but %d pane(s) are not at their input prompt: %s. Their screens are on the "
+            "board. Do not start it again." % (name, len(panes), listed))
 
 
 def host_json_result(stdout: str) -> bool:
@@ -445,8 +461,9 @@ async def launch(runner, spec: LaunchSpec) -> LaunchResult:
         return exited((summary + " " + report).strip(), rc)
     if outcome == "partial":
         comps.update(spawn_result="partial", launch_session=name, launch_root=real_wt)
-        summary = ("Session %s is alive but its panes did not finish starting. Do not start it "
-                   "again; open it." % name)
+        summary = panes_not_ready_summary(out, err, name) or (
+            "Session %s is alive but its panes did not finish starting. Do not start it "
+            "again; open it." % name)
         return exited((summary + " " + report).strip(), rc)
     if outcome == "refused_reuse":
         comps.update(spawn_result="refused_reuse")
@@ -475,6 +492,7 @@ async def run(runner, plan, receipt) -> None:
 
     from .models import OperationState, OutcomeComponents
 
+    receipt.summary = CHECKING_PANES
     result = await launch(runner, plan.launch)
     receipt.rc = result.rc
     receipt.stdout = result.stdout

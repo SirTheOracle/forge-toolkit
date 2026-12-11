@@ -519,3 +519,61 @@ def test_classify_spawn():
     assert classify_spawn("SPAWNED @c\n", "forge: spawn — WARNING: c has 1 panes after populate\n", "c") == "partial"
     assert classify_spawn("ENSURE @x (raced; now active at /w) — no-op\n", "", "c") == "refused_reuse"
     assert classify_spawn("", "die\n", "c") == "not_started"
+
+
+# ── headless-start-update-prompts step 12 ────────────────────────────────────
+
+
+def test_classify_spawn_panes_not_ready_marker_is_partial_on_both_routes():
+    assert classify_spawn("SPAWNED @c root=/w\n", "PANES-NOT-READY @c 3:codex-a:exited\n", "c") == "partial"
+    assert classify_spawn('{"session": "c"}\n', "PANES-NOT-READY @c 3:codex-a:exited\n", "c") == "partial"
+
+
+def test_panes_not_ready_summary_names_each_pane_and_state():
+    err = "PANES-NOT-READY @c 3:codex-a:unrecognised 4:codex-b:exited\n  pane 3 codex-a (unrecognised): x\n"
+    assert launch_module.panes_not_ready_summary("", err, "c") == (
+        "Started c, but 2 pane(s) are not at their input prompt: codex-a (unrecognised), codex-b (exited). "
+        "Their screens are on the board. Do not start it again.")
+    assert launch_module.panes_not_ready_summary("SPAWNED @c\n", "", "c") is None
+
+
+async def test_panes_not_ready_marker_is_partial_and_names_the_panes(world):
+    world["sim"].spawn_reply = lambda name, root: (
+        0, "SPAWNED @%s root=%s (stamps set; board via forge-watch)\n" % (name, root),
+        "PANES-NOT-READY @%s 3:codex-a:unrecognised 4:codex-b:exited\n"
+        "  pane 3 codex-a (unrecognised): Update available\n" % name)
+    result = await world["go"]()
+    assert result.rc == 0 and result.components["spawn_result"] == "partial"
+    assert result.components["launch_session"] == "alpha-1"
+    assert result.summary.startswith("Started alpha-1, but 2 pane(s) are not at their input prompt: "
+                                     "codex-a (unrecognised), codex-b (exited). Their screens are on the board. "
+                                     "Do not start it again.")
+    assert "open it" not in result.summary
+
+
+async def test_qualified_json_with_marker_is_partial_not_unconfirmed(world):
+    world["sim"].spawn_reply = lambda name, root: (
+        0, '{"admission": "verified", "role": "orchestrator", "session": "%s"}\n' % name,
+        "PANES-NOT-READY @%s 3:codex-a:unrecognised\n" % name)
+    result = await world["go"]()
+    assert result.components["spawn_result"] == "partial"
+    assert "could not be confirmed" not in result.summary and not result.uncertainty
+    assert result.summary.startswith("Started alpha-1, but 1 pane(s) are not at their input prompt: "
+                                     "codex-a (unrecognised).")
+
+
+async def test_the_running_receipt_says_checking_panes(monkeypatch):
+    from types import SimpleNamespace
+
+    seen = {}
+    receipt = SimpleNamespace(summary="Running spawn", rc=None, stdout="", stderr="", truncated_output=False,
+                              uncertainty="", components=None, state=None, finished_at=None)
+
+    async def fake_launch(runner, spec):
+        seen["summary"] = receipt.summary
+        return launch_module.LaunchResult(state="exited", summary="done", rc=0)
+
+    monkeypatch.setattr(launch_module, "launch", fake_launch)
+    await launch_module.run(object(), SimpleNamespace(launch=None), receipt)
+    assert seen["summary"] == launch_module.CHECKING_PANES and "checking panes" in seen["summary"].lower()
+    assert receipt.summary == "done"
