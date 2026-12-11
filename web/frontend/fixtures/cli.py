@@ -150,6 +150,86 @@ if name == 'tmux':
     raise SystemExit
 with (BASE/'stub.log').open('a') as handle:
     handle.write('\t'.join([name, *args])+'\n')
+if args[:1] == ['end']:
+    # Emulates lib/forge_end.py's `--dry-run`/real/`--finish` JSON contracts (schemas
+    # forge-end-preview/1 and forge-end/1) well enough for a real click-through: facts and
+    # will_close are read from the SAME fixture state `spawn` seeds (an open ask, an open
+    # forge-log entry), so no extra setup is needed by a spec beyond resetFixture().
+    if args[1:2] == ['--finish']:
+        end_id = args[2]; reports = state.get('end_reports', {}); report = reports.get(end_id)
+        if report is None:
+            print(json.dumps({'reason': 'identity_unverifiable', 'detail': 'unknown end id'}), file=sys.stderr)
+            raise SystemExit(3)
+        print(json.dumps(report)); raise SystemExit
+    sess_name = args[1]
+    s = next((row for row in state['sessions'] if row['name'] == sess_name), None)
+    if (s is None or value('--expected-session-id') != s['id']
+            or value('--expected-incarnation') != str(s['created'])):
+        print(json.dumps({'reason': 'identity_unverifiable', 'detail': 'fixture identity mismatch'}), file=sys.stderr)
+        raise SystemExit(3)
+    root = Path(s['root']); dev = root/'.dev'; att = dev/'attention'
+    asks = []
+    if att.exists():
+        for f in sorted(att.glob('ask-*.json')):
+            try: rec = json.loads(f.read_text())
+            except (OSError, ValueError): continue
+            if rec.get('session') == sess_name and 'closed' not in rec: asks.append(rec)
+    log_path = dev/'proposals'/s['slug']/'forge-log.yml'; pending = []
+    if log_path.exists():
+        log_data = yaml.safe_load(log_path.read_text()) or {}
+        for entry in log_data.get('entries') or []:
+            if entry.get('response') is None and entry.get('session') == sess_name:
+                pending.append({'kind': 'parked' if entry.get('parked_at') else 'running', 'slug': s['slug'],
+                                 'stage': entry.get('stage', 'coding'), 'worker': entry.get('to', 'codex-a'),
+                                 'parked_reason': None, 'uncommitted': False})
+    will_close = pending + asks
+    fact = lambda s_, d: {'state': s_, 'detail': d}
+    facts = {
+        'pipeline_running': fact('yes' if (dev/f'forge-context.{sess_name}.yml').exists() else 'no', ''),
+        'worker_mid_stage': fact('yes' if any(r.get('kind') == 'running' for r in pending) else 'no', f'count={len(pending)}'),
+        'open_questions': fact('yes' if asks else 'no', f'count={len(asks)}'),
+        'infra_lock_held': fact('no', 'NOT_HELD'),
+        'uncommitted_changes': fact('no', '0 changed or untracked paths'),
+        'dev_tracked': fact('no', ''),
+        'parked_or_blocked': fact('yes' if any(r.get('kind') == 'parked' for r in pending) else 'no', f'count={len(pending)}'),
+    }
+    if '--dry-run' in args:
+        print(json.dumps({'schema': 'forge-end-preview/1', 'facts': facts, 'will_close': will_close,
+                           'kept': ['worktree', 'branch', 'uncommitted files', 'untracked files', 'stashes',
+                                    'proposals', 'QA artifacts', 'logs']}))
+        raise SystemExit
+    for rec in asks:
+        src = att/(rec['ask_id']+'.json')
+        if src.exists():
+            archive_dir = att/'archive'; archive_dir.mkdir(parents=True, exist_ok=True)
+            src.rename(archive_dir/src.name)
+    if log_path.exists():
+        log_data = yaml.safe_load(log_path.read_text()) or {}
+        for entry in log_data.get('entries') or []:
+            if entry.get('response') is None and entry.get('session') == sess_name:
+                entry['response'] = 'FORGE_SUPERSEDED'
+        log_path.write_text(yaml.safe_dump(log_data))
+    ctx = dev/f'forge-context.{sess_name}.yml'
+    if ctx.exists(): ctx.unlink()
+    end_id = 'end-'+uuid.uuid4().hex[:10]
+    components = {
+        'identity': {'state': 'done', 'detail': 'matched'},
+        'worktree': {'state': 'kept', 'detail': str(root)},
+        'tmux': {'state': 'done', 'detail': 'absent after kill rc=0'},
+        'processes': {'state': 'done', 'detail': 'members=0 term=0 kill=0'},
+        'deliveries': {'state': 'nothing', 'detail': 'count=0'},
+        'broker': {'state': 'nothing', 'detail': 'not live at step 0'},
+        'infra_lock': {'state': 'nothing', 'detail': 'NOT_HELD'},
+        'pending_work': {'state': 'done' if pending else 'nothing', 'detail': f'count={len(pending)}'},
+        'attention': {'state': 'nothing', 'detail': 'count=0'},
+        'session_files': {'state': 'nothing', 'detail': 'count=0'},
+        'verify': {'state': 'done', 'detail': 'recover dry-run empty'},
+    }
+    report = {'end_id': end_id, 'components': components, 'closed': will_close}
+    state.setdefault('end_reports', {})[end_id] = report
+    state['sessions'] = [row for row in state['sessions'] if row['name'] != sess_name]
+    save(state)
+    print(json.dumps(report)); raise SystemExit
 if args[:2] == ['board', '--json']:
     if state.get('board_busy'):
         print(json.dumps({'schema': 'cc-board/1', 'busy': True, 'unavailable_reason': 'state_lock_busy'}))

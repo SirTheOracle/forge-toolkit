@@ -66,6 +66,20 @@ it("a refreshed token requires a second explicit press",()=>{
  expect(confirm).toHaveBeenCalledTimes(1); expect(screen.getByText("Facts changed")).toBeVisible();
  fireEvent.click(screen.getByRole("button",{name:"End session x"})); expect(confirm).toHaveBeenLastCalledWith("b".repeat(32));
 });
+it("a non-empty Will be closed list names the open question and the in-flight work, not a bare word",()=>{
+ const base={identity:{},facts:{},kept:[],notice:""};
+ const willClose=[
+  {ask_id:"ask-20991231T000000Z-aaaaaa",session:"x",slug:"release-hotfix",stage:"coding",worker:"claude-sonnet",question_snippet:"should we vendor the patch?"},
+  {kind:"running",slug:"release-hotfix",stage:"coding",worker:"claude-sonnet",parked_reason:null,uncommitted:false},
+  {kind:"parked",slug:"other-slug",stage:"qa",worker:"codex-a",parked_reason:"waiting",uncommitted:true},
+ ];
+ render(<EndSession name="x" root="/r" preview={{...base,preview_token:"a".repeat(32),will_close:willClose} as never} loading={false} message="" disabled={false} onConfirm={()=>undefined} onCancel={()=>undefined}/>);
+ const items=screen.getAllByRole("listitem").map(li=>li.textContent);
+ expect(items).toContain("Open question on release-hotfix/coding from claude-sonnet: should we vendor the patch?");
+ expect(items).toContain("Running — release-hotfix/coding — worker claude-sonnet");
+ expect(items).toContain("Parked — other-slug/qa — worker codex-a");
+ expect(items).not.toContain("runtime item"); expect(items).not.toContain("running"); expect(items).not.toContain("parked");
+});
 it.each([
  ["partial","done","failed","Session x ended — cleanup incomplete","Finish cleanup"],
  ["not_ended","failed","done","Session x was not ended","Dismiss"],
