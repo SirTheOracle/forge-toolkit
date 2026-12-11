@@ -230,6 +230,37 @@ svg.lucide.fi-project-icon { color: var(--project, var(--muted)); }
 .activity-completed.is-complete > svg.lucide { color: var(--green); }
 .activity-needs.is-needed, .activity-needs.is-needed .activity-aux-label { color: var(--warn); }
 .activity-more, .activity-route { color: var(--muted); }
+/* Thinking: the orchestrator's turn is open and nothing is running yet. The only motion in the
+ * banner: three dots pulsing in turn, and a ring leaving the orb. Working (a command, an agent, a
+ * worker wait) stays still, so the two never read alike. Colours are the work signal's own. */
+.thinking-dots { display: inline-flex; align-items: center; gap: 4px; }
+.thinking-dots i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; opacity: .3;
+  animation: thinking-dot 1.4s ease-in-out infinite; }
+.thinking-dots i:nth-child(2) { animation-delay: .18s; }
+.thinking-dots i:nth-child(3) { animation-delay: .36s; }
+@keyframes thinking-dot {
+  0%, 60%, 100% { opacity: .3; transform: translateY(0); }
+  30% { opacity: 1; transform: translateY(-3px); }
+}
+.activity-orb .thinking-dots i { width: 6px; height: 6px; }
+.activity-banner[data-thinking] .activity-orb { position: relative; }
+.activity-banner[data-thinking] .activity-orb::after { content: ""; position: absolute; inset: -1px; border-radius: inherit;
+  border: 1px solid var(--signal); opacity: 0; animation: thinking-ring 2.1s ease-out infinite; pointer-events: none; }
+@keyframes thinking-ring {
+  0% { opacity: .55; transform: scale(1); }
+  100% { opacity: 0; transform: scale(1.32); }
+}
+.thinking-row { display: flex; flex-direction: column; gap: 6px; max-width: 86%; }
+.thinking-row p { margin: 0; }
+.thinking-bubble { display: inline-flex; align-self: flex-start; align-items: center; gap: 9px; padding: 7px 11px;
+  border: 1px solid var(--accentLine); border-radius: 8px 8px 8px 2px; background: var(--accentBg);
+  color: var(--accent); font-size: var(--fs-13); font-weight: 550; font-variant-numeric: tabular-nums; }
+@media (prefers-reduced-motion: reduce) {
+  .thinking-dots i { animation: none; opacity: .3; transform: none; }
+  .thinking-dots i:nth-child(2) { opacity: .6; }
+  .thinking-dots i:nth-child(3) { opacity: 1; }
+  .activity-banner[data-thinking] .activity-orb::after { animation: none; opacity: .4; transform: none; inset: -4px; }
+}
 /* Context used: one compact line, the per-pane meters on demand (a native disclosure) */
 .context-disclosure { min-width: 0; border: 1px solid var(--line); border-radius: 6px; font-size: var(--fs-12); }
 .context-summary { position: relative; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
