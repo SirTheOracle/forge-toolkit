@@ -288,6 +288,15 @@ svg.lucide.fi-project-icon { color: var(--project, var(--muted)); }
 .rich code { font-size: .86em; background: var(--bg); border-radius: 4px; padding: 1px 4px; }
 .rich-code { font-size: var(--fs-12); line-height: 1.45; white-space: pre; overflow-x: auto; max-height: 22rem;
   border-radius: var(--r-8); margin: 8px 0; }
+/* cc-clickable-links: a <button> that looks like an inline link; it wraps long paths/URLs. */
+.rich-link { display: inline; background: none; border: 0; padding: 0; margin: 0; min-height: 0; font: inherit;
+  color: var(--accent); text-decoration: underline; text-underline-offset: 2px; text-align: inherit;
+  overflow-wrap: anywhere; cursor: pointer; }
+.rich-link:hover { text-decoration-thickness: 2px; }
+.rich-link[aria-busy="true"] { cursor: progress; opacity: .7; }
+.rich-link code { color: inherit; }
+.rich-link-problem { margin-left: 6px; color: var(--danger); font-size: var(--fs-12); }
+.rich-link-note { margin-left: 6px; color: var(--muted); font-size: var(--fs-12); }
 
 /* docked composer: the tray and the outcome card are allowed to shrink (and scroll inside
  * themselves); the composer (reply box + Send) never does, so it is always fully in view even
