@@ -78,6 +78,38 @@ for (const scheme of ["dark", "light"] as const) {
     });
 }
 
+// command-center-end-session round 4, E1: "Pause pipeline" and "End session" keep their full
+// labels in the header at every viewport (C4). Below 1200px "Save as project" moves into Details,
+// so at 1024 the header buttons stay on one row; from 1200px up the header is unchanged.
+for (const scheme of ["dark", "light"] as const) {
+  for (const [width, height] of [[1440, 900], [1024, 700], [800, 900], [390, 844]] as const) {
+    test(`E1: the header keeps Pause pipeline and End session; Save as project moves into Details below 1200px (${scheme}, ${width}x${height})`,
+      async ({ page }, info) => {
+        await page.emulateMedia({ colorScheme: scheme });
+        await page.setViewportSize({ width, height });
+        await open(page);
+        const head = page.locator(".session-head");
+        await expect(head.getByRole("button", { name: "Pause pipeline", exact: true })).toBeVisible();
+        await expect(head.getByRole("button", { name: "End session", exact: true })).toBeVisible();
+        const headSave = head.getByRole("button", { name: "Save as project" });
+        if (width >= 1200) {
+          await expect(headSave).toBeVisible();
+        } else {
+          await expect(headSave).toBeHidden();
+          await head.getByRole("button", { name: "Details" }).click();
+          await expect(page.getByRole("region", { name: "Details" }).getByRole("button", { name: "Save as project" })).toBeVisible();
+          await head.getByRole("button", { name: "Details" }).click();
+        }
+        if (width >= 1024) {
+          const tops = await head.locator(".session-actions button").evaluateAll((els) =>
+            els.filter((el) => (el as HTMLElement).offsetParent !== null).map((el) => Math.round(el.getBoundingClientRect().top)));
+          expect(new Set(tops).size).toBe(1);                                      // one row, no wrap
+        }
+        await page.screenshot({ path: info.outputPath(`header-${scheme}-${width}.png`) });
+      });
+  }
+}
+
 test("acceptance 1: a queued message and a completed verify stage are legible at once", async ({ page }) => {
   // The seeded ask is an owed obligation and would outrank Queued (Waiting for you): archive it.
   removeAsk("alpha");

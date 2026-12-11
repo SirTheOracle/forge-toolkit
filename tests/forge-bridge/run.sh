@@ -243,6 +243,11 @@ rm -f "$rootD/.dev/.forge-session"
 #         pending` — and NOT on the read line's shape, because `_parked_pending_select`
 #         carries a byte-identical read line and MUST keep failing if its own marker is
 #         ever removed. Check (a) runs first, so a marked site can never fall through here.
+#     (e) the cmd_supersede_dead ownership test (command-center-end-session). It decides
+#         which open rows a PROVEN-DEAD incarnation owns. A row whose session is empty or the
+#         `unknown` sentinel is never owned there (it is reported `LEFT owner-unknown`), so it
+#         is strict by design and must not be normalised. Keyed on the literal
+#         `supersede-dead ownership is strict equality` within six lines of the read.
 #   Anything else FAILS, naming the bin/forge-bridge line. A row is bound to `e` or
 #   `entry` at every site; `hdr.get` / `cb.get` / `doc.get` / `d.get` / `h.get` / `r.get`
 #   read callback headers, journal docs and lock holders — not rows — and are out of
@@ -256,12 +261,13 @@ for _sl_n in $(grep -nE "(^|[^A-Za-z0-9_])(e|entry)\.get\([\"']session[\"']" "$B
     printf '%s\n' "$_sl_src" | grep -qF "str(e.get('session') or '') and " && continue               # (c) listed exclusion
     sed -n "${_sl_n},$((_sl_n+2))p" "$BRIDGE" | grep -q '# LEGACY-SENTINEL' && continue              # (a) normalised
     sed -n "${_sl_n},$((_sl_n+10))p" "$BRIDGE" | grep -qF 'supersede is restricted to one owned open pending' && continue  # (d) _sup_pendings
+    sed -n "${_sl_n},$((_sl_n+6))p" "$BRIDGE" | grep -qF 'supersede-dead ownership is strict equality' && continue  # (e) cmd_supersede_dead
     _sl_unclassified="$_sl_unclassified $_sl_n"
 done
 if [ "$_sl_norm" = 11 ] && [ "$_sl_bind" = 5 ] && [ -z "$_sl_unclassified" ]; then
-    ok "T-SESSION-LOCKSTEP every row-session reader is normalised, a binder, or one of the two listed exclusions (11 markers / 5 binders)"
+    ok "T-SESSION-LOCKSTEP every row-session reader is normalised, a binder, or one of the three listed exclusions (11 markers / 5 binders)"
 else
-    bad "T-SESSION-LOCKSTEP normalisers=$_sl_norm (want 11) binders=$_sl_bind (want 5) UNCLASSIFIED readers at bin/forge-bridge lines:${_sl_unclassified:- none}. The classes are NOT interchangeable: legacy-permissive READERS must treat 'unknown' as empty (cmd_log stamps it); the 5 callback BINDERS bind one callback to one pending by strict equality and must NEVER be normalised. Added a reader? Mark its normalisation '# LEGACY-SENTINEL' and bump 11. Added a binder? Bump 5. Deliberately excluding a site? Add it to class (c)/(d) above WITH a comment saying why. Do not 'fix them all'."
+    bad "T-SESSION-LOCKSTEP normalisers=$_sl_norm (want 11) binders=$_sl_bind (want 5) UNCLASSIFIED readers at bin/forge-bridge lines:${_sl_unclassified:- none}. The classes are NOT interchangeable: legacy-permissive READERS must treat 'unknown' as empty (cmd_log stamps it); the 5 callback BINDERS bind one callback to one pending by strict equality and must NEVER be normalised. Added a reader? Mark its normalisation '# LEGACY-SENTINEL' and bump 11. Added a binder? Bump 5. Deliberately excluding a site? Add it to class (c)/(d)/(e) above WITH a comment saying why. Do not 'fix them all'."
 fi
 
 # ---- C2 · T-CWD-DOC: the withdrawn cwd-independence promise (source + help scan) ----

@@ -44,6 +44,14 @@ class TmuxLocaleTests(unittest.TestCase):
         host = (ROOT / "bin/forge-orchestrator-host").read_text()
         self.assertIn('argv = [self.binary, "-u"]', host)
 
+    def test_forge_end_tmux_calls_pass_dash_u(self):
+        # `forge end` runs tmux through its pinned binary (b.tmux), which the literal-"tmux"
+        # scan above cannot see; its identity probe splits on tab, so every call carries -u.
+        text = (ROOT / "lib/forge_end.py").read_text()
+        calls = re.findall(r"\[b\.tmux,(.{0,6})", text)
+        self.assertTrue(calls)
+        self.assertEqual([c for c in calls if not c.startswith('"-u"')], [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -114,6 +114,7 @@
     "digests/verify.txt",
     "lib/forge_ask.py",
     "lib/forge_assets.py",
+    "lib/forge_end.py",
     "lib/forge_git_entry.py",
     "lib/forge_install.py",
     "lib/forge_orchestrator.py",

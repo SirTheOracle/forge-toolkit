@@ -42,6 +42,10 @@ async function reset(empty: boolean) {
   for (const project of current.projects?.items ?? []) await fetch(`${api}/api/projects/${project.id}`,{method:"DELETE"});
   rmSync(resolve(FIXTURE,"fixture/.forge-worktrees"),{recursive:true,force:true});
   rmSync(resolve(FIXTURE,"fixture/.git/worktrees"),{recursive:true,force:true});
+  // V-1/V-2 e2e coverage: the fixture `end` command now writes a real forge-end/1 journal
+  // under $HOME/.local/state/forge/ends/ (helpers.ts's HOME, set in playwright.config.ts); a
+  // leftover journal from an earlier spec must not leak into this one's fleet snapshot.
+  rmSync(resolve(FIXTURE,"home/.local/state/forge/ends"),{recursive:true,force:true});
   for(const dir of ["attention/payloads","attention/archive","forge-tmp/callbacks"]) mkdirSync(resolve(dev,dir),{recursive:true});
   if (!empty) execFileSync(resolve(FIXTURE,"venv/bin/python3"),[resolve(FIXTURE,"bin/forge"),"spawn","--root",resolve(FIXTURE,"fixture"),"--name","forge-e2e"],{stdio:"pipe"});
   const state=JSON.parse(readFileSync(resolve(FIXTURE,"fixture-state.json"),"utf8"));
@@ -97,9 +101,23 @@ export async function addFixtureProject(page: Page) {
   await manager.getByRole("button", { name: "Close Manage projects" }).click();
   await expect(page.getByRole("navigation", { name: "Projects" }).getByRole("button", { name: "Show only fixture" })).toBeVisible();
 }
+// The test runner's own HOME (a real developer or CI account) is never the fixture's sandbox;
+// the backend under test only sees HOME=.e2e-checkout/home (scripts/e2e-server.mjs). Any fixture
+// CLI call that reads/writes a HOME-relative path (the `end` journal under
+// ~/.local/state/forge/ends) must run with this override too, or it leaks into, or reads from,
+// the real account's filesystem instead of the sandbox the backend is actually watching.
+const FIXTURE_ENV = { ...process.env, HOME: resolve(FIXTURE, "home") };
 /** Run the fixture CLI (never real Forge or tmux). */
 export function fixtureCli(...args: string[]) {
-  return execFileSync(resolve(FIXTURE, "venv/bin/python3"), [resolve(FIXTURE, "bin/cli.py"), ...args], { stdio: "pipe" }).toString();
+  return execFileSync(resolve(FIXTURE, "venv/bin/python3"), [resolve(FIXTURE, "bin/cli.py"), ...args],
+    { stdio: "pipe", env: FIXTURE_ENV }).toString();
+}
+/** Start the fixture CLI but do not wait for it: lets a test observe the window WHILE a
+ * `end_slow` run's journal is still mid-write, instead of only after it (execFileSync would
+ * block the test itself for the same sleep, defeating the point). */
+export async function fixtureCliAsync(...args: string[]) {
+  const { spawn } = await import("node:child_process");
+  spawn(resolve(FIXTURE, "venv/bin/python3"), [resolve(FIXTURE, "bin/cli.py"), ...args], { stdio: "ignore", env: FIXTURE_ENV });
 }
 /** Merge keys into the fixture state (same as acceptance.spec's alter()). */
 export function alterFixture(change: Record<string, unknown>) {

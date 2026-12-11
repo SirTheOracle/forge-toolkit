@@ -100,8 +100,8 @@ describe("Inbox", () => {
     show(makeFleet([makeCard("a"), makeCard("b")]), {}, {}, "b", onSelect, "all", { onStop, stopDisabled: () => false });
     expect(screen.getAllByRole("button", { name: /^Request stop for/ })).toHaveLength(1);
     const stop = screen.getByRole("button", { name: "Request stop for b" });
-    expect(stop).toHaveTextContent("Stop");
-    expect(stop).toHaveAttribute("title", expect.stringMatching(/does not kill tmux/));
+    expect(stop).toHaveTextContent("Stop pipeline");
+    expect(stop).toHaveAttribute("title", expect.stringMatching(/The session and its workers stay open/));
     fireEvent.click(stop);
     expect(onStop).toHaveBeenCalledWith("b");
     expect(onSelect).not.toHaveBeenCalled();

@@ -402,6 +402,9 @@ class FleetSnapshot(Strict):
     board: BoardFreshness
     sessions: list[SessionCard] = Field(default_factory=list)
     projects: ProjectsView = Field(default_factory=_projects_not_loaded)
+    ended: list["EndNotice"] = Field(default_factory=list)
+    ended_truncated: int = 0
+    ended_listing_incomplete: bool = False
 
 
 # ── orchestrator view (command-center-orchestrator-view, plan Step 4) ─────────
@@ -609,6 +612,57 @@ class DismissRequest(ActionEnvelope):
     ask_key: Handle
 
 
+class EndFact(Strict):
+    state: Literal["yes", "no", "unknown"]
+    detail: str = ""
+
+
+class EndTracking(Strict):
+    """Plan 3.6: what End will, or did, change under a tracked `.dev/`. `planned_paths` is what
+    the confirmation names ("these runtime files will change"); `changed_paths` is what the
+    notice names afterwards ("these runtime files changed")."""
+
+    mode: Literal["tracked", "ignored", "unknown"]
+    planned_paths: list[str] = Field(default_factory=list)
+    changed_paths: list[str] = Field(default_factory=list)
+
+
+class EndPreview(Strict):
+    preview_token: str
+    identity: dict[str, str]
+    facts: dict[str, EndFact]
+    will_close: list[dict[str, object]] = Field(default_factory=list)
+    kept: list[str] = Field(default_factory=list)
+    notice: str = ""
+    tracking: EndTracking | None = None
+
+
+class EndRequest(ActionEnvelope):
+    preview_token: str = Field(min_length=32, max_length=128)
+
+
+class EndComponent(Strict):
+    name: str
+    state: Literal["done", "nothing", "not_owned", "kept", "failed", "unknown", "pending"]
+    detail: str = ""
+
+
+class EndNotice(Strict):
+    end_id: str
+    end_key: Handle
+    name: str
+    root: str
+    finished_at: str | None = None
+    result: Literal["ended", "partial", "not_ended", "unknown", "refused"]
+    components: list[EndComponent] = Field(default_factory=list)
+    #: V2-1: is the forge_end.py/Finish process this journal names still alive, right now?
+    #: A backend fact (collector._process_running), not a frontend guess from component count.
+    running: bool = False
+    closed: list[dict[str, object]] = Field(default_factory=list)
+    next_start: dict[str, object] | None = None
+    tracking: EndTracking | None = None
+
+
 class ControlRequest(ActionEnvelope):
     """Pause / stop / clear context. No free text at all: the literal phrase is fixed server-side."""
 
@@ -766,6 +820,12 @@ class OutcomeComponents(Strict):
     source_untracked: int | None = None
     ack_outcome: str | None = None
     ack_applied_count: int | None = None
+    end_result: Literal["ended", "partial", "not_ended", "unknown", "refused"] | None = None
+    end_components: list[EndComponent] = Field(default_factory=list)
+    end_id: str | None = None
+    end_key: Handle | None = None
+    refusal_code: str | None = None
+    end_preview: EndPreview | None = None
     #: Only a delivery failure offers plain redispatch (plan §1).
     offers_redispatch: bool = False
 
@@ -825,8 +885,9 @@ class Problem(Strict):
     revision: int | None = None
     #: Populated on 409 object_changed so the UI can re-point the operator at the new object.
     current_object_key: Handle | None = None
+    end_preview: EndPreview | None = None
 
 
-# AckScope is referenced by SessionDetailView above; resolve that forward reference now that
-# every name in this module exists.
+# AckScope and EndNotice are referenced before their definitions.
 SessionDetailView.model_rebuild()
+FleetSnapshot.model_rebuild()

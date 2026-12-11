@@ -16,7 +16,7 @@ test("the conversation is shown by default, Details is collapsed, and the reply 
   await open(page);
   await expect(page.getByRole("heading", { name: /transcript/i })).toBeVisible();
   await expect(page.getByRole("button", { name: "Details", exact: true })).toHaveAttribute("aria-expanded", "false");
-  await expect(page.getByRole("button", { name: "Pause", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Pause pipeline", exact: true })).toBeVisible();
   await expect(page.getByLabel("message")).toBeVisible();
   await expect.poll(() => transcriptRequests.length).toBeGreaterThan(0);
   const loaded = transcriptRequests.length;
@@ -59,7 +59,9 @@ test("a terminal turn reports Working, then its reply becomes the latest update"
   // open, fresh turn still reads Working, with the ask listed; once the turn completes the ask is
   // the headline again.
   fixtureCli("turn-start", "--name", "forge-e2e", "--text", "typed directly in pane 0");
-  await expect(banner(page).getByText("Working", { exact: true })).toBeVisible({ timeout: 15_000 });
+  // The state is Working; with nothing running yet in the turn its label may read "Thinking".
+  await expect(banner(page)).toHaveAttribute("data-state", "working", { timeout: 15_000 });
+  await expect(banner(page).locator(".activity-label")).toHaveText(/^(Working|Thinking)$/);
   await expect(banner(page).locator(".activity-needs")).toContainText("Choose a path");  // working alongside an open ask: both signals
   // The standing ask keeps the row under "Needs you" whatever the turn state.
   await expect(page.locator('.fi-row[data-group="needs"]').getByRole("button", { name: /^forge-e2e/ })).toBeVisible();
@@ -116,7 +118,7 @@ test("the transcript route never runs a subprocess", async ({ page }) => {
 
 test("Pause is in the header, Stop on the selected row, and Details holds the diagnostics", async ({ page }) => {
   await open(page);
-  await expect(page.locator(".session-head").getByRole("button", { name: "Pause", exact: true })).toBeVisible();
+  await expect(page.locator(".session-head").getByRole("button", { name: "Pause pipeline", exact: true })).toBeVisible();
   await expect(page.getByRole("listitem").filter({ has: page.getByRole("button", { name: /^forge-e2e/ }) })
     .getByRole("button", { name: "Request stop for forge-e2e" })).toBeVisible();
   await expandDiagnostics(page);

@@ -38,7 +38,8 @@ interface Props {
 
 const ACTION_LABEL: Record<string, string> = {
   message: "Message", answer: "Answer", dismiss: "Dismiss", park: "Park", resolve: "Resolve", ack: "Acknowledge",
-  pause: "Pause request", stop: "Stop request", clear: "Clear context", spawn: "New session",
+  pause: "Pause pipeline request", stop: "Stop pipeline request", clear: "Clear context",
+  spawn: "New session", end: "End session", finish: "Finish cleanup",
 };
 
 /** The result of one action: a one-line verdict, the server's sentence, and the raw record
@@ -48,7 +49,8 @@ export function Receipt({ receipt }: { receipt: OperationReceipt }) {
   const busy = receipt.state === "queued" || receipt.state === "running";
   const clean = receipt.state === "exited" && receipt.rc === 0 && c.delivered !== false
     && c.cleanup !== "failed" && !c.offers_redispatch && !receipt.uncertainty
-    && c.spawn_result !== "refused_reuse";
+    && c.spawn_result !== "refused_reuse"
+    && (!["end", "finish"].includes(receipt.action) || c.end_result === "ended");
   const tone = busy ? "busy" : clean ? "ok" : "warn";
   const label = ACTION_LABEL[receipt.action] ?? receipt.action;
   const verdict = busy ? "in progress…"
@@ -249,9 +251,9 @@ export default function ActionCards(props: Props) {
       <div className="card">
         <h3>Control</h3>
         <p className="provenance">
-          Pause and Stop, in the session header, both send a fixed literal phrase to pane 0 and are
-          REQUESTS. Stop does not kill tmux or any running worker. Resume with <code>forge-resume</code>{" "}
-          through the reply box — there is no Resume or Skip control, and nothing here can bypass verify.
+          Pause pipeline and Stop pipeline send the same fixed phrases as before and leave the session open.
+          Neither closes tmux. End session, in the session header, closes the session after confirmation.
+          Resume with <code>forge-resume</code> through the reply box; nothing here bypasses verify.
         </p>
         {onInsertResume && (
           <div className="actions">

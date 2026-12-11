@@ -746,7 +746,8 @@ os.execv('''+repr(realrm)+''',['''+repr(realrm)+''',*sys.argv[1:]])
         rc,out=self.run_cli(self.forge,'web-contract-version');self.assertEqual((rc,out),(0,'forge-web-contract/1\n'))
         rc,out=self.run_cli(self.forge,'help');self.assertEqual(rc,0,out)
         for text in ('web-contract-version','--expected-session-id','forge board --json'):self.assertIn(text,out)
-        self.assertEqual(out.rstrip().splitlines()[-1],'  forge gc [--root PATH] [--days N]')
+        self.assertEqual(out.rstrip().splitlines()[-1],'                 per forge pane: running vs installed CLI version, stale/unmanaged/drift/ok (read-only)')  # whole usage block (command-center-end-session A1; last line shifts to headless-start-update-prompts' cli-drift doc once that feature's merge extends the header past orchestrator-recover)
+        self.assertIn('  forge gc [--root PATH] [--days N]',out.splitlines()); self.assertIn('  forge end --finish END_ID --root PATH [--json]',out.splitlines())
 
 class WebBridgeContractTests(WebContractFixture):
     def test_T7_T23_classes_expectations_and_legacy_switch(self):
@@ -1065,8 +1066,16 @@ echo RELEASED
     def test_T17_source_lockstep_is_supplementary(self):
         names=re.findall(r'^([A-Za-z_][A-Za-z0-9_]*)\(\) \{',BRIDGE,re.M)
         checked=[]
+        # cmd_supersede_dead (command-center-end-session) runs for a PROVEN-DEAD recorded identity
+        # with no caller identity to require. Its audit must name that identity explicitly instead.
+        exempt={'cmd_supersede_dead'}
+        for name in exempt:
+            emit=re.search(r'^\s*_emit_event SUPERSEDE_AUDIT[^\n]*',function(BRIDGE,name),re.M)
+            self.assertIsNotNone(emit,name)
+            for field in ('end_id=','ended_session=','ended_session_id=','ended_incarnation='):self.assertIn(field,emit[0],name)
         for name in names:
             body=function(BRIDGE,name)
+            if name in exempt: continue
             if re.search(r'^\s*_lifecycle_lock\b',body,re.M) and re.search(r'^\s*_emit_event\b',body,re.M):
                 gate=re.search(r'require_identity[^\n]*\|\|\s*(?:(?:return|exit)|\{[^}]*?return)',body)
                 self.assertIsNotNone(gate,name);self.assertLess(gate.start(),re.search(r'^\s*_emit_event\b',body,re.M).start(),name);checked.append(name)
