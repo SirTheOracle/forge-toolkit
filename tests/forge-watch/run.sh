@@ -1467,6 +1467,38 @@ run_check >/dev/null; assert_notified "worktree cut from dirty source" "dirty-so
 grep -q "worktree cut from dirty source" "$CAP" && bad "dirty-source re-notified" || ok "dirty-source policy once"
 cmp -s "$DIRTY_EVENT" "$TDIR/event.before" && ok "dirty-source producer record remains read-only" || bad "watcher mutated dirty-source record"
 
+echo "── CODEX-UPDATE-AVAILABLE: visible, silent, one item per root (headless-start-update-prompts step 5) ──"
+new_env cupdate
+R=$(mk_root proj); live_session forge-1 "$R"; live_session forge-2 "$R"
+FAKECX="$TDIR/fake-codex"; printf '#!/bin/bash\necho "codex-cli ${FAKE_CX_VER:-0.175.0}"\n' > "$FAKECX"; chmod +x "$FAKECX"
+export FORGE_WATCH_CODEX_BIN="$FAKECX"
+updf() {  # updf <root> <session> <installed>
+    cat > "$(attn "$1")/spawn-$2-codex-update-available.json" <<JSON
+{"schema":"cc-spawn/1","event":"spawn-state","session":"$2","root":"$1","state":"codex-update-available","detail":"Codex 0.176.0 is available (installed $3). Do not update from inside a pane.","emitted_at":"$(iso_ago 30)","installed":"$3","latest":"0.176.0","action":"brew upgrade --cask codex"}
+JSON
+}
+updf "$R" forge-1 0.175.0; updf "$R" forge-2 0.175.0
+run_status --board | python3 -c '
+import json,sys
+b=json.load(sys.stdin)
+rows=[r for r in b["hot"] if r["condition"]=="CODEX-UPDATE-AVAILABLE"]
+assert len(rows)==1, rows
+assert "0.176.0" in rows[0]["msg"] and "inside a pane" in rows[0]["msg"], rows
+assert not [r for r in b["maintenance"]["rows"] if r["condition"]=="CODEX-UPDATE-AVAILABLE"], b["maintenance"]
+' && ok "CODEX-UPDATE-AVAILABLE: one HOT cc-board/1 row for two sessions at one root, outside maintenance.rows" \
+  || bad "CODEX-UPDATE-AVAILABLE board row wrong"
+run_check >/dev/null
+assert_not_notified "Codex update available" "CODEX-UPDATE-AVAILABLE never notifies (policy never)"
+FAKE_CX_VER=0.176.0 run_status | grep -q "Codex update available" \
+  && bad "CODEX-UPDATE-AVAILABLE survived the update (installed mismatch)" \
+  || ok "CODEX-UPDATE-AVAILABLE record whose installed no longer matches is dropped (review M1)"
+updf "$R" forge-1 ""
+rm -f "$(attn "$R")/spawn-forge-2-codex-update-available.json"
+run_status | grep -q "Codex update available" \
+  && ok "CODEX-UPDATE-AVAILABLE record without installed is kept (unknown never drops)" \
+  || bad "record without installed was dropped"
+unset FORGE_WATCH_CODEX_BIN
+
 echo "── spawn-state: ancient event is residue; removed file clears (T-WATCH-SPAWN-CLEAR) ──"
 new_env cspawn4
 R=$(mk_root proj); live_session forge-1 "$R"

@@ -231,6 +231,11 @@ if [ "$FORGE_START_CODEX_PREFLIGHT" = 1 ]; then
         fi
         exit 3
     fi
+    # headless-start-update-prompts step 6: name a pending Codex update once. Forge-launched
+    # Codex skips the update screen; the operator takes the update host-wide, outside every pane.
+    if [ "$POPULATE" = 0 ] && printf '%s\n' "$_codex_ready" | grep -qx 'update_available=true'; then
+        echo "NOTICE: Codex $(printf '%s\n' "$_codex_ready" | sed -n 's/^update_latest=//p') is available (installed $(printf '%s\n' "$_codex_ready" | sed -n 's/^codex_version=//p')); forge-launched Codex skips the update screen. Update once from a shell outside every forge pane: $(printf '%s\n' "$_codex_ready" | sed -n 's/^update_action=//p')"
+    fi
 fi
 
 # C6 — --here and --populate-existing never call `forge worktree ensure`, so

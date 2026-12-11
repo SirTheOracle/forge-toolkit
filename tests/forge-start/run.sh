@@ -403,6 +403,33 @@ L="$(_attach_run att-populate FORGE_START_ATTACH=1 TMUX= FAKE_HAS_RC=0 FAKE_PANE
   || bad "T-START-ATTACH-POPULATE: attached in populate mode: $(tail -1 "$L")"
 rm -rf "$ATT"
 
+echo "── T-START-UPDATE-NOTICE: a pending Codex update is named once (headless-start-update-prompts step 6) ──"
+UPD="$(mktemp -d "${TMPDIR:-/tmp}/fsupd.XXXXXX")"; UPD="$(cd "$UPD" && pwd -P)"; git -C "$UPD" init -q
+UDOC="$WORK/fake-codex-doctor-update"
+cat > "$UDOC" <<'SH'
+#!/bin/bash
+printf 'codex_version=0.175.0\nupdate_available=true\nupdate_latest=0.176.0\nupdate_action=brew upgrade --cask codex\nlaunch_ready=true\n'
+SH
+chmod +x "$UDOC"
+TMLOG="$WORK/upd.log"; : > "$TMLOG"
+out=$( cd "$UPD" && TMLOG="$TMLOG" PATH="$SHIM:$PATH" FORGE_CODEX_DOCTOR_BIN="$UDOC" FORGE_BRIDGE_BIN="$FB" \
+    FORGE_BIN="$RA" HOME="$WORK/h" bash "$START" --here 2>&1 ); rc=$?
+[ "$rc" = 0 ] && [ "$(printf '%s\n' "$out" | grep -c '^NOTICE: Codex 0.176.0 is available (installed 0.175.0)')" = 1 ] \
+  && printf '%s\n' "$out" | grep -q 'outside every forge pane: brew upgrade --cask codex$' \
+  && ok 'T-START-UPDATE-NOTICE plain mode prints exactly one NOTICE with the version and the command' \
+  || bad "T-START-UPDATE-NOTICE rc=$rc out=$out"
+sed "s|$UPD|__DIR__|g" "$TMLOG" > "$WORK/upd.norm"
+diff -q "$GOLD" "$WORK/upd.norm" >/dev/null \
+  && ok 'T-START-UPDATE-NOTICE launch strings stay byte-identical to the golden (ruling 8)' \
+  || bad "T-START-UPDATE-NOTICE golden drift: $(diff "$GOLD" "$WORK/upd.norm" | head -5)"
+TMLOG="$WORK/upd-pop.log"; : > "$TMLOG"
+out=$( TMLOG="$TMLOG" PATH="$SHIM:$PATH" FAKE_HAS_RC=0 FAKE_PANES=1 FAKE_DISP="$UPD" FORGE_CODEX_DOCTOR_BIN="$UDOC" \
+    FORGE_BRIDGE_BIN="$FB" FORGE_BIN="$RA" HOME="$WORK/h" bash "$START" --populate-existing updpop 2>&1 )
+printf '%s\n' "$out" | grep -q '^NOTICE: Codex' \
+  && bad 'T-START-UPDATE-NOTICE populate mode printed the NOTICE' \
+  || ok 'T-START-UPDATE-NOTICE populate mode (driven by forge spawn) stays silent; the board carries it'
+rm -rf "$UPD"
+
 echo
 echo "═══════════════════════════════════════"
 printf 'PASS: %d\nFAIL: %d\n' "$PASS" "$FAIL"

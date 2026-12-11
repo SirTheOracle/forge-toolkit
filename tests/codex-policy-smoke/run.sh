@@ -32,11 +32,19 @@ for spec in '3 high' '4 medium'; do
   launch="$("$ROOT/bin/forge" codex-launch --root "$ROOT" --session test --pane "$pane" --effort "$effort" --print)"
   grep -F -- '--ask-for-approval never' <<<"$launch"
   grep -F -- "-m gpt-6.2-sol -c model_reasoning_effort=$effort" <<<"$launch"
+  # headless-start-update-prompts step 1: forge launches never show Codex's update screen.
+  grep -F -- '-c sandbox_workspace_write.writable_roots=[] -c check_for_update_on_startup=false -m gpt-6.2-sol' <<<"$launch"
 done
 # --print and exec are separate argv strings in cmd_codex_launch. Pin both to the
 # same model so a half-edit cannot ship a launch that prints one and runs another.
 [ "$(grep -c -- '-m gpt-6.2-sol ' "$ROOT/bin/forge")" -eq 2 ]
 ! grep -qE -- '-m gpt-5\.(5|6-sol) ' "$ROOT/bin/forge"
+# headless-start-update-prompts steps 1-2: --print and exec each carry the override once, and
+# the packaged Codex-orchestrator argv carries it once. A third copy in bin/forge (a comment
+# or a doctor call) would make this count drift — that is the point of pinning it.
+[ "$(grep -c -- 'check_for_update_on_startup=false' "$ROOT/bin/forge")" -eq 2 ]
+[ "$(grep -c -- 'check_for_update_on_startup=false' "$ROOT/bin/forge-orchestrator-package")" -eq 1 ]
+python3 "$ROOT/tests/codex-policy-smoke/test_update_status.py"
 if [ "${1:-}" != "--live" ]; then echo "policy smoke: hermetic PASS (live gates skipped)"; exit 0; fi
 doctor="$($ROOT/bin/forge codex-doctor "$ROOT" || true)"
 # Do NOT pin the installed version to the last recorded one: Homebrew moves
@@ -51,4 +59,6 @@ if ! grep -q '^version_supported=true$' <<<"$doctor"; then
   grep -q '^version_admitted_by=containment-probe$' <<<"$doctor"
 fi
 grep -q '^private_codex_home=false$' <<<"$doctor"
+# Upstream renaming the doctor's update row degrades to `unknown`, never to a false `true`.
+grep -qE '^update_available=(true|false|unknown)$' <<<"$doctor"
 echo "Run the disposable-pane canaries: edit/test succeeds; main/sibling/protected/.git writes and direct commit fail without a prompt; auth file/env/keychain and child listener are inaccessible; broker exact commit and host publish succeed. Store the signed results below the worktree Git dir before enforce."
