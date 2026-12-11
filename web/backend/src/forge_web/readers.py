@@ -14,6 +14,7 @@ contract. Without it, an entire project's stage projection silently becomes empt
 from __future__ import annotations
 
 import datetime
+import json
 import os
 import re
 import stat
@@ -26,6 +27,32 @@ STRUCTURED_MAX = 1 << 20
 SUBPROCESS_MAX = 4 << 20
 OBJECTIVE_CHARS = 400
 RESPONSE_READ_MAX = 256 * 1024
+END_READ_MAX=1<<20; END_DIR_MAX=500; END_NOTICE_MAX=50
+def _end_time(value: object) -> datetime.datetime:
+    try: return datetime.datetime.fromisoformat(str(value).replace('Z','+00:00'))
+    except ValueError: return datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
+def end_journals(base: str) -> tuple[list[dict[str,Any]],int,bool]:
+    try: names=sorted(os.listdir(base))
+    except FileNotFoundError: return [],0,False
+    except OSError: return [],0,True
+    incomplete=len(names)>END_DIR_MAX; rows=[]
+    for name in names[:END_DIR_MAX]:
+        path=os.path.join(base,name,'END.json')
+        try:
+            st=os.stat(path,follow_symlinks=False)
+            if not stat.S_ISREG(st.st_mode) or st.st_size>END_READ_MAX: incomplete=True; continue
+            value=json.load(open(path,encoding='utf-8'))
+        except (OSError,ValueError): incomplete=True; continue
+        ident=value.get('identity') if isinstance(value,dict) else None
+        if value.get('schema')!='forge-end/1' or not isinstance(ident,dict) or not os.path.isabs(str(ident.get('root',''))): incomplete=True; continue
+        rows.append(value)
+    cutoff=datetime.datetime.now(datetime.timezone.utc)-datetime.timedelta(hours=24)
+    unfinished=[r for r in rows if not r.get('finished_at')]
+    finished=[r for r in rows if r.get('finished_at') and _end_time(r['finished_at'])>=cutoff]
+    unfinished.sort(key=lambda r:_end_time(r.get('started_at')),reverse=True)
+    finished.sort(key=lambda r:_end_time(r.get('finished_at')),reverse=True)
+    hidden=max(0,len(unfinished)-END_NOTICE_MAX)
+    return (unfinished+finished)[:END_NOTICE_MAX],hidden,incomplete
 
 _BAD_NAME = re.compile(r"(^$|/|\\|\x00|^\.\.?$|\.bak)")
 _SENTINEL = "__nosession__"

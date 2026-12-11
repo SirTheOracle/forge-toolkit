@@ -153,7 +153,8 @@ describe("session controls", () => {
     expect(screen.queryByText("Terminal required")).toBeNull();
     expect(screen.queryByRole("button", { name: "Pause" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
-    expect(screen.getByText(/does not kill tmux or any running worker/)).toBeInTheDocument();
+    // The Control card now says what Pause pipeline / Stop pipeline leave open, and where End is.
+    expect(screen.getByText(/Neither closes tmux/)).toBeInTheDocument();
   });
 
   it("offers Insert forge-resume and the sending help in the Control card", () => {

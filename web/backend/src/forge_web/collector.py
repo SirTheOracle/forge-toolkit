@@ -40,6 +40,8 @@ from .models import (
     AskTextState,
     BoardFreshness,
     BoardItem,
+    EndComponent,
+    EndNotice,
     FleetSnapshot,
     LabelSource,
     SessionCard,
@@ -553,6 +555,10 @@ class Collector:
         self._log_cache = {k: v for k, v in self._log_cache.items() if k in live_handles}
         self._ask_cache = {k: v for k, v in self._ask_cache.items() if k in live_handles}
         self._revision += 1
+        raw_ends, ended_truncated, ended_listing_incomplete = readers.end_journals(
+            os.path.expanduser(os.environ.get("FORGE_END_DIR", "~/.local/state/forge/ends"))
+        )
+        ended = [self._end_notice(value) for value in raw_ends]
         fleet = FleetSnapshot(
             revision=self._revision,
             generated_at=_now_iso(),
@@ -564,6 +570,9 @@ class Collector:
             board=self._board_fresh.model_copy(),
             sessions=cards,
             projects=self._projects_view(cards, inventory),
+            ended=ended,
+            ended_truncated=ended_truncated,
+            ended_listing_incomplete=ended_listing_incomplete,
         )
         for card in cards:
             details[card.identity.key].revision = self._revision
@@ -571,6 +580,27 @@ class Collector:
             revision=self._revision, generated_at=fleet.generated_at, fleet=fleet,
             details=details, scopes=scopes, sources=sources, transcripts=transcripts,
         )
+
+    def _end_notice(self, value: dict[str, Any]) -> EndNotice:
+        identity = value["identity"]
+        raw = value.get("components") if isinstance(value.get("components"), dict) else {}
+        components = [EndComponent(name=name, state=str(row.get("state", "unknown")),
+                                   detail=str(row.get("detail", "")))
+                      for name, row in raw.items() if isinstance(row, dict)]
+        tmux = next((row for row in components if row.name == "tmux"), None)
+        dirty = any(row.state in ("failed", "unknown", "pending") for row in components)
+        result = "unknown" if tmux is None or tmux.state == "unknown" else (
+            "not_ended" if tmux.state == "failed" else "partial" if dirty else "ended")
+        key = self.handles.issue("end", None, str(identity["root"]), str(value["end_id"]),
+            payload={"root": str(identity["root"]), "end_id": str(value["end_id"]),
+                     "name": str(identity["name"]), "session_id": str(identity["session_id"]),
+                     "created": str(identity["created"]),
+                     "key": value.get("session_key")})
+        return EndNotice(end_id=str(value["end_id"]), end_key=key, name=str(identity["name"]),
+                         root=str(identity["root"]), finished_at=value.get("finished_at"),
+                         result=result, components=components,
+                         closed=value.get("closed") if isinstance(value.get("closed"), list) else [],
+                         next_start=value.get("next_start") if isinstance(value.get("next_start"), dict) else None)
 
     def _projects_view(self, cards: list[SessionCard], inventory: Inventory) -> ProjectsView:
         """Saved projects with their live members (recomputed every publish; only manual

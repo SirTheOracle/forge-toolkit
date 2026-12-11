@@ -52,7 +52,7 @@ test("empty fleet through spawn, answer, park/resolve, scoped ack, failures and 
   await expect(page.getByText(/Plus 1 matching condition/)).toBeVisible();
   await page.getByRole("button",{name:"Acknowledge fixture",exact:true}).click();
   await expect(page.getByText(/acked: NEEDS-ASK/)).toBeVisible();
-  await page.getByRole("button",{name:"Pause",exact:true}).click();
+  await page.getByRole("button",{name:"Pause pipeline",exact:true}).click();
   await expect(page.getByText(/Pause REQUESTED/)).toBeVisible();
   await page.getByLabel("message").fill("forge-resume");
   const before=dispatchCalls().length;

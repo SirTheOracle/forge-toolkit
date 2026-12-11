@@ -9,7 +9,7 @@ test("pause sends the fixed literal phrase with no pointer, and says REQUESTED",
     await page.getByRole("button", { name: /^forge-e2e/ }).click();
     const before = dispatchCalls().length;
     await expect(page.getByRole("button", { name: "Details", exact: true })).toHaveAttribute("aria-expanded", "false");
-    await page.getByRole("button", { name: "Pause", exact: true }).click();     // in the header
+    await page.getByRole("button", { name: "Pause pipeline", exact: true }).click();     // in the header
     await expect(page.getByText(/Pause REQUESTED/)).toBeVisible();
 
     const argv = dispatchCalls()[before];
@@ -41,7 +41,10 @@ test("stop is a request and says so", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: /^forge-e2e/ }).click();
   await expandDiagnostics(page);
-  await expect(page.getByText(/does not kill tmux or any running worker/)).toBeVisible();
+  // The Control card's help (ActionCards) says Stop and Pause leave the session open; the
+  // receipt still carries the backend's unchanged "does not kill tmux" sentence (C11).
+  await expect(page.getByText(/Neither closes tmux/)).toBeVisible();
   await page.getByRole("button", { name: "Request stop for forge-e2e" }).click();     // on the selected row
   await expect(page.getByText(/Stop REQUESTED/)).toBeVisible();
+  await expect(page.getByText(/does not kill tmux or any running worker/)).toBeVisible();
 });

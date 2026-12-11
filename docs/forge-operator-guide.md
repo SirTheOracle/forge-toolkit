@@ -1204,11 +1204,12 @@ Check who holds it at any time:
 ~/bin/forge-bridge infra-lock status
 ```
 
-### A killed worktree releases automatically
+### A killed worktree is stale until recovery or the next waiter
 
-If you kill a worktree mid-infra-stage (its tmux session dies), the lock is **not**
-leaked: the next waiter detects the dead session and steals the lock under the
-guard. No manual cleanup. `status` shows such a holder as `STALE dead-session`.
+If you kill a worktree mid-infra-stage (its tmux session dies), the next waiter detects the dead
+session and steals the lock under the guard. `status` shows such a holder as `STALE dead-session`.
+**End session** removes the holder directly only after proving the recorded tmux id and creation
+time are dead; it never removes a successor's holder.
 
 ### Lock-wait ceiling (escalation)
 

@@ -8,6 +8,8 @@ for suite in \
   tests/forge-worktree/run.sh \
   tests/forge-fix-runner/run.sh \
   tests/forge-start/run.sh \
+  tests/forge-end/run.sh \
+  tests/forge-end-repair/run.sh \
   tests/forge-bridge/run.sh \
   tests/forge-cc/run.sh \
   tests/forge-cc/spawn.sh \

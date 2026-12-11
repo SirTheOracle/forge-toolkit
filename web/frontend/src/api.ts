@@ -1,5 +1,6 @@
 import type {
   DirectoryListing,
+  EndPreview,
   FleetSnapshot,
   OperationReceipt,
   Problem,
@@ -97,6 +98,13 @@ export const postAction = (sessionKey: string, action: string, body: ActionBody)
 
 export const postSpawn = (body: ActionBody) =>
   request<OperationReceipt>("/api/spawn", { method: "POST", body: JSON.stringify(body) });
+
+export const postEndPreview = (sessionKey: string) =>
+  request<EndPreview>(`/api/sessions/${encodeURIComponent(sessionKey)}/end-preview`, { method: "POST" });
+
+export const postFinishEnd = (endKey: string, body: ActionBody) =>
+  request<OperationReceipt>(`/api/ends/${encodeURIComponent(endKey)}/actions/finish`,
+    { method: "POST", body: JSON.stringify(body) });
 
 /** Save a project (a name + an existing git directory). Refusals arrive as ApiProblem. */
 export const createProject = (body: { name: string; directory: string }) =>

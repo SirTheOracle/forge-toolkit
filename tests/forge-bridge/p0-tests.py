@@ -746,7 +746,8 @@ os.execv('''+repr(realrm)+''',['''+repr(realrm)+''',*sys.argv[1:]])
         rc,out=self.run_cli(self.forge,'web-contract-version');self.assertEqual((rc,out),(0,'forge-web-contract/1\n'))
         rc,out=self.run_cli(self.forge,'help');self.assertEqual(rc,0,out)
         for text in ('web-contract-version','--expected-session-id','forge board --json'):self.assertIn(text,out)
-        self.assertEqual(out.rstrip().splitlines()[-1],'  forge gc [--root PATH] [--days N]')
+        self.assertEqual(out.rstrip().splitlines()[-1],'                 disposition interrupted preparation after original resources are terminal')  # whole usage block (command-center-end-session A1)
+        self.assertIn('  forge gc [--root PATH] [--days N]',out.splitlines()); self.assertIn('  forge end --finish END_ID --root PATH [--json]',out.splitlines())
 
 class WebBridgeContractTests(WebContractFixture):
     def test_T7_T23_classes_expectations_and_legacy_switch(self):

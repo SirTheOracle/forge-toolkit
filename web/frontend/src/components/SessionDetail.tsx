@@ -43,6 +43,9 @@ interface Props {
   /** D6: present only for an unassigned regular session with an eligible Git repository. */
   onSaveAsProject?: () => void;
   saveAsProjectDisabled?: boolean;
+  endOpen?: boolean;
+  onEndOpen?: () => void;
+  endPanel?: ReactNode;
   /** The Context used disclosure, held by App so it survives the keyed remount of a session
    * switch, polling and rail toggles. Without it the pane keeps its own (collapsed) state. */
   contextOpen?: boolean;
@@ -55,7 +58,7 @@ interface Props {
 /** Outcomes of these open Details once per request id and render inside it. */
 const DETAILS_ACTIONS = new Set(["park", "resolve", "ack"]);
 const OPENED = "forge-web.diagnostics-opened";
-const CAVEAT = "A request: sends a fixed phrase to pane 0. It does not kill tmux or any running worker.";
+const CAVEAT = "Asks the orchestrator to pause after the current stage. The session stays open.";
 
 function OutcomeView({ outcome }: { outcome: Outcome }) {
   return (
@@ -173,9 +176,11 @@ export default function SessionDetail(props: Props) {
         </div>
         <div className="session-actions">
           {props.onSaveAsProject && (
-            <button disabled={props.saveAsProjectDisabled} aria-haspopup="dialog" onClick={props.onSaveAsProject}>Save as project</button>
+            <button className="head-save-project" disabled={props.saveAsProjectDisabled} aria-haspopup="dialog" onClick={props.onSaveAsProject}>Save as project</button>
           )}
-          <button disabled={disabled} title={CAVEAT} onClick={() => props.onAction("pause", { control: "pause" })}>Pause</button>
+          <button disabled={disabled} title={CAVEAT} onClick={() => props.onAction("pause", { control: "pause" })}>Pause pipeline</button>
+          <button disabled={disabled} className="danger" aria-expanded={props.endOpen}
+            onClick={() => props.onEndOpen?.()}>End session</button>
           {confirmClear ? (
             <span className="confirm" role="group" aria-label="Confirm clearing the orchestrator's context">
               <span className="confirm-text">The orchestrator will forget this conversation.</span>
@@ -190,6 +195,7 @@ export default function SessionDetail(props: Props) {
           <button aria-expanded={open} onClick={() => toggle(!open)}>Details</button>
         </div>
       </header>
+      {props.endPanel}
       <div className="session-summary">
         <ActivityBanner detail={detail} now={props.now} />
         <ContextDisclosure panes={detail.pane_context ?? []} open={contextOpen} onOpenChange={setContextOpen} />
@@ -198,6 +204,9 @@ export default function SessionDetail(props: Props) {
       {open && (
         <SessionDetailsPanel detail={detail} mutationsEnabled={props.mutationsEnabled} onAction={props.onAction}
           busy={props.busy} receipt={null} problem={null} drafts={drafts} onInsertResume={insertResume}
+          controls={props.onSaveAsProject && (
+            <button disabled={props.saveAsProjectDisabled} aria-haspopup="dialog" onClick={props.onSaveAsProject}>Save as project</button>
+          )}
           outcome={outcome && inDetails ? <OutcomeView outcome={outcome} /> : null} />
       )}
       <footer className="composer-dock">

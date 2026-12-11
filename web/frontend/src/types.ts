@@ -260,6 +260,23 @@ export interface FleetSnapshot {
   board: BoardFreshness;
   sessions: SessionCard[];
   projects: ProjectsView;
+  ended?: EndNotice[];
+  ended_truncated?: number;
+  ended_listing_incomplete?: boolean;
+}
+
+export type EndState = "done" | "nothing" | "not_owned" | "kept" | "failed" | "unknown" | "pending";
+export interface EndComponent { name: string; state: EndState; detail: string; }
+export interface EndNotice {
+  end_id: string; end_key: string; name: string; root: string; finished_at: string | null;
+  result: "ended" | "partial" | "not_ended" | "unknown" | "refused";
+  components: EndComponent[]; closed: Record<string, unknown>[];
+  next_start: Record<string, unknown> | null;
+}
+export interface EndFact { state: "yes" | "no" | "unknown"; detail: string; }
+export interface EndPreview {
+  preview_token: string; identity: Record<string, string>; facts: Record<string, EndFact>;
+  will_close: Record<string, unknown>[]; kept: string[]; notice: string;
 }
 
 export interface SessionDetailView {
@@ -408,6 +425,12 @@ export interface OutcomeComponents {
   source_untracked?: number | null;
   ack_outcome: string | null;
   ack_applied_count: number | null;
+  refusal_code?: string | null;
+  end_preview?: EndPreview | null;
+  end_result?: "ended" | "partial" | "not_ended" | "unknown" | "refused" | null;
+  end_components?: EndComponent[];
+  end_id?: string | null;
+  end_key?: string | null;
   offers_redispatch: boolean;
 }
 
@@ -435,4 +458,5 @@ export interface Problem {
   detail: string;
   revision: number | null;
   current_object_key: string | null;
+  end_preview?: EndPreview | null;
 }

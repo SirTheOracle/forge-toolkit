@@ -7,7 +7,7 @@ import Icon from "./Icon";
 
 export type InboxFilter = "all" | "needs";
 
-const STOP_CAVEAT = "Requests a stop: sends a fixed phrase to pane 0. It does not kill tmux or any running worker.";
+const STOP_CAVEAT = "Asks the orchestrator to halt the pipeline now. The session and its workers stay open. To close the session, use End session.";
 const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 /** The mock's status tones: live work in the accent, background waiting in amber. */
 const TONE: Partial<Record<string, string>> = { queued: "work", working: "work", waiting_work: "wait" };
@@ -80,7 +80,7 @@ export function InboxRow({ row, selected, onSelect, membership, accent, onStop, 
       </button>
       {selected && onStop && (
         <button type="button" className="fi-btn fi-stop" aria-label={`Request stop for ${card.identity.name}`}
-          title={STOP_CAVEAT} disabled={stopDisabled} onClick={onStop}><Icon name="square" /> Stop</button>
+          title={STOP_CAVEAT} disabled={stopDisabled} onClick={onStop}><Icon name="square" /> Stop pipeline</button>
       )}
     </li>
   );
