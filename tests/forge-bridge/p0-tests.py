@@ -1065,8 +1065,16 @@ echo RELEASED
     def test_T17_source_lockstep_is_supplementary(self):
         names=re.findall(r'^([A-Za-z_][A-Za-z0-9_]*)\(\) \{',BRIDGE,re.M)
         checked=[]
+        # cmd_supersede_dead (command-center-end-session) runs for a PROVEN-DEAD recorded identity
+        # with no caller identity to require. Its audit must name that identity explicitly instead.
+        exempt={'cmd_supersede_dead'}
+        for name in exempt:
+            emit=re.search(r'^\s*_emit_event SUPERSEDE_AUDIT[^\n]*',function(BRIDGE,name),re.M)
+            self.assertIsNotNone(emit,name)
+            for field in ('end_id=','ended_session=','ended_session_id=','ended_incarnation='):self.assertIn(field,emit[0],name)
         for name in names:
             body=function(BRIDGE,name)
+            if name in exempt: continue
             if re.search(r'^\s*_lifecycle_lock\b',body,re.M) and re.search(r'^\s*_emit_event\b',body,re.M):
                 gate=re.search(r'require_identity[^\n]*\|\|\s*(?:(?:return|exit)|\{[^}]*?return)',body)
                 self.assertIsNotNone(gate,name);self.assertLess(gate.start(),re.search(r'^\s*_emit_event\b',body,re.M).start(),name);checked.append(name)
