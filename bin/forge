@@ -2722,17 +2722,17 @@ cmd_pane_relaunch() {
     if [ "$print_only" = 1 ]; then printf '%s\n' "$line"; return 0; fi
     # Pane 0 is the orchestrator seat; a variable target, never a literal pane-0 target
     # (forge-bridge alias-self-test refuses raw pane targets in bin/forge).
-    provider="$("$FORGE_TMUX_BIN" display-message -p -t "$session:.$orch_idx" '#{@forge-provider}' 2>/dev/null)" \
+    provider="$("$FORGE_TMUX_BIN" display-message -p -t "$session:0.$orch_idx" '#{@forge-provider}' 2>/dev/null)" \
         || die "pane-relaunch: REFUSED — could not read the route of $session (pane 0 unreadable)"
     [ -z "$provider" ] || die "pane-relaunch: REFUSED — $session is on the qualified orchestrator route (pane 0 runs a qualified $provider orchestrator); forge relaunches only legacy-route panes. Stop the session and start it again to relaunch its panes."
-    if [ -n "${TMUX_PANE:-}" ] && [ "$("$FORGE_TMUX_BIN" display-message -p -t "$session:.$pane" '#{pane_id}' 2>/dev/null || true)" = "$TMUX_PANE" ]; then
+    if [ -n "${TMUX_PANE:-}" ] && [ "$("$FORGE_TMUX_BIN" display-message -p -t "$session:0.$pane" '#{pane_id}' 2>/dev/null || true)" = "$TMUX_PANE" ]; then
         die "pane-relaunch: REFUSED — $session pane $pane is the pane this command runs in"
     fi
     reasons="$(FORGE_TMUX_BIN="$FORGE_TMUX_BIN" FORGE_BRIDGE_BIN="$FORGE_BRIDGE_BIN" \
         python3 "$(_toolkit_root)/lib/forge_pane_probe.py" in-flight --session "$session" --root "$root" --pane "$pane" 2>&1)" \
         || die "pane-relaunch: REFUSED — pane $pane of $session has work in flight: $(printf '%s' "$reasons" | tr '\n' ';')"
-    "$FORGE_TMUX_BIN" respawn-pane -k -t "$session:.$pane" -c "$root" || die "pane-relaunch: respawn-pane failed for $session pane $pane"
-    "$FORGE_TMUX_BIN" send-keys -t "$session:.$pane" "$line" Enter || die "pane-relaunch: could not type the launch line into $session pane $pane"
+    "$FORGE_TMUX_BIN" respawn-pane -k -t "$session:0.$pane" -c "$root" || die "pane-relaunch: respawn-pane failed for $session pane $pane"
+    "$FORGE_TMUX_BIN" send-keys -t "$session:0.$pane" "$line" Enter || die "pane-relaunch: could not type the launch line into $session pane $pane"
     echo "RELAUNCHED @$session pane $pane: $line"
     local t="${FORGE_SPAWN_READY_TIMEOUT_S:-60}"
     case "$t" in ''|*[!0-9]*) t=60 ;; esac

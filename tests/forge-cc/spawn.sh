@@ -239,15 +239,24 @@ case "$1" in
       *) exit 0 ;;
     esac ;;
   list-panes)
+    tgt=""; prev=""
+    for a in "$@"; do [ "$prev" = -t ] && tgt="$a"; prev="$a"; done
     case "$*" in
       *pane_pid*)
-        for i in 0 1 2 3 4; do
-          eval "c=\${FAKE_CMD_$i:-}"; [ "$c" = gone ] && continue
-          case "$i" in 0) w=claude; d=claude ;; 1) w=claude-opus; d=claude ;; 2) w=claude-sonnet; d=claude ;;
-                       3) w=codex-a; d=codex ;; 4) w=codex-b; d=codex ;; esac
-          p=""; [ "$i" = 0 ] && p="${FAKE_PROVIDER_0:-}"
-          printf '%s\t%s\t%s\t%s\t%s\n' "$i" "$((7000+i))" "${c:-$d}" "$w" "$p"
-        done ;;
+        if [ -n "${FAKE_SECOND_WINDOW:-}" ] && [ "$tgt" != "${FAKE_SECOND_WINDOW}" ]; then
+          # Simulates real tmux: an unqualified -t target (no window) returns the
+          # session's currently-ACTIVE window, not window 0's five forge panes —
+          # here, a lone unrelated pane from an operator's second tmux window.
+          printf '0\t9999\tbash\t\t\n'
+        else
+          for i in 0 1 2 3 4; do
+            eval "c=\${FAKE_CMD_$i:-}"; [ "$c" = gone ] && continue
+            case "$i" in 0) w=claude; d=claude ;; 1) w=claude-opus; d=claude ;; 2) w=claude-sonnet; d=claude ;;
+                         3) w=codex-a; d=codex ;; 4) w=codex-b; d=codex ;; esac
+            p=""; [ "$i" = 0 ] && p="${FAKE_PROVIDER_0:-}"
+            printf '%s\t%s\t%s\t%s\t%s\n' "$i" "$((7000+i))" "${c:-$d}" "$w" "$p"
+          done
+        fi ;;
       *) for i in 0 1 2 3 4; do echo "$i"; done ;;
     esac ;;
   capture-pane) t="${*##*-t }"; i="${t##*.}"; i="${i%% *}"; eval "s=\${FAKE_SCREEN_$i:-}"
@@ -386,6 +395,15 @@ out=$(qspawn qidle --root "$R" 2>&1); rc=$?
 { [ "$rc" -eq 0 ] && ! echo "$out" | grep -q PANES-NOT-READY && [ "$(grep -c '^pane-state ' "$BRIDGE_LOG")" = 5 ]; } \
   && ok "T-READY-6 qualified all idle: no marker" || bad "T-READY-6 idle rc=$rc out=$out"
 
+echo "── panes-ready: list_panes targets the forge window explicitly; a second active tmux window must not misread forge panes as dead (T-READY-7, QA Finding 1) ──"
+rdy_repo rdy7
+rlogs r7
+out=$(TMUX_LOG="$TMUX_LOG" BRIDGE_LOG="$BRIDGE_LOG" FAKE_SECOND_WINDOW="rdywin:0" FORGE_TMUX_BIN="$RFAKE" FORGE_BRIDGE_BIN="$RBR" FORGE_PANES_PS_FIXTURE="$PSFX" \
+      "$FORGE" panes-ready --session rdywin --root "$R" 2>&1); rc=$?
+{ [ "$rc" -eq 0 ] && echo "$out" | grep -q '^PANES-READY @rdywin ' && ! echo "$out" | grep -q dead; } \
+  && ok "T-READY-7 a second tmux window active does not turn live forge panes into dead" \
+  || bad "T-READY-7 rc=$rc out=$out"
+
 echo "── pane-relaunch: launch table == forge-start's launch lines, populate and plain forms (T-RELAUNCH-TABLE, step 16) ──"
 new_repo relroot
 printf 'relsess\t%s\n' "$R" > "$WORK/rel.tsv"
@@ -475,8 +493,8 @@ out=$(TMUX_PANE=%fake-3 relaunch --session relsess --pane 3 2>&1); rc=$?
 rlogs rel6
 out=$(relaunch --session relsess --pane 3 2>&1); rc=$?
 { [ "$rc" -eq 0 ] && echo "$out" | grep -q '^RELAUNCHED @relsess pane 3: ' \
-  && grep -qx "respawn-pane -k -t relsess:.3 -c $R" "$TMUX_LOG" \
-  && grep -qx "send-keys -t relsess:.3 forge codex-launch --root '$R' --session 'relsess' --pane 3 --effort high Enter" "$TMUX_LOG" \
+  && grep -qx "respawn-pane -k -t relsess:0.3 -c $R" "$TMUX_LOG" \
+  && grep -qx "send-keys -t relsess:0.3 forge codex-launch --root '$R' --session 'relsess' --pane 3 --effort high Enter" "$TMUX_LOG" \
   && grep -q '^pane-state ' "$BRIDGE_LOG" && echo "$out" | grep -q '^PANES-READY @relsess'; } \
   && ok "T-RELAUNCH an idle pane is respawned, its launch line typed, then panes-ready re-checks (closed delivery no longer blocks)" \
   || bad "T-RELAUNCH success rc=$rc out=$out tmux=$(cat "$TMUX_LOG")"

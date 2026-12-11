@@ -66,9 +66,14 @@ def run(argv, timeout=10):
 
 
 def list_panes(session):
-    """pane_index -> {pid, command, worker, provider}; None when tmux cannot list the session."""
+    """pane_index -> {pid, command, worker, provider}; None when tmux cannot list the session.
+
+    Qualified to the forge window explicitly (window 0, the same constant bin/forge-bridge's
+    WINDOW uses): `tmux list-panes -t <session>` with no window lists only the session's
+    currently *active* window, so a second tmux window (e.g. an operator's own `Ctrl-b c`)
+    would make every forge pane outside it read as missing -> classify() -> "dead"."""
     # -u: tmux >= 3.6 rewrites tabs to "_" under a non-UTF-8 locale (test_tmux_locale.py).
-    cp = run([tmux_bin(), "-u", "list-panes", "-t", session, "-F",
+    cp = run([tmux_bin(), "-u", "list-panes", "-t", "%s:0" % session, "-F",
               "#{pane_index}\t#{pane_pid}\t#{pane_current_command}\t#{@forge-worker}\t#{@forge-provider}"])
     if cp is None or cp.returncode != 0:
         return None
