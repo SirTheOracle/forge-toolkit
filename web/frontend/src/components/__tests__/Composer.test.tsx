@@ -72,7 +72,6 @@ describe("composer", () => {
     harness("hello", vi.fn(), onAction);
     fireEvent.keyDown(screen.getByLabelText("message"), { key: "Enter", metaKey: true });
     fireEvent.keyDown(screen.getByLabelText("message"), { key: "Enter", ctrlKey: true });
-    fireEvent.keyDown(screen.getByLabelText("message"), { key: "Enter" });
     expect(onAction).toHaveBeenCalledTimes(2);
     expect(onAction).toHaveBeenCalledWith("message", { text: "hello" });
   });
@@ -80,6 +79,103 @@ describe("composer", () => {
   it("has no target line when no ask is open", () => {
     harness("hi");
     expect(screen.queryByText("Plain message")).toBeNull();
+  });
+});
+
+describe("composer: Enter to send (chat-typical)", () => {
+  it("Enter sends when a send is allowed", () => {
+    const onAction = vi.fn();
+    harness("hello", vi.fn(), onAction);
+    fireEvent.keyDown(screen.getByLabelText("message"), { key: "Enter" });
+    expect(onAction).toHaveBeenCalledWith("message", { text: "hello" });
+  });
+
+  it("Shift+Enter does not send (it adds a line)", () => {
+    const onAction = vi.fn();
+    harness("hello", vi.fn(), onAction);
+    fireEvent.keyDown(screen.getByLabelText("message"), { key: "Enter", shiftKey: true });
+    expect(onAction).not.toHaveBeenCalled();
+  });
+
+  it("Enter during IME composition does not send", () => {
+    const onAction = vi.fn();
+    harness("hello", vi.fn(), onAction);
+    fireEvent.keyDown(screen.getByLabelText("message"), { key: "Enter", isComposing: true });
+    expect(onAction).not.toHaveBeenCalled();
+  });
+
+  it("Enter at keyCode 229 (an alternate IME signal) does not send", () => {
+    const onAction = vi.fn();
+    harness("hello", vi.fn(), onAction);
+    fireEvent.keyDown(screen.getByLabelText("message"), { key: "Enter", keyCode: 229 });
+    expect(onAction).not.toHaveBeenCalled();
+  });
+
+  it("Enter with an empty or whitespace-only box does nothing", () => {
+    const onAction = vi.fn();
+    harness("   ", vi.fn(), onAction);
+    fireEvent.keyDown(screen.getByLabelText("message"), { key: "Enter" });
+    expect(onAction).not.toHaveBeenCalled();
+  });
+
+  it("Enter while busy (a send already in flight) does not send again", () => {
+    const onAction = vi.fn();
+    harness("hello", vi.fn(), onAction, true);
+    fireEvent.keyDown(screen.getByLabelText("message"), { key: "Enter" });
+    expect(onAction).not.toHaveBeenCalled();
+  });
+
+  it("Enter while sending is disabled does not send", () => {
+    const onAction = vi.fn();
+    render(
+      <Composer detail={detail} mutationsEnabled={false} draft="hello"
+                onDraftChange={vi.fn()} onAction={onAction} busy={false} />,
+    );
+    fireEvent.keyDown(screen.getByLabelText("message"), { key: "Enter" });
+    expect(onAction).not.toHaveBeenCalled();
+  });
+
+  it("names Enter and Shift+Enter in the hint, with no Cmd+Return wording", () => {
+    harness("hi");
+    expect(screen.getByText("Enter sends · Shift+Enter adds a line")).toBeInTheDocument();
+    expect(screen.queryByText(/Cmd/)).toBeNull();
+    expect(screen.queryByText(/Command.?Return/)).toBeNull();
+  });
+});
+
+describe("composer: auto-grow height", () => {
+  it("follows scrollHeight up to a cap, then scrolls inside instead of growing further", () => {
+    const scrollHeight = vi.spyOn(HTMLTextAreaElement.prototype, "scrollHeight", "get");
+    scrollHeight.mockReturnValue(80);
+    const { rerender } = harness("one line");
+    const ta = screen.getByLabelText("message") as HTMLTextAreaElement;
+    expect(ta.style.height).toBe("80px");
+    expect(ta.style.overflowY).toBe("hidden");
+
+    scrollHeight.mockReturnValue(5000); // far past the ~12-line / 40vh cap
+    rerender(
+      <Composer detail={detail} mutationsEnabled draft={"line\n".repeat(60)}
+                onDraftChange={vi.fn()} onAction={vi.fn()} busy={false} />,
+    );
+    const capped = parseFloat(ta.style.height);
+    expect(capped).toBeLessThan(5000);
+    expect(capped).toBeLessThanOrEqual(Math.min(12 * 21, window.innerHeight * 0.4));
+    expect(ta.style.overflowY).toBe("auto");
+  });
+
+  it("shrinks back down when the draft is cleared, e.g. after a successful send", () => {
+    const scrollHeight = vi.spyOn(HTMLTextAreaElement.prototype, "scrollHeight", "get");
+    scrollHeight.mockReturnValue(120);
+    const { rerender } = harness("several\nlines\nof\ntext");
+    const ta = screen.getByLabelText("message") as HTMLTextAreaElement;
+    expect(ta.style.height).toBe("120px");
+
+    scrollHeight.mockReturnValue(29); // back to roughly one line
+    rerender(
+      <Composer detail={detail} mutationsEnabled draft=""
+                onDraftChange={vi.fn()} onAction={vi.fn()} busy={false} />,
+    );
+    expect(ta.style.height).toBe("29px");
   });
 });
 

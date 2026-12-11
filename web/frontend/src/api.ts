@@ -2,6 +2,7 @@ import type {
   DirectoryListing,
   EndPreview,
   FleetSnapshot,
+  LinkCheckResponse,
   OperationReceipt,
   Problem,
   ProjectView,
@@ -104,6 +105,18 @@ export const postEndPreview = (sessionKey: string) =>
 
 export const postFinishEnd = (endKey: string, body: ActionBody) =>
   request<OperationReceipt>(`/api/ends/${encodeURIComponent(endKey)}/actions/finish`,
+    { method: "POST", body: JSON.stringify(body) });
+
+/** cc-clickable-links. Read-only: which of these path candidates exist for this session.
+ * The client sends text only; the server resolves relative ones against the session's root. */
+export const checkLinks = (sessionKey: string, candidates: string[]) =>
+  request<LinkCheckResponse>(`/api/sessions/${encodeURIComponent(sessionKey)}/links/check`,
+    { method: "POST", body: JSON.stringify({ candidates }) });
+
+/** cc-clickable-links. Open one link through the backend (`/usr/bin/open`); a mutation like any
+ * other action, so it carries a request_id and the displayed revision. */
+export const postOpenLink = (sessionKey: string, body: ActionBody & { kind: "url" | "path"; target: string }) =>
+  request<OperationReceipt>(`/api/sessions/${encodeURIComponent(sessionKey)}/actions/open-link`,
     { method: "POST", body: JSON.stringify(body) });
 
 /** Save a project (a name + an existing git directory). Refusals arrive as ApiProblem. */

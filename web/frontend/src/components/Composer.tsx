@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef } from "react";
 import type { Ref } from "react";
 import type { ActionBody } from "../api";
 import type { SessionDetailView } from "../types";
@@ -5,6 +6,21 @@ import type { ReplyTarget } from "../session";
 import { actionableAsks } from "../session";
 
 const TEXT_MAX_BYTES = 64 * 1024;
+
+/** Auto-grow tuning: start at one line, grow with the content, and stop at whichever cap is
+ * smaller — about 12 lines, or 40% of the viewport — then scroll inside instead of growing
+ * further (so the box never eats the whole page on a long paste). */
+const MAX_LINES = 12;
+const PX_PER_LINE = 21; // the composer's fs-14 text at a 1.46 line-height, rounded
+const MAX_VIEWPORT_FRACTION = 0.4;
+
+function autosize(el: HTMLTextAreaElement) {
+  el.style.height = "auto";
+  const cap = Math.min(MAX_LINES * PX_PER_LINE, window.innerHeight * MAX_VIEWPORT_FRACTION);
+  const next = Math.min(el.scrollHeight, cap);
+  el.style.height = `${next}px`;
+  el.style.overflowY = el.scrollHeight > cap ? "auto" : "hidden";
+}
 
 interface Props {
   detail: SessionDetailView;
@@ -39,6 +55,21 @@ export default function Composer({
     if (target.kind === "ask") onAction("answer", { ask_key: target.askKey, text: draft });
     else onAction("message", { text: draft });
   };
+
+  const taRef = useRef<HTMLTextAreaElement | null>(null);
+  const setTextareaRef = (el: HTMLTextAreaElement | null) => {
+    taRef.current = el;
+    if (typeof inputRef === "function") inputRef(el);
+    else if (inputRef) (inputRef as { current: HTMLTextAreaElement | null }).current = el;
+  };
+  useLayoutEffect(() => {
+    if (taRef.current) autosize(taRef.current);
+  }, [draft]);
+  useLayoutEffect(() => {
+    const onResize = () => { if (taRef.current) autosize(taRef.current); };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
   return (
     <div className="composer">
       {asks.length > 0 && (
@@ -66,21 +97,27 @@ export default function Composer({
       {notice && <p className="target-line target-ask" role="status">That question is no longer open. This will be sent as a plain message.</p>}
       <div className="composer-box">
         <textarea
-          ref={inputRef}
+          ref={setTextareaRef}
           aria-label="message"
-          rows={2}
+          rows={1}
           value={draft}
           onChange={(event) => { onDismissNotice?.(); onDraftChange(event.target.value); }}
           onKeyDown={(event) => {
-            if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && canSend) {
-              event.preventDefault();
-              send();
+            if (event.key !== "Enter") return;
+            if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+            if (event.metaKey || event.ctrlKey) {
+              if (canSend) { event.preventDefault(); send(); }
+              return;
             }
+            if (event.shiftKey) return;
+            event.preventDefault();
+            if (canSend) send();
           }}
           placeholder="Reply to the orchestrator"
         />
         <button className="primary" disabled={!canSend} onClick={send}>{sendLabel}</button>
       </div>
+      <p className="composer-hint">Enter sends · Shift+Enter adds a line</p>
       {(tooLong || bytes > TEXT_MAX_BYTES * 0.9) && (
         <p className={tooLong ? "composer-note bad" : "composer-note"}>
           {bytes} / {TEXT_MAX_BYTES} bytes{tooLong ? " — too long to send" : ""}

@@ -23,7 +23,7 @@ from fastapi import Body, FastAPI, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import project_api, repo_identity
+from . import links, orchestrator, panes, project_api, repo_identity
 from .actions import ActionRefused, ActionRunner, Plan
 from .end_previews import EndPreviews
 from .ack import ack_scope
@@ -34,13 +34,17 @@ from .launch import LaunchSpec
 from .models import (
     AckRequest,
     AnswerRequest,
+    AnswerTerminalRequest,
     ControlRequest,
     ActionEnvelope,
     DismissRequest,
     EndPreview,
     EndRequest,
     FleetSnapshot,
+    LinkCheckRequest,
+    LinkCheckResponse,
     MessageRequest,
+    OpenLinkRequest,
     OperationReceipt,
     ParkRequest,
     Problem,
@@ -83,6 +87,8 @@ _STATUS_FOR_CODE = {
     "unknown_project": 404,
     "project_store_unavailable": 409,
     "forbidden_host": 403,
+    #: cc-clickable-links: a link target that fails the scheme allowlist or no longer exists.
+    "link_refused": 422,
 }
 
 
@@ -393,6 +399,69 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                 object_ref=ref, revalidate_object=revalidate)
         return await runner.submit("dismiss", payload.model_dump(), factory, key)
 
+    @app.post("/api/sessions/{key}/actions/answer-terminal", response_model=OperationReceipt)
+    async def post_answer_terminal(key: str, payload: AnswerTerminalRequest) -> OperationReceipt:
+        """Answer a pane-0 AskUserQuestion selector from the Command Center (plan
+        cc-terminal-answer-buttons). `dialog_id` is the handle shown on the matching
+        `AwaitingOwner`; everything else about WHAT is typed into the pane is resolved
+        server-side, under the lock, immediately before launch — the request contributes only
+        the validated `option_index`."""
+        snapshot, detail = _session(key)
+        _revision_guard(snapshot, payload.revision)
+        identity = detail.identity
+        ref = handles.resolve(payload.dialog_id, expect_kind="terminal_dialog")
+        if ref.session_key != identity.key:
+            raise ActionRefused("object_changed", "dialog handle belongs to another session")
+        awaiting = detail.orchestrator.summary.awaiting_owner if detail.orchestrator else []
+        entry = next((a for a in awaiting
+                     if a.kind == "terminal" and a.dialog_id == payload.dialog_id), None)
+        if entry is None or not entry.answerable:
+            raise ActionRefused("not_actionable",
+                                "this dialog can no longer be answered from the browser")
+        if not (1 <= payload.option_index <= len(entry.options)):
+            raise ActionRefused("not_actionable",
+                                "option %d is out of range (%d option(s))"
+                                % (payload.option_index, len(entry.options)))
+
+        def revalidate() -> tuple[str, str]:
+            from .discovery import LiveSession
+
+            live = LiveSession(name=identity.name, root=identity.root, session_id=identity.session_id,
+                               created=identity.created, has_dev=True)
+            perm = orchestrator.live_terminal_perm(live)
+            if perm is None:
+                return "gone", ""
+            tool = str(perm.get("tool_name") or "")
+            options = [str(o)[:60] for o in perm.get("question_options") or []][:8]
+            question_count = perm.get("question_count") if isinstance(perm.get("question_count"), int) else None
+            answerable = orchestrator.answerable_perm(
+                tool, perm["_identity"], question_count, bool(perm.get("multi_select")), options)
+            if not answerable or not (1 <= payload.option_index <= len(options)):
+                return "gone", ""
+            # Finding 1c: under the lock, immediately before the send, prove the chosen option
+            # is actually on screen. Fail CLOSED — a capture error, an empty capture or no
+            # matching line refuses the send rather than guessing the dialog is still open.
+            screen = panes.capture_pane0(cfg, "%s:0.0" % identity.session_id)
+            if not panes.option_visible(screen, payload.option_index, options[payload.option_index - 1]):
+                raise ActionRefused(
+                    "object_changed",
+                    "the chosen option is not visible on the orchestrator's screen right now")
+            version = str(perm.get("emitted_at_precise") or perm.get("emitted_at") or "")
+            return version, HandleTable.compute_key(
+                "terminal_dialog", identity.key, "terminal-dialog", version)
+
+        def factory() -> Plan:
+            return Plan(
+                action="answer-terminal",
+                argv=runner.commands.answer_terminal(identity.session_id, str(payload.option_index)),
+                cwd=identity.root, lock_key=identity.key, lock_kind="session",
+                session_name=identity.name, session_id=identity.session_id,
+                session_created=identity.created, session_root=identity.root,
+                object_ref=ref, revalidate_object=revalidate,
+            )
+
+        return await runner.submit("answer-terminal", payload.model_dump(), factory, key)
+
     async def _control(key: str, payload: ControlRequest) -> OperationReceipt:
         snapshot, detail = _session(key)
         _revision_guard(snapshot, payload.revision)
@@ -535,6 +604,78 @@ def create_app(cfg: Config | None = None) -> FastAPI:
             lambda: _pending_plan("resolve", detail, payload, payload.pending_key, payload.note),
             key,
         )
+
+    # ── clickable links (cc-clickable-links) ─────────────────────────────────
+
+    @app.middleware("http")
+    async def loopback_link_routes(request: Request, call_next):
+        """The link routes report filesystem facts and launch /usr/bin/open, so they take the
+        DNS-rebinding guard project_api applies to the folder browser. A MIDDLEWARE, registered
+        after reconcile_before_resolution: Starlette runs the last-registered middleware first,
+        so a non-loopback request is refused 403 before reconcile can answer it (a 409 on a
+        server-instance mismatch, or a stored receipt for a known request_id). Host name only,
+        not port: the native app (127.0.0.1:58730) and the Vite proxy (127.0.0.1:5190) both pass."""
+        path = request.url.path
+        if (path.startswith("/api/sessions/")
+                and (path.endswith("/links/check") or path.endswith("/actions/open-link"))
+                and not project_api.host_allowed(request.headers.get("host"))):
+            return problem("forbidden_host",
+                           "this route answers only requests addressed to 127.0.0.1 or localhost")
+        return await call_next(request)
+
+    @app.post("/api/sessions/{key}/links/check", response_model=LinkCheckResponse)
+    def post_link_check(key: str, payload: LinkCheckRequest):
+        """READ-ONLY although it is a POST (a bounded list does not belong in a query string):
+        `os.stat` on each candidate, never a subprocess, and not mutations-gated. Relative
+        candidates are joined to THIS session's root, taken from the server's own inventory.
+        Bounded (D4): an over-limit request is refused whole, in the Problem shape. The route
+        name avoids `resolve`, which the reconcile middleware treats specially."""
+        if len(payload.candidates) > links.CANDIDATES_MAX:
+            raise ActionRefused("not_actionable",
+                                "at most %d link candidates per request" % links.CANDIDATES_MAX)
+        if any(len(candidate) > links.CANDIDATE_MAX_CHARS for candidate in payload.candidates):
+            raise ActionRefused("not_actionable",
+                                "a link candidate is longer than %d characters" % links.CANDIDATE_MAX_CHARS)
+        snapshot = collector.snapshot()
+        detail = snapshot.details.get(key)
+        if detail is None:
+            return problem("unknown_session",
+                           "no live session for handle %s in revision %d"
+                           % (key, snapshot.revision), revision=snapshot.revision)
+        return LinkCheckResponse(results=links.check(payload.candidates, detail.identity.root))
+
+    @app.post("/api/sessions/{key}/actions/open-link", response_model=OperationReceipt)
+    async def post_open_link(key: str, payload: OpenLinkRequest) -> OperationReceipt:
+        """Open one link (D1/D4). Same envelope and guards as every other action: request_id
+        dedup, the server-instance check in the middleware, mutations_enabled, the contract
+        recheck, and live-identity revalidation under a lock. The target is re-validated (URL)
+        or re-resolved against the session root (path) when the plan is built; the child is
+        always /usr/bin/open via runner.execute (argv array, controlled env, stdin /dev/null).
+        Its lock is per-session but SEPARATE from the session lock, so a slow dispatch never
+        delays a Finder window and a link click never delays a dispatch. The session_* fields
+        make _revalidate re-check live identity under the lock (one tmux probe per click)."""
+        snapshot, detail = _session(key)
+        _revision_guard(snapshot, payload.revision)
+        identity = detail.identity
+
+        def factory() -> Plan:
+            try:
+                if payload.kind == "url":
+                    argv = runner.commands.open_url(links.validate_url(payload.target))
+                else:
+                    path, kind = links.require_path(payload.target, identity.root)
+                    argv = (runner.commands.open_folder(path) if kind == "directory"
+                            else runner.commands.reveal_file(path))
+            except links.LinkRefused as exc:
+                raise ActionRefused("link_refused", str(exc)) from exc
+            return Plan(
+                action="open-link", argv=argv, cwd=identity.root,
+                lock_key="open-link:" + identity.key, lock_kind="root",
+                session_name=identity.name, session_id=identity.session_id,
+                session_created=identity.created, session_root=identity.root,
+            )
+
+        return await runner.submit("open-link", payload.model_dump(), factory, key)
 
     @app.post("/api/spawn", response_model=OperationReceipt)
     async def post_spawn(payload: SpawnRequest) -> OperationReceipt:

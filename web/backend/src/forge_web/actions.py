@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable
 from .ack import AckOutcome, AckReceipt, AckRunner, AckTarget, run_ack
 from .config import Config, child_env, recheck_contract
 from .handles import HandleTable, HandleError, ObjectRef, ReceiptStore, Reservation, canonical_body_sha
+from .links import OPEN_BIN
 from .models import (
     EndComponent,
     OperationReceipt,
@@ -175,6 +176,20 @@ class CommandTable:
             "send-keys", "-t", target, "Enter",
         ]
 
+    def answer_terminal(self, sid: str, digit: str) -> list[str]:
+        """Answer a pane-0 AskUserQuestion selector: leave copy mode (as `clear` does), then
+        send the option's digit as a literal key. No Enter: evidence does not establish that
+        Claude Code's selector needs one, and an unneeded Enter could land on a LATER, unrelated
+        dialog if one has already opened (plan: "an unneeded Enter must never be sent"). `digit`
+        is the only thing here that ever varied with the request, and it is validated upstream
+        to be a single ASCII digit 1-8 before this is called."""
+        target = "%s:0.0" % sid
+        return [
+            str(self.cfg.exe.tmux),
+            "if-shell", "-F", "-t", target, "#{pane_in_mode}", "send-keys -t '%s' -X cancel" % target, ";",
+            "send-keys", "-t", target, "-l", digit,
+        ]
+
     def park(self, name: str, root: str, sid: str, created: str, *, slug: str, stage: str,
              reason: str, pending_ts: str, callback_id: str, callback_sha: str) -> list[str]:
         return [
@@ -230,6 +245,23 @@ class CommandTable:
         """The same query `forge worktree ensure` uses to decide adoption. Bare `git`, resolved on
         child_env's PATH — the git the ensure child itself resolves."""
         return ["git", "-C", source, "show-ref", "--verify", "--quiet", "refs/heads/" + branch]
+
+    # cc-clickable-links. The ONLY argv shapes a link click can produce. No `-a`, `-b`, `-e`
+    # or `-t`, and a file is only ever REVEALED (`-R`): nothing here hands a file to an editor
+    # or to its default application (C2). Validation happens upstream in links.py.
+
+    def open_url(self, url: str) -> list[str]:
+        """`-u` makes `open` treat the argument as a URL even when a file of that name exists
+        in the cwd (the session root)."""
+        return [OPEN_BIN, "-u", url]
+
+    def open_folder(self, path: str) -> list[str]:
+        """A Finder window on the folder. `--`: the path can never be read as an option."""
+        return [OPEN_BIN, "--", path]
+
+    def reveal_file(self, path: str) -> list[str]:
+        """A Finder window with the file selected; never opens the file itself."""
+        return [OPEN_BIN, "-R", "--", path]
 
 
 # ── outcome parsing ──────────────────────────────────────────────────────────
@@ -659,6 +691,11 @@ class ActionRunner:
                     "Clear context sent to the orchestrator pane. It starts its next message "
                     "with no memory of this conversation." if completed and rc == 0
                     else "Clear context was NOT sent (rc %d)." % rc)
+            elif plan.action == "answer-terminal":
+                receipt.components = OutcomeComponents(delivered=(completed and rc == 0))
+                receipt.summary = (
+                    "Option sent to the orchestrator's terminal selector (pane 0)." if completed and rc == 0
+                    else "The option was NOT sent (rc %d)." % rc)
             elif plan.action in ("park", "resolve"):
                 receipt.components = parse_park(out, err)
                 receipt.summary = _park_summary(receipt.components, rc)
@@ -679,6 +716,10 @@ class ActionRunner:
                     if receipt.components.end_id and plan.end_key_factory is not None:
                         receipt.components.end_key = plan.end_key_factory(receipt.components.end_id)
                     receipt.summary = _end_summary(receipt.components)
+            elif plan.action == "open-link":
+                opened = completed and rc == 0
+                receipt.components = OutcomeComponents(delivered=opened)
+                receipt.summary = _open_link_summary(plan.argv, rc, err)
             if not completed:
                 receipt.uncertainty = (
                     "The child did not report completion; whether it applied anything is "
@@ -854,6 +895,19 @@ def _park_summary(components: OutcomeComponents, rc: int) -> str:
     elif components.finalize == "ready":
         base += " Finalize READY."
     return base
+
+
+def _open_link_summary(argv: list[str], rc: int, err: str) -> str:
+    """Plain English for the inline note next to a link (D4)."""
+    if rc != 0:
+        detail = err.strip()[:300]
+        return "It could not be opened (rc %d)%s" % (rc, ": " + detail if detail else ".")
+    flag = argv[1] if len(argv) > 1 else ""
+    if flag == "-u":
+        return "Opened in your default browser."
+    if flag == "-R":
+        return "Shown in Finder."
+    return "Opened in Finder."
 
 
 def _spawn_summary(components: OutcomeComponents, rc: int) -> str:

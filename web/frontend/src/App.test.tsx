@@ -356,7 +356,7 @@ it("an answer recorded but not delivered keeps the draft, drops the vanished cho
 });
 it("labels Send, not Send and next, when the only other Needs-you row is already covered",async()=>{
  withAsks(["a","b"]);
- const item=(key:string)=>({kind:"ask" as const,text:"Waiting for you.",pane_label:null,question:"Choose a path",options:[],question_count:null,tool_name:null,command:null,ask_key:`k-${key}`,evidence:"record" as const,detail:""});
+ const item=(key:string)=>({kind:"ask" as const,text:"Waiting for you.",pane_label:null,question:"Choose a path",options:[],question_count:null,tool_name:null,command:null,ask_key:`k-${key}`,answerable:false,dialog_id:null,evidence:"record" as const,detail:""});
  vi.mocked(api.getSession).mockImplementation(async key=>({...detail(key),asks:[{...theAsk,object_key:`k-${key}`,ask_id:`ask-${key}`}],
    orchestrator:orchestrator({state:"waiting_owner",activity:"Waiting for you.",awaiting_owner:[item(key)],evidence_at:"2026-12-04T11:00:00Z",
      live:{...orchestrator().summary.live,state:"waiting_owner",line:"Waiting for you."}},{transcript_revision:"r"})}));

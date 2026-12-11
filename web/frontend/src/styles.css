@@ -296,6 +296,15 @@ svg.lucide.fi-project-icon { color: var(--project, var(--muted)); }
 .rich code { font-size: .86em; background: var(--bg); border-radius: 4px; padding: 1px 4px; }
 .rich-code { font-size: var(--fs-12); line-height: 1.45; white-space: pre; overflow-x: auto; max-height: 22rem;
   border-radius: var(--r-8); margin: 8px 0; }
+/* cc-clickable-links: a <button> that looks like an inline link; it wraps long paths/URLs. */
+.rich-link { display: inline; background: none; border: 0; padding: 0; margin: 0; min-height: 0; font: inherit;
+  color: var(--accent); text-decoration: underline; text-underline-offset: 2px; text-align: inherit;
+  overflow-wrap: anywhere; cursor: pointer; }
+.rich-link:hover { text-decoration-thickness: 2px; }
+.rich-link[aria-busy="true"] { cursor: progress; opacity: .7; }
+.rich-link code { color: inherit; }
+.rich-link-problem { margin-left: 6px; color: var(--danger); font-size: var(--fs-12); }
+.rich-link-note { margin-left: 6px; color: var(--muted); font-size: var(--fs-12); }
 
 /* docked composer: the tray and the outcome card are allowed to shrink (and scroll inside
  * themselves); the composer (reply box + Send) never does, so it is always fully in view even
@@ -320,14 +329,17 @@ svg.lucide.fi-project-icon { color: var(--project, var(--muted)); }
 .target-line select { min-height: var(--tap); border: 1px solid var(--line); background: var(--bg);
   border-radius: var(--r-8); padding: 0 8px; font-size: var(--fs-12); }
 .composer-box { border: 1px solid var(--line); background: var(--bg); border-radius: 8px; padding: 7px;
-  display: flex; align-items: center; gap: 8px; }
+  display: flex; align-items: flex-end; gap: 8px; }
+/* auto-grow: Composer.tsx sets height from scrollHeight (capped) via inline style; overflow-y
+ * toggles to auto only once the cap is hit, so it scrolls inside instead of growing further. */
 .composer-box textarea { flex: 1; min-width: 0; min-height: 0; border: 0; outline: none; resize: none; font-size: var(--fs-14);
-  line-height: 1.46; padding: 4px; background: none; }
+  line-height: 1.46; padding: 4px; background: none; overflow-y: hidden; }
 .composer-box:focus-within { border-color: var(--accentLine); }
-.composer-box .primary { position: relative; min-height: 30px; padding: 4px 8px; border: 1px solid var(--line); background: var(--raisedBg);
+.composer-box .primary { position: relative; flex: none; min-height: 30px; padding: 4px 8px; border: 1px solid var(--line); background: var(--raisedBg);
   color: var(--text); border-radius: 6px; font-size: var(--fs-12); font-weight: 550; }
 .composer-box .primary::after { content: ""; position: absolute; left: 0; right: 0; top: -7px; bottom: -7px; }
 .composer-note { margin: 0; font-size: var(--fs-12); color: var(--muted); }
+.composer-hint { margin: 0; font-size: var(--fs-12); color: var(--muted); }
 textarea::placeholder { color: var(--muted); }
 
 /* ── Details, receipts and diagnostics: class names kept, colours from the tokens ── */

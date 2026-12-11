@@ -535,9 +535,65 @@ def test_clear_types_the_fixed_command_into_pane_zero_of_the_resolved_session(ch
     assert all(a == target for i, a in enumerate(argv) if argv[i - 1] == "-t")
 
 
+def test_answer_terminal_sends_only_the_digit_and_no_enter(checkout):
+    cfg = checkout.cfg()
+    argv = CommandTable(cfg).answer_terminal(SID, "2")
+    target = "%s:0.0" % SID
+    assert argv[0] == str(cfg.exe.tmux)
+    assert argv[argv.index("-l") + 1] == "2"
+    # No trailing "Enter": an unneeded Enter could land on a later, unrelated dialog.
+    assert "Enter" not in argv
+    assert argv[-4:] == ["-t", target, "-l", "2"]
+    assert all(a == target for i, a in enumerate(argv) if argv[i - 1] == "-t")
+
+
 def test_pane_context_is_normalised_to_percent_used():
     from forge_web.panes import parse_context
     assert parse_context("stuff\n  [Opus 5.5] ctx: 91k (9%)\n  auto mode on\n") == (9, "91k")
     assert parse_context("› Ask Codex\n  GPT high · Context 42% left · ~/x\n") == (58, None)
     assert parse_context("$ ls\nfile\n") == (None, None)
     assert parse_context("") == (None, None)
+
+
+# ── answer-terminal screen check (review finding 1c) ─────────────────────────
+
+
+def test_option_visible_matches_a_numbered_selector_row():
+    from forge_web.panes import option_visible
+    screen = "Pick one:\n  1. Yes, proceed\n  2. No, cancel\n"
+    assert option_visible(screen, 1, "Yes, proceed") is True
+    assert option_visible(screen, 2, "No, cancel") is True
+    assert option_visible(screen, 1, "No, cancel") is False       # wrong option/label pairing
+    assert option_visible(screen, 2, "Yes, proceed") is False
+
+
+def test_option_visible_tolerates_a_cursor_glyph_and_wrapping():
+    from forge_web.panes import option_visible
+    # A selection cursor before the number, and the label's tail wrapped to its own line by
+    # a narrow terminal: only a short, whitespace-collapsed PREFIX is required.
+    screen = "❯ 1. This option's label is long enough to\nwrap onto a second physical line\n"
+    assert option_visible(screen, 1, "This option's label is long enough to wrap onto a second physical line") is True
+
+
+def test_option_visible_fails_closed():
+    from forge_web.panes import option_visible
+    assert option_visible(None, 1, "Yes") is False                # capture error
+    assert option_visible("", 1, "Yes") is False                  # empty capture
+    assert option_visible("  1. Yes\n", 1, "") is False            # no label to prove
+    assert option_visible("  1. Yes\n", 2, "Yes") is False         # no matching line
+    assert option_visible("  1. Yes\n", 9, "Yes") is False         # out of the 1-8 selector range
+
+
+def test_capture_pane0_reads_the_fake_tmux_screen(checkout):
+    from forge_web.panes import capture_pane0
+    checkout.set_screen(["  1. Yes"])
+    screen = capture_pane0(checkout.cfg(), "%s:0.0" % SID)
+    assert screen is not None and "1. Yes" in screen
+
+
+def test_capture_pane0_fails_closed_on_a_nonzero_exit(checkout, monkeypatch):
+    from forge_web.panes import capture_pane0
+    checkout.set_screen(["  1. Yes"])
+    monkeypatch.setenv("FAKE_TMUX_RC", "1")
+    checkout.env["FAKE_TMUX_RC"] = "1"
+    assert capture_pane0(checkout.cfg(), "%s:0.0" % SID) is None

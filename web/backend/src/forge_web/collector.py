@@ -868,7 +868,8 @@ class Collector:
                 # counts as known-and-absent.
                 pane_known=inventory.pane_commands is not None and bool(recorded_pane_id),
                 pane_present=pane_match is not None,
-                pane_command=pane_match, now=projection_now)
+                pane_command=pane_match, now=projection_now,
+                handles=self.handles, session_key=key)
         except Exception:
             orch_view = orchestrator.unavailable_view()
         summary = orch_view.summary

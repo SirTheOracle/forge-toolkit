@@ -1,13 +1,15 @@
 import { Fragment, useId, useMemo, useRef, useState, useEffect } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiProblem, getTranscript } from "../api";
 import type {
-  AwaitingOwner, SessionDetailView, TranscriptMessage, TranscriptPage,
+  AwaitingOwner, FleetSnapshot, OperationReceipt, SessionDetailView, TranscriptMessage, TranscriptPage,
 } from "../types";
 import { AskCards, TERMINAL_REQUIRED } from "./ActionCards";
 import Icon from "./Icon";
 import type { IconName } from "./Icon";
 import RichText from "./RichText";
+import { sessionLinks } from "../links";
+import type { RichLinks } from "../links";
 import { findAskingMessage, isPaneZeroDialog, workerNotices } from "../session";
 import { activitySignals, announcement } from "../activity";
 import type { ActivityState } from "../activity";
@@ -85,12 +87,46 @@ export function ActivityBanner({ detail, now }: { detail: SessionDetailView; now
 function boardTerminal(detail: SessionDetailView): AwaitingOwner[] {
   return detail.board_items.filter((row) => TERMINAL_REQUIRED.has(row.condition)).map((row): AwaitingOwner => ({
     kind: "terminal", text: row.msg, pane_label: null, question: null, options: [],
-    question_count: null, tool_name: null, command: null, ask_key: null, evidence: "board",
+    question_count: null, tool_name: null, command: null, ask_key: null,
+    answerable: false, dialog_id: null, evidence: "board",
     detail: "An ordinary message to pane 0 is still available below, but it is not modal approval.",
   }));
 }
 
-function TerminalBlock({ item, name }: { item: AwaitingOwner; name: string }) {
+/** The shape App/SessionDetail's action pipeline hands down; see SessionDetail.Outcome. Kept
+ * structural (not imported) to avoid a cycle, since SessionDetail already imports this module. */
+export type TerminalAnswerAction = (action: "answer-terminal", body: { dialog_id: string; option_index: number }) => void;
+interface TerminalAnswerOutcome { action: string; receipt?: OperationReceipt; error?: string }
+
+//: SHOULD-FIX 2(b) — a wrong keystroke-sequence guess must not look like success forever: if
+//: the terminal has not visibly confirmed (the dialog's record is still the SAME one) after
+//: about two polls, re-enable the buttons rather than trusting a bare "delivered" receipt.
+const SENT_CONFIRM_TIMEOUT_MS = 5000;
+
+function TerminalBlock({ item, name, onAnswer, busy, outcome, mutationsEnabled }: {
+  item: AwaitingOwner; name: string;
+  onAnswer?: TerminalAnswerAction; busy?: boolean; outcome?: TerminalAnswerOutcome | null;
+  mutationsEnabled?: boolean;
+}) {
+  const [picked, setPicked] = useState<number | null>(null);
+  const [resolved, setResolved] = useState<"sent" | "refused" | null>(null);
+  const matching = outcome && outcome.action === "answer-terminal" ? outcome : null;
+  useEffect(() => {
+    if (busy || picked === null || resolved !== null || !matching) return;
+    setResolved(matching.receipt?.components.delivered === true ? "sent" : "refused");
+  }, [busy, picked, resolved, matching]);
+  useEffect(() => {
+    if (resolved !== "sent") return;
+    const timer = setTimeout(() => { setResolved(null); setPicked(null); }, SENT_CONFIRM_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [resolved]);
+  const disabled = Boolean(busy) || resolved === "sent" || mutationsEnabled === false;
+  const choose = (n: number) => {
+    if (!onAnswer || !item.dialog_id || disabled) return;
+    setPicked(n); setResolved(null);
+    onAnswer("answer-terminal", { dialog_id: item.dialog_id, option_index: n });
+  };
+  const showButtons = item.answerable && Boolean(item.dialog_id) && Boolean(onAnswer);
   return (
     <div className="open-item terminal-required">
       <p className="open-meta">Answer in the terminal{item.pane_label ? ` · ${item.pane_label}` : ""}</p>
@@ -99,30 +135,58 @@ function TerminalBlock({ item, name }: { item: AwaitingOwner; name: string }) {
       {item.question && item.question_count !== null && item.question_count > 1 && (
         <p className="provenance">Question 1 of {item.question_count}</p>
       )}
-      {item.options.length > 0 && <ul className="feed">{item.options.map((o) => <li key={o}>{o}</li>)}</ul>}
+      {item.options.length > 0 && (showButtons ? (
+        <ul className="feed">
+          {item.options.map((o, i) => (
+            <li key={o}>
+              <button type="button" className="fi-btn" disabled={disabled} onClick={() => choose(i + 1)}>{o}</button>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <ul className="feed">{item.options.map((o) => <li key={o}>{o}</li>)}</ul>
+      ))}
+      {showButtons && resolved === "sent" && picked !== null && (
+        <p className="provenance">Sent option {picked} — waiting for the terminal to confirm.</p>
+      )}
+      {showButtons && resolved === "refused" && (
+        <p role="alert">{matching?.error ?? matching?.receipt?.summary ?? "The option was not sent."}</p>
+      )}
       {item.command && <p className="provenance">{item.tool_name}: {item.command}</p>}
       <p className="provenance">
-        This is a native permission or trust selector in the pane, not a Forge ask. It cannot be
-        answered from the browser. Attach to {name} in tmux and answer it there. {item.detail}
+        {showButtons
+          ? <>This is a native permission or trust selector in the pane, not a Forge ask. Pick an
+              option above, or attach to {name} in tmux and answer it there. {item.detail}</>
+          : <>This is a native permission or trust selector in the pane, not a Forge ask. It cannot be
+              answered from the browser. Attach to {name} in tmux and answer it there. {item.detail}</>}
       </p>
     </div>
   );
 }
 
-/** What is still open, after the last message (plan §3.4 item 5). Render-only, no inputs.
- * `matched` holds the conversational questions already marked in place in the transcript. */
-export function OpenItems({ detail, matched }: { detail: SessionDetailView; matched: Set<AwaitingOwner> }) {
+/** What is still open, after the last message (plan §3.4 item 5). Render-only except for the
+ * pane-0 answer buttons (command-center-terminal-answer-buttons). `matched` holds the
+ * conversational questions already marked in place in the transcript. */
+export function OpenItems({ detail, matched, onAnswer, busy, outcome, mutationsEnabled, links }: {
+  detail: SessionDetailView; matched: Set<AwaitingOwner>;
+  onAnswer?: TerminalAnswerAction; busy?: boolean; outcome?: TerminalAnswerOutcome | null;
+  mutationsEnabled?: boolean;
+  /** cc-clickable-links: the orchestrator's open question links like its messages. */
+  links?: RichLinks;
+}) {
   const items = detail.orchestrator?.summary.awaiting_owner;
   const dialogs = items ? items.filter(isPaneZeroDialog) : boardTerminal(detail);
   const questions = (items ?? []).filter((item) => item.kind === "message" && !matched.has(item));
   const notices = workerNotices(detail);
   return (
     <div className="open-items">
-      {dialogs.map((item, n) => <TerminalBlock key={`t${n}${item.text}`} item={item} name={detail.identity.name} />)}
+      {dialogs.map((item, n) => <TerminalBlock key={`t${n}${item.dialog_id ?? item.text}`} item={item}
+        name={detail.identity.name} onAnswer={onAnswer} busy={busy} outcome={outcome}
+        mutationsEnabled={mutationsEnabled} />)}
       {questions.map((item, n) => (
         <div className="open-item asking" key={`m${n}`}>
           <p className="open-meta">Orchestrator is asking</p>
-          <div className="open-text"><RichText text={item.question ?? item.text} /></div>
+          <div className="open-text"><RichText text={item.question ?? item.text} links={links} /></div>
         </div>
       ))}
       {notices.map((item, n) => {
@@ -163,7 +227,12 @@ const DELIVERY_LABEL: Record<string, string> = {
   failed: "delivery failed",
 };
 
-function MessageItem({ m, now, asking }: { m: TranscriptMessage; now: string; asking: boolean }) {
+function MessageItem({ m, now, asking, links }: {
+  m: TranscriptMessage; now: string; asking: boolean; links?: RichLinks;
+}) {
+  // C4: links are for the orchestrator's responses only — never the owner's or another
+  // sender's text.
+  const textLinks = m.role === "orchestrator" ? links : undefined;
   const age = relativeAge(m.occurred_at, now);
   const firstLine = m.text.split(/\r?\n/, 1)[0] || "Intermediate update";
   return (
@@ -182,9 +251,9 @@ function MessageItem({ m, now, asking }: { m: TranscriptMessage; now: string; as
       {m.text && m.kind === "interim" ? (
         <details className="interim">
           <summary>{firstLine}</summary>
-          <div className="interim-body"><RichText text={m.text} /></div>
+          <div className="interim-body"><RichText text={m.text} links={textLinks} /></div>
         </details>
-      ) : m.text ? <div className={`bubble bubble-${m.role}`}><RichText text={m.text} /></div> : null}
+      ) : m.text ? <div className={`bubble bubble-${m.role}`}><RichText text={m.text} links={textLinks} /></div> : null}
       {m.text_state === "truncated" && <p className="provenance">Clipped to 64 KiB; the remainder was not retained.</p>}
       {m.text_state === "snippet" && <p className="provenance">Only a short snippet was recorded.</p>}
       {m.text_state === "unavailable" && <p className="stale">Message text unavailable.</p>}
@@ -208,10 +277,24 @@ function merge(a: TranscriptMessage[], b: TranscriptMessage[]): TranscriptMessag
 /** The conversation, always mounted for the selected session (hidden, not unmounted, while Details
  * is open). Keyed by session + transcript revision so a bare 2 s poll never refetches; earlier
  * pages are kept across revisions. Open items follow the last message. */
-export function TranscriptPanel({ detail, hidden = false }: { detail: SessionDetailView; hidden?: boolean }) {
+export function TranscriptPanel({ detail, hidden = false, onAnswer, busy, outcome, mutationsEnabled }: {
+  detail: SessionDetailView; hidden?: boolean;
+  onAnswer?: TerminalAnswerAction; busy?: boolean; outcome?: TerminalAnswerOutcome | null;
+  mutationsEnabled?: boolean;
+}) {
   const sessionKey = detail.identity.key;
   const view = detail.orchestrator;
   const revision = view?.transcript_revision ?? "none";
+  // cc-clickable-links: ONE cached, batched resolver per session for every message, so polling
+  // and re-renders never re-ask (D5). A click carries the revision on screen and the server
+  // instance from the fleet query App already polls, as every other action does (D4).
+  const queryClient = useQueryClient();
+  const shownRevision = useRef(detail.revision);
+  shownRevision.current = detail.revision;
+  const links = useMemo(() => sessionLinks(sessionKey, () => ({
+    revision: shownRevision.current,
+    serverInstance: queryClient.getQueryData<FleetSnapshot>(["fleet"])?.server_instance || null,  // null, never an empty string
+  })), [sessionKey, queryClient]);
   const newest = useQuery({
     queryKey: ["transcript", sessionKey, revision],
     queryFn: () => getTranscript(sessionKey),
@@ -282,7 +365,8 @@ export function TranscriptPanel({ detail, hidden = false }: { detail: SessionDet
         {note && <p className="stale">{note}</p>}
         {messages.length === 0 && page && <p className="empty-note">No messages recorded yet.</p>}
         <ol className="transcript-list">
-          {messages.map((m) => <MessageItem key={m.message_id} m={m} now={detail.generated_at} asking={askingIds.has(m.message_id)} />)}
+          {messages.map((m) => <MessageItem key={m.message_id} m={m} now={detail.generated_at} asking={askingIds.has(m.message_id)}
+            links={links} />)}
         </ol>
         {view && view.summary.live.conversation !== "current" && (
           <p className="conversation-freshness">
@@ -292,7 +376,8 @@ export function TranscriptPanel({ detail, hidden = false }: { detail: SessionDet
               : ""}
           </p>
         )}
-        <OpenItems detail={detail} matched={matched} />
+        <OpenItems detail={detail} matched={matched} onAnswer={onAnswer} busy={busy} outcome={outcome}
+          mutationsEnabled={mutationsEnabled} links={links} />
       </div>
     </div>
   );

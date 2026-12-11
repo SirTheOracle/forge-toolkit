@@ -342,6 +342,8 @@ export interface AwaitingOwner {
   tool_name: string | null;
   command: string | null;
   ask_key: string | null;
+  answerable: boolean;
+  dialog_id: string | null;
   evidence: "exact" | "limited" | "board" | "record";
   detail: string;
 }
@@ -457,6 +459,12 @@ export interface OperationReceipt {
   truncated_output: boolean;
   components: OutcomeComponents;
   uncertainty: string;
+}
+
+/** cc-clickable-links: mirror of models.LinkCheckResponse. */
+export type PathKind = "file" | "directory";
+export interface LinkCheckResponse {
+  results: Record<string, PathKind | null>;
 }
 
 export interface Problem {
