@@ -97,6 +97,16 @@ test("End: the in-progress window shows an ending state with no recovery action"
   await expect(page.getByRole("heading", { name: "Session forge-e2e ended" })).toBeVisible({ timeout: 15000 });
 });
 
+test("End: a run whose recorded process has already exited (crash right after the tmux kill) offers recovery, never a frozen 'Ending…' (V2-1)", async ({ page }) => {
+  alterFixture({ end_crash: true });
+  endDirectly("forge-e2e");
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "Ending session forge-e2e…" })).toHaveCount(0);
+  const card = page.locator("article.end-notice");
+  await expect(card).toBeVisible();
+  await expect(card.getByRole("button")).not.toHaveCount(0);
+});
+
 test("End: a partial result names the failed component up front and offers Finish cleanup", async ({ page }) => {
   alterFixture({ end_partial: true });
   endDirectly("forge-e2e");

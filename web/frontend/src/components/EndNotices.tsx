@@ -1,22 +1,22 @@
 import { useState } from "react";
 import type { EndComponent, EndNotice } from "../types";
-import { componentLabel, componentStateLabel, endInProgress, willCloseLabel } from "../endLabels";
+import { componentLabel, componentStateLabel, willCloseLabel } from "../endLabels";
 const KEY="forge-web.dismissed-ends";
 const load=():string[]=>{try{return JSON.parse(localStorage.getItem(KEY)||"[]");}catch{return[];}};
 
 function Card({n,onFinish,onDismiss}:{n:EndNotice;onFinish:(n:EndNotice)=>void;onDismiss:(id:string)=>void}){
- // V-2: while the journal hasn't written every expected component yet, End is still running --
- // the component set so far is a snapshot mid-run, not a stalled or a clean result. No action
- // is offered: there is nothing yet for the owner to recover or dismiss. `finished_at` is an
- // authoritative "settled" signal on its own (the backend sets it only once nothing further
- // will change), so it short-circuits the component check for the `ended`/`not_ended` results
- // that carry it.
- if(!n.finished_at&&endInProgress(n.components)) return <article className="card end-notice" key={n.end_id}>
+ // V2-1: "still running" is a backend fact (`running`, collector._process_running: the
+ // journal's own recorded pid and start stamp, re-checked on every read), never guessed from
+ // how many of the 12 named components a mid-run journal happens to have written so far --
+ // that heuristic could never tell a genuinely slow End apart from one whose process had
+ // already crashed, and left the owner with no action forever (V2-1). `finished_at` alone
+ // short-circuits this for the `ended`/`not_ended` results that carry it.
+ if(!n.finished_at&&n.running) return <article className="card end-notice" key={n.end_id}>
   <h3>Ending session {n.name}…</h3>
   <p>Closing panes, broker, lock and pending work. This updates automatically.</p>
  </article>;
  const tmux=n.components.find(c=>c.name==="tmux"); const bad=n.components.filter(c=>["failed","unknown","pending"].includes(c.state));
- // A journal without a tmux component never reads as ended (A9).
+ // A journal without a tmux component never reads as ended, process or no process (A9).
  const tmuxUnknown=!tmux||tmux.state==="unknown";
  const actions=n.components.find(c=>c.name==="session_actions"&&c.state==="pending");
  const waiting=actions?Math.max(1,actions.detail.split(",").filter(Boolean).length):0;
@@ -27,6 +27,8 @@ function Card({n,onFinish,onDismiss}:{n:EndNotice;onFinish:(n:EndNotice)=>void;o
  return <article className="card end-notice" key={n.end_id}><h3>{headline}</h3>
   {tmuxUnknown&&<p>The Command Center could not confirm whether tmux closed the session. Nothing else was changed.</p>}
   {actions&&<p>Waiting for {waiting} earlier {waiting===1?"action":"actions"} to finish</p>}
+  {/* V2-2: the cause goes right under the headline, not after the full component list. */}
+  {bad.length>0&&<ul className="end-bad">{bad.map(c=><li key={c.name}>{componentLabel(c.name)}: {componentStateLabel(c.state)} — {c.detail}</li>)}</ul>}
   {n.closed.length>0&&<details><summary>Closed work</summary><ul>{n.closed.map((row,index)=><li key={index}>
     {willCloseLabel(row)}
     {row.reason?` — ${String(row.reason)}`:""}{row.uncommitted?" — has uncommitted work":""}
@@ -42,7 +44,6 @@ function Card({n,onFinish,onDismiss}:{n:EndNotice;onFinish:(n:EndNotice)=>void;o
   {changed&&changed.length>0&&<details><summary>This project tracks .dev/; these runtime files changed ({changed.length})</summary>
     <ul>{changed.map(path=><li key={path}>{path}</li>)}</ul>
   </details>}
-  {bad.length>0&&<ul className="end-bad">{bad.map(c=><li key={c.name}>{componentLabel(c.name)}: {componentStateLabel(c.state)} — {c.detail}</li>)}</ul>}
   {next&&nextState!=="not_applicable"&&<div className="next-start" role="group" aria-label="Next start at this root (not part of this end)">
     <h4>Next start at this root (not part of this end)</h4>
     <p>{nextState==="yes"?"Ready for the next start."

@@ -4,6 +4,7 @@ import datetime
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import time
 import uuid
@@ -27,6 +28,14 @@ def stamp():
 
 def value(flag, default=None):
     return args[args.index(flag)+1] if flag in args else default
+
+def own_process():
+    """This fixture call's own pid and `ps lstart` start stamp, mirroring the `process` field
+    a real `lib/forge_end.py` writes (V2-1), so an e2e case can simulate a genuinely live or a
+    genuinely dead End/Finish process rather than faking the collector's own liveness check."""
+    pid = os.getpid()
+    out = subprocess.run(['/bin/ps', '-o', 'lstart=', '-p', str(pid)], capture_output=True, text=True)
+    return {'pid': pid, 'started': out.stdout.strip()}
 
 def write(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -231,7 +240,9 @@ if args[:1] == ['end']:
     # receipt) is reachable in e2e. `end_slow` holds back the terminal write for a moment so a
     # concurrent /api/fleet poll can observe the genuinely in-progress, partial component set
     # first (V-2); `end_partial` leaves one component unsettled, mirroring a result the journal
-    # never marks `finished_at` for.
+    # never marks `finished_at` for; `end_crash` (V2-1) simulates SIGKILL right after the tmux
+    # kill: the journal stays unfinished and its recorded process is dead by the time anything
+    # reads it, because this very call is that process and it is about to exit.
     if state.get('end_partial'):
         components['pending_work'] = {'state': 'unknown', 'detail': 'could not establish the owner of 1 entry'}
     # Mirrors lib/forge_end.py's `result()`/`final()` exactly: `finished_at` is set only for
@@ -245,20 +256,30 @@ if args[:1] == ['end']:
     ends_dir = Path(os.environ.get('HOME', str(BASE/'home'))) / '.local' / 'state' / 'forge' / 'ends'
     journal_path = ends_dir / end_id / 'END.json'
     identity_dict = {'name': sess_name, 'session_id': s['id'], 'created': str(s['created']), 'root': str(root)}
-    def journal(parts, *, finished_at, result):
+    def journal(parts, *, finished_at, result, process):
         write(journal_path, {'schema': 'forge-end/1', 'end_id': end_id, 'identity': identity_dict,
             'session_key': None, 'started_at': stamp(), 'finished_at': finished_at, 'result': result,
-            'components': parts, 'closed': will_close,
+            'process': process, 'components': parts, 'closed': will_close,
             'tracking': {'mode': 'ignored', 'planned_paths': [], 'changed_paths': []},
             'next_start': {'state': 'not_applicable', 'detail': 'regular root'}})
+    if state.get('end_crash'):
+        crashed = {k: components[k] for k in ('identity', 'worktree', 'session_actions', 'tmux')}
+        journal(crashed, finished_at=None, result=None, process=own_process())
+        report = {'end_id': end_id, 'components': crashed, 'closed': will_close}
+        state.setdefault('end_reports', {})[end_id] = report
+        state['sessions'] = [row for row in state['sessions'] if row['name'] != sess_name]
+        save(state)
+        print(json.dumps(report)); raise SystemExit
     if state.get('end_slow'):
         early = {k: components[k] for k in ('identity', 'worktree', 'session_actions') if k in components}
-        journal(early, finished_at=None, result=None)
+        journal(early, finished_at=None, result=None, process=own_process())
         # The collector only re-reads the ends directory every FAST_TICK_S (2s, collector.py);
         # a shorter sleep risks the fleet poll landing on either side of this window and never
         # observing the in-progress state at all. 3.5s guarantees at least one tick lands inside it.
+        # This call's own process stays genuinely alive for the whole sleep, matching the pid
+        # and start stamp just journaled, so a `running` check made during it reads true (V2-1).
         time.sleep(3.5)
-    journal(components, finished_at=finished_now, result=end_result)
+    journal(components, finished_at=finished_now, result=end_result, process=own_process())
     report = {'end_id': end_id, 'components': components, 'closed': will_close}
     state.setdefault('end_reports', {})[end_id] = report
     state['sessions'] = [row for row in state['sessions'] if row['name'] != sess_name]

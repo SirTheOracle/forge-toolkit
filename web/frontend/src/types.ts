@@ -273,7 +273,10 @@ export interface EndTracking { mode: "tracked" | "ignored" | "unknown"; planned_
 export interface EndNotice {
   end_id: string; end_key: string; name: string; root: string; finished_at: string | null;
   result: "ended" | "partial" | "not_ended" | "unknown" | "refused";
-  components: EndComponent[]; closed: Record<string, unknown>[];
+  components: EndComponent[];
+  /** V2-1: a backend fact -- is the process this journal names still alive, right now? */
+  running: boolean;
+  closed: Record<string, unknown>[];
   next_start: Record<string, unknown> | null; tracking: EndTracking | null;
 }
 export interface EndFact { state: "yes" | "no" | "unknown"; detail: string; }

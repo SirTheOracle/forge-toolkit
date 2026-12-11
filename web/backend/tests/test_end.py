@@ -7,8 +7,10 @@ BASELINE below was captured by running `contract()` against ccce4c3 (the commit 
 from __future__ import annotations
 
 import asyncio
+import datetime
 import json
 import os
+import subprocess
 import time
 
 import pytest
@@ -311,13 +313,13 @@ def test_fleet_without_ends(checkout, tmp_path, monkeypatch):
     assert not (tmp_path / "no-ends").exists()
 
 
-def _journal(base, end_id, *, root, components, finished=None, session_key=None, tracking=None):
+def _journal(base, end_id, *, root, components, finished=None, session_key=None, tracking=None, process=None):
     path = base / end_id; path.mkdir(parents=True)
     (path / "END.json").write_text(json.dumps({"schema": "forge-end/1", "end_id": end_id,
         "identity": {"name": "gone", "session_id": "$9", "created": "1", "root": str(root)},
         "session_key": session_key, "started_at": "2026-12-01T00:00:00Z", "finished_at": finished,
         "components": components, "closed": [{"kind": "running", "slug": "s", "label": "s"}],
-        "tracking": tracking}))
+        "tracking": tracking, "process": process}))
 
 
 def test_fleet_ended_carries_v6_changed_paths(checkout, tmp_path, monkeypatch):
@@ -360,6 +362,72 @@ def test_fleet_ended_survives_restart(checkout, tmp_path, monkeypatch):
     # The last session at an unregistered worktree root is still listed after the restart;
     # a journal without a tmux component reads "unknown", never "ended".
     assert seen[0] == seen[1] == {"e-partial": "partial", "e-notmux": "unknown"}
+
+
+def _own_process(pid):
+    out = subprocess.run(["/bin/ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True)
+    return {"pid": pid, "started": out.stdout.strip()}
+
+
+def test_fleet_ended_running_reflects_a_real_process_crossing_the_fence(checkout, tmp_path, monkeypatch):
+    """V2-1: `running` is decided by re-checking the journal's recorded pid+start stamp against
+    the real process table on every read -- a backend fact, not a frontend guess. A genuinely
+    alive process reads `True`; the same journal reads `False` the moment that process exits."""
+    ends = tmp_path / "ends"; monkeypatch.setenv("FORGE_END_DIR", str(ends))
+    child = subprocess.Popen(["/bin/sleep", "20"])
+    try:
+        _journal(ends, "e-alive", root=tmp_path / "wt", session_key="s-gone",
+                 components={"identity": {"state": "done", "detail": ""}}, process=_own_process(child.pid))
+        other = tmp_path / "proj"; (other / ".dev/proposals").mkdir(parents=True)
+        checkout.set_sessions([("forge-x", str(other), "$4", "1700000000")])
+        with TestClient(create_app(checkout.cfg())) as client:
+            fleet = _fleet(client)
+            row = next(r for r in fleet["ended"] if r["end_id"] == "e-alive")
+            assert row["running"] is True
+    finally:
+        child.terminate(); child.wait()
+    # The recorded pid is now dead: the identical journal reads not-running.
+    with TestClient(create_app(checkout.cfg())) as client:
+        fleet = _fleet(client)
+        row = next(r for r in fleet["ended"] if r["end_id"] == "e-alive")
+        assert row["running"] is False
+
+
+def test_fleet_ended_never_running_once_finished_even_with_a_live_pid(checkout, tmp_path, monkeypatch):
+    """A finished journal (`finished_at` set) is never `running`, whatever stale pid its
+    `process` field still names -- that journal can no longer change."""
+    ends = tmp_path / "ends"; monkeypatch.setenv("FORGE_END_DIR", str(ends))
+    child = subprocess.Popen(["/bin/sleep", "20"])
+    recent = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    try:
+        _journal(ends, "e-done", root=tmp_path / "wt", finished=recent,
+                 components={"tmux": {"state": "done", "detail": ""}}, process=_own_process(child.pid))
+        other = tmp_path / "proj"; (other / ".dev/proposals").mkdir(parents=True)
+        checkout.set_sessions([("forge-x", str(other), "$4", "1700000000")])
+        with TestClient(create_app(checkout.cfg())) as client:
+            fleet = _fleet(client)
+            row = next(r for r in fleet["ended"] if r["end_id"] == "e-done")
+            assert row["running"] is False
+    finally:
+        child.terminate(); child.wait()
+
+
+def test_process_running_liveness_cases(tmp_path):
+    """Backend unit coverage for the exact four liveness cases the collector must tell apart
+    (V2-1): alive pid + matching start stamp -> True; live pid under a different (recycled)
+    start stamp -> False; a dead pid -> False; a missing/malformed record -> False."""
+    from forge_web.collector import _process_running
+    child = subprocess.Popen(["/bin/sleep", "20"])
+    try:
+        started = _own_process(child.pid)["started"]
+        assert _process_running({"pid": child.pid, "started": started}) is True
+        assert _process_running({"pid": child.pid, "started": "Mon Jan  1 00:00:00 1999"}) is False
+    finally:
+        child.terminate(); child.wait()
+    assert _process_running({"pid": child.pid, "started": started}) is False     # dead pid
+    for bad in (None, {}, {"pid": child.pid}, {"started": started}, {"pid": "not-an-int", "started": started},
+                {"pid": child.pid, "started": ""}, "not-a-dict"):
+        assert _process_running(bad) is False
 
 
 def test_preview_all_unknown_is_confirmable_with_the_same_unknowns():

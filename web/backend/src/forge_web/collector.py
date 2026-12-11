@@ -22,6 +22,7 @@ import datetime
 import json
 import os
 import signal
+import subprocess
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -76,6 +77,27 @@ NONIDLE_STALE_AFTER_MISSES = 3
 
 def _now_iso() -> str:
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _process_running(record: Any) -> bool:
+    """V2-1: is the forge_end.py (or Finish) process a journal's `process` field named --
+    pid plus its `ps lstart` start stamp -- alive RIGHT NOW? Checked fresh on every read, so
+    it survives a backend restart, unlike the in-memory `_child_pids` the backend keeps only
+    for its own current process. A missing/malformed record, a dead pid, or a live pid whose
+    start stamp no longer matches (a recycled pid) are all "not running"; only an exact
+    pid+stamp match reads `True`."""
+    if not isinstance(record, dict):
+        return False
+    pid = record.get("pid")
+    started = record.get("started")
+    if not isinstance(pid, int) or pid <= 0 or not isinstance(started, str) or not started:
+        return False
+    try:
+        proc = subprocess.run(["/bin/ps", "-o", "lstart=", "-p", str(pid)],
+                               capture_output=True, text=True, timeout=2)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return proc.returncode == 0 and proc.stdout.strip() == started
 
 
 def _settled_idle(view: Any) -> bool:
@@ -605,9 +627,15 @@ class Collector:
             tracking = EndTracking(mode=str(raw_tracking["mode"]),
                 planned_paths=[str(p) for p in planned] if isinstance(planned, list) else [],
                 changed_paths=[str(p) for p in changed] if isinstance(changed, list) else [])
+        finished_at = value.get("finished_at")
+        # V2-1: "still running" is a backend fact, re-checked on every read (so it survives a
+        # backend restart), never guessed from how many of the 12 named components a mid-run
+        # journal happens to have written so far. Only an unfinished journal is worth the
+        # check; a finished one is never "running" regardless of what its `process` says.
+        running = (not finished_at) and _process_running(value.get("process"))
         return EndNotice(end_id=str(value["end_id"]), end_key=key, name=str(identity["name"]),
-                         root=str(identity["root"]), finished_at=value.get("finished_at"),
-                         result=result, components=components,
+                         root=str(identity["root"]), finished_at=finished_at,
+                         result=result, components=components, running=running,
                          closed=value.get("closed") if isinstance(value.get("closed"), list) else [],
                          next_start=value.get("next_start") if isinstance(value.get("next_start"), dict) else None,
                          tracking=tracking)

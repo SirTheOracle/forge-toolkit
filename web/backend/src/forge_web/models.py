@@ -643,6 +643,9 @@ class EndNotice(Strict):
     finished_at: str | None = None
     result: Literal["ended", "partial", "not_ended", "unknown", "refused"]
     components: list[EndComponent] = Field(default_factory=list)
+    #: V2-1: is the forge_end.py/Finish process this journal names still alive, right now?
+    #: A backend fact (collector._process_running), not a frontend guess from component count.
+    running: bool = False
     closed: list[dict[str, object]] = Field(default_factory=list)
     next_start: dict[str, object] | None = None
     tracking: EndTracking | None = None

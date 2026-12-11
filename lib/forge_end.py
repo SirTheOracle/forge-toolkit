@@ -54,6 +54,17 @@ def ps()->tuple[dict[int,int],dict[int,str]]:
         m=re.match(r"\s*(\d+)\s+(\d+)\s+(.+?)\s*$",line)
         if m:parents[int(m[1])]=int(m[2]); stamps[int(m[1])]=m[3]
     return parents,stamps
+def self_process()->dict[str,Any]:
+    """This process's own pid and `ps lstart` start stamp, for the journal's `process` field
+    (V2-1): the one liveness signal a reader can re-check after a backend restart, without
+    guessing from how many components have been written so far. Queried directly (never via
+    `ps()`'s whole-table scan, which a caller may stub out to simulate an unreadable process
+    table for an UNRELATED check): a missing stamp here just means `started` is None, never a
+    crash, and None is never later read as "running" by anything that checks liveness."""
+    pid=os.getpid()
+    try:p=subprocess.run(["/bin/ps","-o","lstart=","-p",str(pid)],text=True,capture_output=True,timeout=5,check=False)
+    except (OSError,subprocess.TimeoutExpired):return {"pid":pid,"started":None}
+    return {"pid":pid,"started":p.stdout.strip() or None}
 def descend(seeds:set[int],parents:dict[int,int])->set[int]:
     children={}
     for pid,parent in parents.items():children.setdefault(parent,set()).add(pid)
@@ -368,7 +379,7 @@ def start(b:Bins,i:Identity,dry:bool,pending:list[str]|None=None,session_key:str
     if inside_target(b,i,raw):return refuse("inside_target","forge end cannot run inside the session it would end.")
     br=broker_record(b,i); branch=run(b,["/usr/bin/git","--no-optional-locks","-C",i.root,"branch","--show-current"],timeout=5).stdout.strip(); head=run(b,["/usr/bin/git","--no-optional-locks","-C",i.root,"rev-parse","HEAD"],timeout=5).stdout.strip(); mode,before=tracking(b,i)
     planned=meta.get("planned_paths") or []; before_digests=path_digests(i.root,planned)
-    report={"schema":"forge-end/1","end_id":uuid.uuid4().hex,"identity":asdict(i),"session_key":session_key,"started_at":utc(),"finished_at":None,"process_snapshot":{str(k):v for k,v in raw.items()},"broker_record":br,"components":{},"closed":[],"pipeline":meta.get("pipeline"),"recover_archive_id":None,"branch":branch,"head":head,"tracking":{"mode":mode,"planned_paths":planned,"before_paths":before,"after_paths":None,"changed_paths":None,"before_digests":before_digests,"after_digests":None},"next_start":None}
+    report={"schema":"forge-end/1","end_id":uuid.uuid4().hex,"identity":asdict(i),"session_key":session_key,"started_at":utc(),"finished_at":None,"process":self_process(),"process_snapshot":{str(k):v for k,v in raw.items()},"broker_record":br,"components":{},"closed":[],"pipeline":meta.get("pipeline"),"recover_archive_id":None,"branch":branch,"head":head,"tracking":{"mode":mode,"planned_paths":planned,"before_paths":before,"after_paths":None,"changed_paths":None,"before_digests":before_digests,"after_digests":None},"next_start":None}
     state,detail,data=actions_component(pending or [],session_key,backend_pid)
     comp(report,"identity","done","matched"); comp(report,"worktree","kept",i.root,branch=branch,head=head); comp(report,"session_actions",state,detail,**data)
     # Step 1 re-takes the snapshot and unions it; the recorded broker pid is excluded (plan
@@ -428,6 +439,14 @@ def finish(b:Bins,end_id:str,root:str|None,backend_pid:int|None=None)->int:
         if unseen:comp(report,"session_actions","unknown","Could not tell whether these finished (no process was recorded): "+", ".join(unseen)+". Finish did not wait for them.",actions=rows)
         else:comp(report,"session_actions","done","Earlier backend actions settled before finish"+"".join("; %s: %s"%(label,reason) for label,reason in why.items()),actions=rows)
         force=frozenset({"attention","verify"})
+    # V2-1: this finish, not whatever process wrote the journal before, is now the one doing
+    # the (potentially slow) cleanup; re-stamp and persist its pid/start before that work
+    # begins, so a reader mid-run (or after a crash) checks THIS process, not a stale one. Only
+    # when `cleanup()` is actually about to redo something: a Finish on an already-settled
+    # journal is a byte-identical no-op (case 5c/9), and must stay one.
+    if any(should(report,name,True,force) for name in
+           ("processes","deliveries","broker","infra_lock","pending_work","attention","session_files","verify")):
+        report["process"]=self_process(); write(report)
     cleanup(b,report,i,True,force); prune(); return final(report)
 def main(argv:list[str]|None=None)->int:
     p=argparse.ArgumentParser(prog="forge end"); p.add_argument("session",nargs="?"); p.add_argument("--expected-root"); p.add_argument("--expected-session-id"); p.add_argument("--expected-incarnation"); p.add_argument("--finish"); p.add_argument("--root"); p.add_argument("--dry-run",action="store_true"); p.add_argument("--json",action="store_true"); p.add_argument("--session-key"); p.add_argument("--pending-action",action="append",default=[]); p.add_argument("--backend-pid",type=int); a=p.parse_args(argv); signal.signal(signal.SIGHUP,signal.SIG_IGN); signal.signal(signal.SIGPIPE,signal.SIG_IGN); b=Bins.load()

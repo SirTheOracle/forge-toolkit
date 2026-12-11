@@ -1,5 +1,3 @@
-import type { EndComponent } from "./types";
-
 /** Names what a `will_close` row (the confirmation, EndSession.tsx) or a `closed` row (the
  *  notice, EndNotices.tsx, V-4) is losing: an open-ask row (carries `question_snippet`/
  *  `ask_id`) by its question text plus slug/stage/worker, an in-flight-work row (carries
@@ -41,17 +39,6 @@ const STATE_LABEL: Record<string, string> = {
 };
 export function componentStateLabel(state: string): string {
   return STATE_LABEL[state] ?? state;
-}
-
-/** Plan 3.10: a clean End is settled only once every one of these has been written; while any
- *  is missing, the run is still in progress (V-2) and nothing here is a stalled failure. */
-export const END_COMPONENT_NAMES = [
-  "identity", "worktree", "session_actions", "tmux", "processes", "deliveries", "broker",
-  "infra_lock", "pending_work", "attention", "session_files", "verify",
-];
-export function endInProgress(components: EndComponent[]): boolean {
-  const have = new Set(components.map((c) => c.name));
-  return !END_COMPONENT_NAMES.every((name) => have.has(name));
 }
 
 /** V-3: the few fact keys that read as developer identifiers, not owner copy. Anything else

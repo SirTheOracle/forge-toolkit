@@ -10,13 +10,15 @@ import {makeCard,makeDetail,makeFleet} from "../../test-fixtures";
 import {Receipt} from "../ActionCards";
 // A journal is finished (dismissible) for `ended` and `not_ended` only (the B3 rule).
 // A real journal's 12 fixed component names (lib/forge_end.py) are ALWAYS all present once a
-// run has settled, even for a `partial`/`unknown` result (V-1/V-2: the frontend treats a
-// journal missing any of them as still running, never a stalled failure).
+// run has settled, even for a `partial`/`unknown` result. `running` (V2-1) is a backend fact
+// (collector._process_running); these fixtures leave it unset (falsy), matching a journal with
+// no `process` record, which is the common case for a test fixture and for an old journal
+// written before this field existed.
 const fullComponents=(over:Record<string,{state:string;detail:string}>)=>
  ["identity","worktree","session_actions","tmux","processes","deliveries","broker","infra_lock",
   "pending_work","attention","session_files","verify"].map(name=>({name,...(over[name]??{state:"done",detail:""})}));
 const row=(result:"ended"|"partial"|"unknown"|"not_ended",tmux:string,broker:string)=>({end_id:"e1",end_key:"o-11111111",name:"x",root:"/r",
- finished_at:result==="ended"||result==="not_ended"?"2026-12-01T00:00:00Z":null,result,
+ finished_at:result==="ended"||result==="not_ended"?"2026-12-01T00:00:00Z":null,result,running:false,
  components:fullComponents({tmux:{state:tmux,detail:"t"},broker:{state:broker,detail:"b"}}),closed:[],next_start:null,tracking:null});
 beforeEach(()=>localStorage.clear());
 it("unknown never asserts success and offers Check again",()=>{
@@ -30,17 +32,25 @@ it("clean notice dismisses durably",()=>{
  render(<EndNotices notices={[row("ended","done","done") as never]} truncated={0} incomplete={false} onFinish={()=>undefined}/>);
  expect(screen.queryByRole("heading")).toBeNull();
 });
-it("a journal missing a component mid-run is still ending, never a stalled failure (V-2)",()=>{
- const notice={...row("unknown","done","done"),components:[{name:"identity",state:"done",detail:"matched"},
+it("V2-1: an End the backend confirms is still alive right now shows the ending state, never a button",()=>{
+ const notice={...row("unknown","done","done"),running:true,components:[{name:"identity",state:"done",detail:"matched"},
   {name:"worktree",state:"kept",detail:"/r"},{name:"session_actions",state:"nothing",detail:""}]};
  render(<EndNotices notices={[notice as never]} truncated={0} incomplete={false} onFinish={()=>undefined}/>);
  expect(screen.getByRole("heading")).toHaveTextContent("Ending session x…");
  expect(screen.queryByRole("button")).toBeNull();
 });
-it("a settled journal with no tmux component (corrupt) never reads as ended, not even once settled",()=>{
+it("V2-1: the SAME mid-run component set, with no live process recorded, never reads as ending forever -- it offers Check again",()=>{
+ const notice={...row("unknown","done","done"),running:false,components:[{name:"identity",state:"done",detail:"matched"},
+  {name:"worktree",state:"kept",detail:"/r"},{name:"session_actions",state:"nothing",detail:""}]};
+ render(<EndNotices notices={[notice as never]} truncated={0} incomplete={false} onFinish={()=>undefined}/>);
+ expect(screen.getByRole("heading")).toHaveTextContent("Whether session x ended is unknown");
+ expect(screen.getByRole("button",{name:"Check again"})).toBeEnabled();
+});
+it("a settled journal with no tmux component (corrupt) never reads as ended, not even once settled, and never as still running (A9)",()=>{
  const notice={...row("unknown","done","done"),components:fullComponents({}).filter(c=>c.name!=="tmux")};
  render(<EndNotices notices={[notice as never]} truncated={0} incomplete={false} onFinish={()=>undefined}/>);
- expect(screen.getByRole("heading")).toHaveTextContent("Ending session x…");
+ expect(screen.getByRole("heading")).toHaveTextContent("Whether session x ended is unknown");
+ expect(screen.getByRole("button",{name:"Check again"})).toBeEnabled();
 });
 it("pending earlier actions disable Finish cleanup",()=>{
  const finish=vi.fn(); const pending={...row("partial","done","done"),
@@ -143,6 +153,14 @@ it("V-1: a partial End opens the full list automatically and still names the fai
  const details=screen.getByText(/What happened/).closest("details")!;
  expect(details).toHaveAttribute("open");
  expect(screen.getByText("broker: failed — b")).toBeVisible();        // up-front, unfolded
+});
+it("V2-2: the red cause list renders right under the headline, above What happened, not after it",()=>{
+ const notice=row("partial","done","failed");
+ const {container}=render(<EndNotices notices={[notice as never]} truncated={0} incomplete={false} onFinish={()=>undefined}/>);
+ const article=container.querySelector("article.end-notice")!;
+ const order=Array.from(article.children).map(el=>el.className||el.tagName);
+ expect(order.indexOf("end-bad")).toBeGreaterThan(-1);
+ expect(order.indexOf("end-bad")).toBeLessThan(order.indexOf("end-components"));
 });
 it("V-4: 'Closed work' in the notice uses the same naming as the confirmation, never a bare slug",()=>{
  const notice={...row("ended","done","done"),closed:[
