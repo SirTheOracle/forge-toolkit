@@ -195,8 +195,12 @@ export default function SessionDetail(props: Props) {
           <button aria-expanded={open} onClick={() => toggle(!open)}>Details</button>
         </div>
       </header>
-      {props.endPanel}
+      {/* V-3: inside `.session-summary`, not a sibling of it, so the end dialog never claims a
+          row of the fixed 4-row `.session-view` grid that the Transcript panel and composer
+          dock below expect -- that mismatch is what let the Transcript label and reply box
+          overlap the activity card and Context used while the dialog was open. */}
       <div className="session-summary">
+        {props.endPanel}
         <ActivityBanner detail={detail} now={props.now} />
         <ContextDisclosure panes={detail.pane_context ?? []} open={contextOpen} onOpenChange={setContextOpen} />
       </div>

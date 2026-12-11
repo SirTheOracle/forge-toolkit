@@ -267,16 +267,19 @@ export interface FleetSnapshot {
 
 export type EndState = "done" | "nothing" | "not_owned" | "kept" | "failed" | "unknown" | "pending";
 export interface EndComponent { name: string; state: EndState; detail: string; }
+/** Plan 3.6: `planned_paths` is what the confirmation names ("will change"); `changed_paths`
+ *  is what the notice names afterwards ("changed"). Either list is empty when not applicable. */
+export interface EndTracking { mode: "tracked" | "ignored" | "unknown"; planned_paths: string[]; changed_paths: string[]; }
 export interface EndNotice {
   end_id: string; end_key: string; name: string; root: string; finished_at: string | null;
   result: "ended" | "partial" | "not_ended" | "unknown" | "refused";
   components: EndComponent[]; closed: Record<string, unknown>[];
-  next_start: Record<string, unknown> | null;
+  next_start: Record<string, unknown> | null; tracking: EndTracking | null;
 }
 export interface EndFact { state: "yes" | "no" | "unknown"; detail: string; }
 export interface EndPreview {
   preview_token: string; identity: Record<string, string>; facts: Record<string, EndFact>;
-  will_close: Record<string, unknown>[]; kept: string[]; notice: string;
+  will_close: Record<string, unknown>[]; kept: string[]; notice: string; tracking: EndTracking | null;
 }
 
 export interface SessionDetailView {

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import argparse, datetime as dt, glob, json, os, pathlib, re, shutil, signal, subprocess, sys, tempfile, time, uuid
+import argparse, datetime as dt, glob, hashlib, json, os, pathlib, re, shutil, signal, subprocess, sys, tempfile, time, uuid
 from dataclasses import asdict, dataclass
 from typing import Any
 
@@ -187,6 +187,24 @@ def planned_paths(i:Identity,rows:list[dict[str,Any]])->list[str]:
         if (pathlib.Path(i.root)/name).exists():planned.add(name)
     return sorted(planned)
 def covered(path:str,planned:list[str])->bool:return any(path==p or (p.endswith("/") and path.startswith(p)) for p in planned)
+def path_digest(root:str,rel:str)->str|None:
+    """Content fingerprint of one planned path, or None when absent. A file already dirty
+    before End runs stays a member of both the before- and after-status sets (V-6): a
+    name-only set difference misses its content changing in place (the `response` field a
+    closed log entry gets patched to). Digests catch that; a directory's digest covers every
+    file beneath it, by relative path, so an add/remove/edit inside it is never silent."""
+    p=pathlib.Path(root)/rel
+    try:
+        if not p.exists():return None
+        if not p.is_dir():return hashlib.sha256(p.read_bytes()).hexdigest()
+        parts=[]
+        for f in sorted(p.rglob("*")):
+            if f.is_file():
+                try:parts.append(f"{f.relative_to(root).as_posix()}:{hashlib.sha256(f.read_bytes()).hexdigest()}")
+                except OSError:parts.append(f"{f.relative_to(root).as_posix()}:ERR")
+        return hashlib.sha256("\n".join(parts).encode()).hexdigest()
+    except OSError:return "ERR"
+def path_digests(root:str,planned:list[str])->dict[str,str|None]:return {p:path_digest(root,p) for p in planned}
 
 def base()->pathlib.Path:return pathlib.Path(os.environ.get("FORGE_END_DIR",pathlib.Path.home()/".local/state/forge/ends"))
 def jpath(end_id:str)->pathlib.Path:return base()/end_id/"END.json"
@@ -296,7 +314,20 @@ def cleanup(b:Bins,report:dict[str,Any],i:Identity,finishing:bool,force:frozense
     if should(report,"session_files",finishing):state,detail,data=session_files(b,i); comp(report,"session_files",state,detail,**data)
     comp(report,"worktree","kept",i.root,branch=report.get("branch"),head=report.get("head"))
     if should(report,"verify",finishing,force):state,detail,data=verify(b,i); report["next_start"]=data["next_start"]; comp(report,"verify",state,detail,**data)
-    mode,after=tracking(b,i); report["tracking"]["after_paths"]=after; before=report["tracking"].get("before_paths"); report["tracking"]["changed_paths"]=None if before is None or after is None else sorted(set(before)^set(after)); write(report)
+    mode,after=tracking(b,i); report["tracking"]["after_paths"]=after; before=report["tracking"].get("before_paths")
+    planned=report["tracking"].get("planned_paths") or []; before_digests=report["tracking"].get("before_digests") or {}
+    after_digests=path_digests(i.root,planned); report["tracking"]["after_digests"]=after_digests
+    if before is None or after is None:report["tracking"]["changed_paths"]=None
+    else:
+        # A directory entry (trailing "/") never appears as its own `git status` line -- only the
+        # files under it do, already caught by `by_name` when one appears or disappears -- so only
+        # a concrete file path is content-compared here (V-6: a file already dirty before AND
+        # after, such as a closed log's patched `response` field, stays a member of both sets and
+        # is invisible to a name-only diff).
+        by_name=set(before)^set(after)
+        by_content={p for p in planned if not p.endswith("/") and before_digests.get(p)!=after_digests.get(p)}
+        report["tracking"]["changed_paths"]=sorted(by_name|by_content)
+    write(report)
 
 def refuse(reason:str,detail:str)->int:
     print(json.dumps({"schema":"forge-end/1","reason":reason,"detail":detail}),file=sys.stderr); return 3
@@ -336,7 +367,8 @@ def start(b:Bins,i:Identity,dry:bool,pending:list[str]|None=None,session_key:str
     raw=raw_closure(b,i)
     if inside_target(b,i,raw):return refuse("inside_target","forge end cannot run inside the session it would end.")
     br=broker_record(b,i); branch=run(b,["/usr/bin/git","--no-optional-locks","-C",i.root,"branch","--show-current"],timeout=5).stdout.strip(); head=run(b,["/usr/bin/git","--no-optional-locks","-C",i.root,"rev-parse","HEAD"],timeout=5).stdout.strip(); mode,before=tracking(b,i)
-    report={"schema":"forge-end/1","end_id":uuid.uuid4().hex,"identity":asdict(i),"session_key":session_key,"started_at":utc(),"finished_at":None,"process_snapshot":{str(k):v for k,v in raw.items()},"broker_record":br,"components":{},"closed":[],"pipeline":meta.get("pipeline"),"recover_archive_id":None,"branch":branch,"head":head,"tracking":{"mode":mode,"planned_paths":meta.get("planned_paths"),"before_paths":before,"after_paths":None,"changed_paths":None},"next_start":None}
+    planned=meta.get("planned_paths") or []; before_digests=path_digests(i.root,planned)
+    report={"schema":"forge-end/1","end_id":uuid.uuid4().hex,"identity":asdict(i),"session_key":session_key,"started_at":utc(),"finished_at":None,"process_snapshot":{str(k):v for k,v in raw.items()},"broker_record":br,"components":{},"closed":[],"pipeline":meta.get("pipeline"),"recover_archive_id":None,"branch":branch,"head":head,"tracking":{"mode":mode,"planned_paths":planned,"before_paths":before,"after_paths":None,"changed_paths":None,"before_digests":before_digests,"after_digests":None},"next_start":None}
     state,detail,data=actions_component(pending or [],session_key,backend_pid)
     comp(report,"identity","done","matched"); comp(report,"worktree","kept",i.root,branch=branch,head=head); comp(report,"session_actions",state,detail,**data)
     # Step 1 re-takes the snapshot and unions it; the recorded broker pid is excluded (plan

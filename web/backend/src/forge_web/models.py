@@ -605,6 +605,16 @@ class EndFact(Strict):
     detail: str = ""
 
 
+class EndTracking(Strict):
+    """Plan 3.6: what End will, or did, change under a tracked `.dev/`. `planned_paths` is what
+    the confirmation names ("these runtime files will change"); `changed_paths` is what the
+    notice names afterwards ("these runtime files changed")."""
+
+    mode: Literal["tracked", "ignored", "unknown"]
+    planned_paths: list[str] = Field(default_factory=list)
+    changed_paths: list[str] = Field(default_factory=list)
+
+
 class EndPreview(Strict):
     preview_token: str
     identity: dict[str, str]
@@ -612,6 +622,7 @@ class EndPreview(Strict):
     will_close: list[dict[str, object]] = Field(default_factory=list)
     kept: list[str] = Field(default_factory=list)
     notice: str = ""
+    tracking: EndTracking | None = None
 
 
 class EndRequest(ActionEnvelope):
@@ -634,6 +645,7 @@ class EndNotice(Strict):
     components: list[EndComponent] = Field(default_factory=list)
     closed: list[dict[str, object]] = Field(default_factory=list)
     next_start: dict[str, object] | None = None
+    tracking: EndTracking | None = None
 
 
 class ControlRequest(ActionEnvelope):

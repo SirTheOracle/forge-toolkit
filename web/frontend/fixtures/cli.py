@@ -215,6 +215,7 @@ if args[:1] == ['end']:
     components = {
         'identity': {'state': 'done', 'detail': 'matched'},
         'worktree': {'state': 'kept', 'detail': str(root)},
+        'session_actions': {'state': 'nothing', 'detail': 'No backend action was running'},
         'tmux': {'state': 'done', 'detail': 'absent after kill rc=0'},
         'processes': {'state': 'done', 'detail': 'members=0 term=0 kill=0'},
         'deliveries': {'state': 'nothing', 'detail': 'count=0'},
@@ -225,6 +226,39 @@ if args[:1] == ['end']:
         'session_files': {'state': 'nothing', 'detail': 'count=0'},
         'verify': {'state': 'done', 'detail': 'recover dry-run empty'},
     }
+    # command-center-end-session, qa-fix cycle 2 (V-1/V-2): a real journal on disk, as
+    # lib/forge_end.py writes one, so a real rendered End notice (not just the operation
+    # receipt) is reachable in e2e. `end_slow` holds back the terminal write for a moment so a
+    # concurrent /api/fleet poll can observe the genuinely in-progress, partial component set
+    # first (V-2); `end_partial` leaves one component unsettled, mirroring a result the journal
+    # never marks `finished_at` for.
+    if state.get('end_partial'):
+        components['pending_work'] = {'state': 'unknown', 'detail': 'could not establish the owner of 1 entry'}
+    # Mirrors lib/forge_end.py's `result()`/`final()` exactly: `finished_at` is set only for
+    # `ended` and `not_ended` (B3); `partial` and `unknown` stay unfinished forever.
+    RETRY = {'failed', 'unknown', 'pending'}
+    tmux_state = components['tmux']['state']
+    end_result = ('not_ended' if tmux_state == 'failed' else 'unknown' if tmux_state != 'done'
+                  else 'partial' if any(v['state'] in RETRY for k, v in components.items() if k != 'tmux')
+                  else 'ended')
+    finished_now = stamp() if end_result in ('ended', 'not_ended') else None
+    ends_dir = Path(os.environ.get('HOME', str(BASE/'home'))) / '.local' / 'state' / 'forge' / 'ends'
+    journal_path = ends_dir / end_id / 'END.json'
+    identity_dict = {'name': sess_name, 'session_id': s['id'], 'created': str(s['created']), 'root': str(root)}
+    def journal(parts, *, finished_at, result):
+        write(journal_path, {'schema': 'forge-end/1', 'end_id': end_id, 'identity': identity_dict,
+            'session_key': None, 'started_at': stamp(), 'finished_at': finished_at, 'result': result,
+            'components': parts, 'closed': will_close,
+            'tracking': {'mode': 'ignored', 'planned_paths': [], 'changed_paths': []},
+            'next_start': {'state': 'not_applicable', 'detail': 'regular root'}})
+    if state.get('end_slow'):
+        early = {k: components[k] for k in ('identity', 'worktree', 'session_actions') if k in components}
+        journal(early, finished_at=None, result=None)
+        # The collector only re-reads the ends directory every FAST_TICK_S (2s, collector.py);
+        # a shorter sleep risks the fleet poll landing on either side of this window and never
+        # observing the in-progress state at all. 3.5s guarantees at least one tick lands inside it.
+        time.sleep(3.5)
+    journal(components, finished_at=finished_now, result=end_result)
     report = {'end_id': end_id, 'components': components, 'closed': will_close}
     state.setdefault('end_reports', {})[end_id] = report
     state['sessions'] = [row for row in state['sessions'] if row['name'] != sess_name]

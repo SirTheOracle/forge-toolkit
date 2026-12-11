@@ -193,6 +193,37 @@ async def test_revalidation_refuses_same_second_name_reuse_by_tmux_id(checkout):
     # created is IDENTICAL; only the tmux object id differs. Second resolution alone could not
     # have caught this.
     assert excinfo.value.code == "target_changed"
+    # QA-R1: a readable sentence, no raw tmux ids ($9/$1), no epoch seconds, and -- since the
+    # root is unchanged here -- no "root a//b" doubled-path text either.
+    assert "$9" not in excinfo.value.detail and "$1" not in excinfo.value.detail
+    assert "1700000000" not in excinfo.value.detail
+    assert "//" not in excinfo.value.detail
+    assert excinfo.value.detail == ("session forge-x is live, but it is not the one you "
+        "confirmed: it was recreated after the confirmation was shown.")
+
+
+async def test_revalidation_target_changed_names_the_new_root_when_it_differs(checkout, tmp_path):
+    other = tmp_path / "other-root"; other.mkdir()
+
+    async def moved(_name):
+        return {"name": "forge-x", "root": str(other), "session_id": "$1", "created": "1700000000"}
+
+    runner = ActionRunner(
+        checkout.cfg(), receipts=ReceiptStore(), sampler=BoardSampler(),
+        live_identity=moved, mutations_enabled=lambda: (True, ""),
+    )
+    plan = Plan(
+        action="message", argv=["/bin/true"], cwd=str(checkout.root), lock_key="s-11111111",
+        lock_kind="session", session_name="forge-x", session_id="$1",
+        session_created="1700000000", session_root=str(checkout.root),
+    )
+    with pytest.raises(ActionRefused) as excinfo:
+        await runner._revalidate(plan)
+    assert excinfo.value.code == "target_changed"
+    detail = excinfo.value.detail
+    assert str(other) in detail and str(checkout.root) in detail
+    assert "was %s" % checkout.root in detail
+    assert "$1" not in detail
 
 
 async def _alive(_name):

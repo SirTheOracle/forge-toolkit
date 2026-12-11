@@ -10,6 +10,11 @@ vi.mock("../../api",async()=>{const actual=await vi.importActual<typeof api>("..
 const preview=(token:string,notice="")=>({preview_token:token,identity:{},facts:{pipeline_running:{state:"no",detail:""}},will_close:[],kept:["worktree"],notice});
 const queued=(id:string)=>({operation_id:id,server_instance:"instance",request_id:id,session_key:"a",action:"end",state:"queued",duplicate:false,created_at:"t",finished_at:null,rc:null,summary:"Queued",stdout:"",stderr:"",truncated_output:false,uncertainty:"",components:{recorded:null,delivered:null,cleanup:null,lock_release_state:null,finalize:null,park_result:null,spawn_result:null,ack_outcome:null,ack_applied_count:null,offers_redispatch:false,end_result:null,end_components:[],end_id:null,end_key:null,refusal_code:null,end_preview:null}});
 const fleet=()=>({...makeFleet([makeCard("a")]),server_instance:"instance",revision:1,ended:[],ended_truncated:0,ended_listing_incomplete:false});
+// A real journal's 12 fixed component names (lib/forge_end.py) are always all present once a
+// run has settled; the frontend treats a journal missing any of them as still running (V-2).
+const fullComponents=(over:Record<string,{state:string;detail:string}>)=>
+ ["identity","worktree","session_actions","tmux","processes","deliveries","broker","infra_lock",
+  "pending_work","attention","session_files","verify"].map(name=>({name,...(over[name]??{state:"done",detail:""})}));
 const mount=()=>render(<QueryClientProvider client={new QueryClient({defaultOptions:{queries:{retry:false}}})}><App/></QueryClientProvider>);
 beforeEach(()=>{vi.resetAllMocks();localStorage.clear();sessionStorage.clear();vi.mocked(api.getFleet).mockResolvedValue(fleet() as never);vi.mocked(api.getSession).mockResolvedValue(makeDetail("a"));vi.mocked(api.getTranscript).mockResolvedValue({messages:[],has_older:false,older_cursor:null,coverage:"complete",coverage_note:"",transcript_revision:"r"});});
 it("first press is preview-only and confirm sends only the token",async()=>{
@@ -28,7 +33,8 @@ it("stale receipt reopens in place and requires a second press",async()=>{
  await waitFor(()=>expect(api.postAction).toHaveBeenCalledTimes(2));expect(vi.mocked(api.postAction).mock.calls[1]![2].preview_token).toBe("b".repeat(32));
 });
 it("durable notice survives selection loss and Finish uses the persisted intent endpoint",async()=>{
- const f=fleet();f.sessions=[];f.ended=[{end_id:"e1",end_key:"o-11111111",name:"gone",root:"/r",finished_at:null,result:"partial",components:[{name:"tmux",state:"done",detail:"closed"},{name:"broker",state:"failed",detail:"stuck"}],closed:[],next_start:null}] as never;
+ const f=fleet();f.sessions=[];f.ended=[{end_id:"e1",end_key:"o-11111111",name:"gone",root:"/r",finished_at:null,result:"partial",
+  components:fullComponents({tmux:{state:"done",detail:"closed"},broker:{state:"failed",detail:"stuck"}}),closed:[],next_start:null,tracking:null}] as never;
  vi.mocked(api.getFleet).mockResolvedValue(f as never);vi.mocked(api.postFinishEnd).mockResolvedValue({...queued("22222222-2222-4222-a222-222222222222"),action:"finish",session_key:"ended:e1"} as never);
  mount();expect(await screen.findByRole("heading",{name:"Session gone ended — cleanup incomplete"})).toBeVisible();fireEvent.click(screen.getByRole("button",{name:"Finish cleanup"}));
  await waitFor(()=>expect(api.postFinishEnd).toHaveBeenCalledTimes(1));expect(vi.mocked(api.postFinishEnd).mock.calls[0]![0]).toBe("o-11111111");

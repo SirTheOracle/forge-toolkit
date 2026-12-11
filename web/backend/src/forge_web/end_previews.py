@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from .actions import ActionRefused
-from .models import EndFact, EndPreview, SessionIdentity
+from .models import EndFact, EndPreview, EndTracking, SessionIdentity
 
 
 @dataclass(frozen=True)
@@ -60,8 +60,24 @@ class EndPreviews:
                 ["worktree", "branch", "uncommitted and untracked files", "stashes",
                  "proposals", "QA artifacts", "logs"])
 
+    @staticmethod
+    def parse_tracking(rc: int, stdout: str, completed: bool) -> dict[str, Any]:
+        """Plan 3.6, read alongside `parse_child` but kept as its own helper so existing callers
+        that still unpack `parse_child`'s 3-tuple are untouched."""
+        if completed and rc in (0, 4):
+            try:
+                raw = json.loads(stdout).get("tracking")
+                if isinstance(raw, dict):
+                    planned = raw.get("planned_paths")
+                    return {"mode": str(raw.get("mode") or "unknown"),
+                            "planned_paths": [str(p) for p in planned] if isinstance(planned, list) else []}
+            except (TypeError, ValueError):
+                pass
+        return {"mode": "unknown", "planned_paths": []}
+
     def issue(self, session_key: str, identity: SessionIdentity, facts: dict[str, Any],
-              will_close: list[dict[str, Any]], kept: list[str], *, notice: str = "") -> EndPreview:
+              will_close: list[dict[str, Any]], kept: list[str], *, notice: str = "",
+              tracking: dict[str, Any] | None = None) -> EndPreview:
         old = self.by_session.pop(session_key, None)
         if old: self.records.pop(old, None)
         token = secrets.token_hex(16)
@@ -73,12 +89,14 @@ class EndPreviews:
         return EndPreview(preview_token=token, identity={"name": identity.name,
             "session_id": identity.session_id, "created": identity.created, "root": identity.root},
             facts={name: EndFact.model_validate(value) for name, value in facts.items()},
-            will_close=will_close, kept=kept, notice=notice)
+            will_close=will_close, kept=kept, notice=notice,
+            tracking=EndTracking.model_validate(tracking) if tracking else None)
 
     def from_child(self, session_key: str, identity: SessionIdentity, rc: int, stdout: str,
                    stderr: str, completed: bool) -> EndPreview:
         facts, closing, kept = self.parse_child(rc, stdout, stderr, completed)
-        return self.issue(session_key, identity, facts, closing, kept)
+        tracking = self.parse_tracking(rc, stdout, completed)
+        return self.issue(session_key, identity, facts, closing, kept, tracking=tracking)
 
     def take(self, token: str) -> PreviewRecord:
         record = self.records.pop(token, None)
@@ -103,5 +121,6 @@ class EndPreviews:
         facts, closing, kept = self.parse_child(rc, stdout, stderr, completed)
         if _digest(facts, closing) == record.digest:
             return None
-        return self.issue(session_key, identity, facts, closing, kept,
+        tracking = self.parse_tracking(rc, stdout, completed)
+        return self.issue(session_key, identity, facts, closing, kept, tracking=tracking,
                           notice="These facts changed since you opened this. Check them again.")

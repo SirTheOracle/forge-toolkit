@@ -9,9 +9,15 @@ import {buildInbox} from "../../inbox";
 import {makeCard,makeDetail,makeFleet} from "../../test-fixtures";
 import {Receipt} from "../ActionCards";
 // A journal is finished (dismissible) for `ended` and `not_ended` only (the B3 rule).
+// A real journal's 12 fixed component names (lib/forge_end.py) are ALWAYS all present once a
+// run has settled, even for a `partial`/`unknown` result (V-1/V-2: the frontend treats a
+// journal missing any of them as still running, never a stalled failure).
+const fullComponents=(over:Record<string,{state:string;detail:string}>)=>
+ ["identity","worktree","session_actions","tmux","processes","deliveries","broker","infra_lock",
+  "pending_work","attention","session_files","verify"].map(name=>({name,...(over[name]??{state:"done",detail:""})}));
 const row=(result:"ended"|"partial"|"unknown"|"not_ended",tmux:string,broker:string)=>({end_id:"e1",end_key:"o-11111111",name:"x",root:"/r",
  finished_at:result==="ended"||result==="not_ended"?"2026-12-01T00:00:00Z":null,result,
- components:[{name:"tmux",state:tmux,detail:"t"},{name:"broker",state:broker,detail:"b"}],closed:[],next_start:null});
+ components:fullComponents({tmux:{state:tmux,detail:"t"},broker:{state:broker,detail:"b"}}),closed:[],next_start:null,tracking:null});
 beforeEach(()=>localStorage.clear());
 it("unknown never asserts success and offers Check again",()=>{
  render(<EndNotices notices={[row("unknown","unknown","pending") as never]} truncated={0} incomplete={false} onFinish={()=>undefined}/>);
@@ -24,15 +30,21 @@ it("clean notice dismisses durably",()=>{
  render(<EndNotices notices={[row("ended","done","done") as never]} truncated={0} incomplete={false} onFinish={()=>undefined}/>);
  expect(screen.queryByRole("heading")).toBeNull();
 });
-it("a journal with no tmux component never reads as ended",()=>{
- const notice={...row("unknown","done","done"),components:[{name:"broker",state:"done",detail:"b"}]};
+it("a journal missing a component mid-run is still ending, never a stalled failure (V-2)",()=>{
+ const notice={...row("unknown","done","done"),components:[{name:"identity",state:"done",detail:"matched"},
+  {name:"worktree",state:"kept",detail:"/r"},{name:"session_actions",state:"nothing",detail:""}]};
  render(<EndNotices notices={[notice as never]} truncated={0} incomplete={false} onFinish={()=>undefined}/>);
- expect(screen.getByRole("heading")).toHaveTextContent("Whether session x ended is unknown");
- expect(screen.getByRole("button",{name:"Check again"})).toBeEnabled();
+ expect(screen.getByRole("heading")).toHaveTextContent("Ending session x…");
+ expect(screen.queryByRole("button")).toBeNull();
+});
+it("a settled journal with no tmux component (corrupt) never reads as ended, not even once settled",()=>{
+ const notice={...row("unknown","done","done"),components:fullComponents({}).filter(c=>c.name!=="tmux")};
+ render(<EndNotices notices={[notice as never]} truncated={0} incomplete={false} onFinish={()=>undefined}/>);
+ expect(screen.getByRole("heading")).toHaveTextContent("Ending session x…");
 });
 it("pending earlier actions disable Finish cleanup",()=>{
- const finish=vi.fn(); const pending={...row("partial","done","pending"),components:[
-  {name:"tmux",state:"done",detail:"closed"},{name:"session_actions",state:"pending",detail:"stop:o-1"}]};
+ const finish=vi.fn(); const pending={...row("partial","done","done"),
+  components:fullComponents({tmux:{state:"done",detail:"closed"},session_actions:{state:"pending",detail:"stop:o-1"}})};
  render(<EndNotices notices={[pending as never]} truncated={0} incomplete={false} onFinish={finish}/>);
  expect(screen.getByText("Waiting for 1 earlier action to finish")).toBeVisible();
  fireEvent.click(screen.getByRole("button",{name:"Finish cleanup"}));
@@ -113,4 +125,75 @@ it("keeps Pause and Stop callbacks byte-shaped while exposing End separately",()
 it("a regular root shows no next-start block",()=>{
  render(<EndNotices notices={[{...row("ended","done","done"),next_start:{state:"not_applicable",detail:"regular root"}} as never]} truncated={0} incomplete={false} onFinish={()=>undefined}/>);
  expect(screen.queryByText(/Next start at this root/)).toBeNull();
+});
+it("V-1: a clean End still shows the full component list, folded, not just the failed ones",()=>{
+ const notice=row("ended","done","done");
+ render(<EndNotices notices={[notice as never]} truncated={0} incomplete={false} onFinish={()=>undefined}/>);
+ expect(screen.getByRole("heading")).toHaveTextContent("Session x ended");
+ const details=screen.getByText(/What happened/).closest("details")!;
+ expect(details).not.toHaveAttribute("open");                  // folded by default (clean)
+ fireEvent.click(screen.getByText(/What happened/));
+ for(const label of ["session: done","pane processes: done","broker: done","project lock: done",
+  "pending work: done","alerts and asks: done","session files: done","worktree: done","verification: done",
+  "earlier actions: done","identity: done"]) expect(screen.getByText(label)).toBeVisible();
+});
+it("V-1: a partial End opens the full list automatically and still names the failed component up front",()=>{
+ const notice=row("partial","done","failed");
+ render(<EndNotices notices={[notice as never]} truncated={0} incomplete={false} onFinish={()=>undefined}/>);
+ const details=screen.getByText(/What happened/).closest("details")!;
+ expect(details).toHaveAttribute("open");
+ expect(screen.getByText("broker: failed — b")).toBeVisible();        // up-front, unfolded
+});
+it("V-4: 'Closed work' in the notice uses the same naming as the confirmation, never a bare slug",()=>{
+ const notice={...row("ended","done","done"),closed:[
+  {kind:"running",slug:"alpha",stage:"coding",worker:"codex-a",parked_reason:null,uncommitted:false},
+  {ask_id:"ask-1",slug:"alpha",stage:"coding",worker:"codex-a",question_snippet:"Choose a path"}]};
+ render(<EndNotices notices={[notice as never]} truncated={0} incomplete={false} onFinish={()=>undefined}/>);
+ fireEvent.click(screen.getByText("Closed work"));
+ const items=screen.getAllByRole("listitem").map(li=>li.textContent);
+ expect(items).toContain("Running — alpha/coding — worker codex-a");
+ expect(items).toContain("Open question on alpha/coding from codex-a: Choose a path");
+ expect(items).not.toContain("alpha");
+});
+it("V-6/3.6: a tracked .dev/ notice repeats the paths that actually changed",()=>{
+ const notice={...row("ended","done","done"),
+  tracking:{mode:"tracked",planned_paths:[".dev/forge-log.yml",".dev/forge-tmp/"],changed_paths:[".dev/forge-log.yml"]}};
+ render(<EndNotices notices={[notice as never]} truncated={0} incomplete={false} onFinish={()=>undefined}/>);
+ fireEvent.click(screen.getByText(/runtime files changed/));
+ expect(screen.getByText(".dev/forge-log.yml")).toBeVisible();
+ expect(screen.queryByText(".dev/forge-tmp/")).toBeNull();            // only what changed, not the whole plan
+});
+it("V-5: more than two stacked notices collapse to a compact, expandable row",()=>{
+ const notices=[0,1,2].map(n=>({...row("ended","done","done"),end_id:`e${n}`,name:`s${n}`}));
+ render(<EndNotices notices={notices as never} truncated={0} incomplete={false} onFinish={()=>undefined}/>);
+ expect(screen.getAllByRole("heading")).toHaveLength(2);
+ const more=screen.getByRole("button",{name:/1 more ended session/});
+ fireEvent.click(more);
+ expect(screen.getAllByRole("heading")).toHaveLength(3);
+ expect(screen.getByRole("button",{name:"Show less"})).toBeVisible();
+});
+it("V-3: the confirmation reads friendly fact labels, not developer identifiers",()=>{
+ const preview={preview_token:"a".repeat(32),identity:{},facts:{
+  dev_tracked:{state:"yes",detail:".dev/forge-log.yml"},infra_lock_held:{state:"no",detail:"NOT_HELD"},
+  parked_or_blocked:{state:"no",detail:"count=0"}},will_close:[],kept:["worktree"],notice:""};
+ render(<EndSession name="x" root="/r" preview={preview as never} loading={false} message="" disabled={false} onConfirm={()=>undefined} onCancel={()=>undefined}/>);
+ expect(screen.getByText("tracks .dev/")).toBeVisible();
+ expect(screen.getByText("project lock held")).toBeVisible();
+ expect(screen.getByText("parked or blocked work")).toBeVisible();
+ expect(screen.queryByText("dev tracked")).toBeNull();
+ expect(screen.queryByText("infra lock held")).toBeNull();
+ // The raw detail stays, but as secondary text, not the only thing shown.
+ expect(screen.getByText((_,node)=>node?.className==="end-fact-detail"&&/NOT_HELD/.test(node.textContent??""))).toBeVisible();
+});
+it("V-3: 'Will be closed' names nothing to close when the list is empty",()=>{
+ const preview={preview_token:"a".repeat(32),identity:{},facts:{},will_close:[],kept:[],notice:""};
+ render(<EndSession name="x" root="/r" preview={preview as never} loading={false} message="" disabled={false} onConfirm={()=>undefined} onCancel={()=>undefined}/>);
+ expect(screen.getByText("Nothing to close.")).toBeVisible();
+});
+it("3.6: the confirmation names the planned .dev/ paths before anything has changed",()=>{
+ const preview={preview_token:"a".repeat(32),identity:{},facts:{},will_close:[],kept:[],notice:"",
+  tracking:{mode:"tracked",planned_paths:[".dev/forge-log.yml"],changed_paths:[]}};
+ render(<EndSession name="x" root="/r" preview={preview as never} loading={false} message="" disabled={false} onConfirm={()=>undefined} onCancel={()=>undefined}/>);
+ expect(screen.getByText(/these runtime files will change/)).toBeVisible();
+ expect(screen.getByText(".dev/forge-log.yml")).toBeVisible();
 });

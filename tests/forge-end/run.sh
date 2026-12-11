@@ -1,9 +1,9 @@
 #!/bin/bash
-# forge end: private-socket CLI matrix (command-center-end-session, plan section 5, cases 1-15).
+# forge end: private-socket CLI matrix (command-center-end-session, plan section 5, cases 1-16).
 # No case touches the default tmux server: every tmux call goes through a shim that pins
 # `-L <private socket>`, and the suite unsets the caller's TMUX so it runs the same inside a
 # forge pane as outside one. Cases 1-7, 9, 11, 12, 14 drive lib/forge_end.py with stub sibling
-# tools whose output is the REAL text format of each tool. Cases 7, 8, 10 and 13 run the REAL
+# tools whose output is the REAL text format of each tool. Cases 7, 8, 10, 13 and 16 run the REAL
 # forge-bridge, forge-broker, forge recover, forge-watch and orchestrator host.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -404,4 +404,24 @@ PY
 # `forge --help` shows the end usage and keeps the full usage block (A1).
 "$FB/forge" --help >"$T/help"; grep -q 'forge end --finish END_ID' "$T/help" && grep -q 'forge orchestrator-recover' "$T/help" || fail "forge --help lost lines"
 
-echo 'forge-end cases 1-15: PASS'
+# 16: V-6. A path already dirty BEFORE End starts, whose content a real supersede-dead patches
+#     in place, must still show up in changed_paths even though it was never newly dirtied: a
+#     name-only before/after diff cannot see a path that stayed a member of both sets.
+real_tools
+R16="$(root 16)"; project "$R16"; read -r I16 C16 < <(session sixteen "$R16"); pipeline_state "$R16" sixteen "$C16" s16
+printf '.claude/\nu\n' >"$R16/.gitignore"; git -C "$R16" add .gitignore .dev; git -C "$R16" commit -qm track
+printf '# pre-dirty\n' >>"$R16/.dev/forge-log.yml"
+st16(){ git -C "$R16" status --porcelain --untracked-files=all -- .dev; }
+before16="$(st16)"
+end sixteen "$R16" "$I16" "$C16" >"$T/16" || fail "case 16 rc=$?"
+after16="$(st16)"
+printf '%s\n' "$before16" | grep -q '\.dev/forge-log\.yml$' || fail "case 16 setup: forge-log.yml was not dirty before End"
+printf '%s\n' "$after16" | grep -q '\.dev/forge-log\.yml$' || fail "case 16 setup: forge-log.yml was not dirty after End"
+python3 - "$T/16" <<'PY'
+import json,sys
+j=json.load(open(sys.argv[1]))
+assert '.dev/forge-log.yml' in (j['tracking']['changed_paths'] or []), (j['tracking']['changed_paths'],)
+PY
+stub_tools
+
+echo 'forge-end cases 1-16: PASS'

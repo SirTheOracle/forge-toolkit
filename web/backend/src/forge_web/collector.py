@@ -42,6 +42,7 @@ from .models import (
     BoardItem,
     EndComponent,
     EndNotice,
+    EndTracking,
     FleetSnapshot,
     LabelSource,
     SessionCard,
@@ -596,11 +597,20 @@ class Collector:
                      "name": str(identity["name"]), "session_id": str(identity["session_id"]),
                      "created": str(identity["created"]),
                      "key": value.get("session_key")})
+        raw_tracking = value.get("tracking") if isinstance(value.get("tracking"), dict) else None
+        tracking = None
+        if raw_tracking and raw_tracking.get("mode") in ("tracked", "ignored", "unknown"):
+            changed = raw_tracking.get("changed_paths")
+            planned = raw_tracking.get("planned_paths")
+            tracking = EndTracking(mode=str(raw_tracking["mode"]),
+                planned_paths=[str(p) for p in planned] if isinstance(planned, list) else [],
+                changed_paths=[str(p) for p in changed] if isinstance(changed, list) else [])
         return EndNotice(end_id=str(value["end_id"]), end_key=key, name=str(identity["name"]),
                          root=str(identity["root"]), finished_at=value.get("finished_at"),
                          result=result, components=components,
                          closed=value.get("closed") if isinstance(value.get("closed"), list) else [],
-                         next_start=value.get("next_start") if isinstance(value.get("next_start"), dict) else None)
+                         next_start=value.get("next_start") if isinstance(value.get("next_start"), dict) else None,
+                         tracking=tracking)
 
     def _projects_view(self, cards: list[SessionCard], inventory: Inventory) -> ProjectsView:
         """Saved projects with their live members (recomputed every publish; only manual

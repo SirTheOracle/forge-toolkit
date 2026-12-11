@@ -709,14 +709,16 @@ class ActionRunner:
             if (live.get("session_id") != plan.session_id
                     or live.get("created") != plan.session_created
                     or os.path.realpath(live.get("root", "")) != plan.session_root):
+                # QA-R1: a readable sentence, never raw tmux ids or epoch seconds, and never
+                # the same root printed twice back-to-back when only the tmux identity (not the
+                # directory) changed -- that reads as a doubled/malformed path, not "old/new".
+                live_root = os.path.realpath(live.get("root") or "")
+                where = (" It now lives at %s (was %s)." % (live_root, plan.session_root)
+                         if live_root != plan.session_root else "")
                 raise ActionRefused(
                     "target_changed",
-                    "session %s is live but its identity changed (id %s/%s, created %s/%s, "
-                    "root %s/%s)" % (
-                        plan.session_name, live.get("session_id"), plan.session_id,
-                        live.get("created"), plan.session_created,
-                        live.get("root"), plan.session_root,
-                    ),
+                    "session %s is live, but it is not the one you confirmed: it was recreated "
+                    "after the confirmation was shown.%s" % (plan.session_name, where),
                 )
         if plan.revalidate_object is not None and plan.object_ref is not None:
             version, key = await asyncio.to_thread(plan.revalidate_object)

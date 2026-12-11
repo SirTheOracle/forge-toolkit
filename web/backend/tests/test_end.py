@@ -311,12 +311,30 @@ def test_fleet_without_ends(checkout, tmp_path, monkeypatch):
     assert not (tmp_path / "no-ends").exists()
 
 
-def _journal(base, end_id, *, root, components, finished=None, session_key=None):
+def _journal(base, end_id, *, root, components, finished=None, session_key=None, tracking=None):
     path = base / end_id; path.mkdir(parents=True)
     (path / "END.json").write_text(json.dumps({"schema": "forge-end/1", "end_id": end_id,
         "identity": {"name": "gone", "session_id": "$9", "created": "1", "root": str(root)},
         "session_key": session_key, "started_at": "2026-12-01T00:00:00Z", "finished_at": finished,
-        "components": components, "closed": [{"kind": "running", "slug": "s", "label": "s"}]}))
+        "components": components, "closed": [{"kind": "running", "slug": "s", "label": "s"}],
+        "tracking": tracking}))
+
+
+def test_fleet_ended_carries_v6_changed_paths(checkout, tmp_path, monkeypatch):
+    """V-6: the journal's own content-diffed `changed_paths` (not just a name-only membership
+    diff) reaches the fleet notice, so the receipt can repeat what actually changed (plan 3.6)."""
+    ends = tmp_path / "ends"; monkeypatch.setenv("FORGE_END_DIR", str(ends))
+    root = tmp_path / "proj"; (root / ".dev/proposals").mkdir(parents=True)
+    _journal(ends, "e-tracked", root=root, components={"tmux": {"state": "done", "detail": ""}},
+              tracking={"mode": "tracked", "planned_paths": [".dev/forge-log.yml", ".dev/forge-tmp/"],
+                        "changed_paths": [".dev/forge-log.yml"]})
+    live = tmp_path / "live"; (live / ".dev/proposals").mkdir(parents=True)
+    checkout.set_sessions([("forge-live", str(live), "$4", "1700000000")])
+    with TestClient(create_app(checkout.cfg())) as client:
+        fleet = _fleet(client)
+    row = next(r for r in fleet["ended"] if r["end_id"] == "e-tracked")
+    assert row["tracking"] == {"mode": "tracked", "planned_paths": [".dev/forge-log.yml", ".dev/forge-tmp/"],
+                                "changed_paths": [".dev/forge-log.yml"]}
 
 
 def test_fleet_ended_survives_restart(checkout, tmp_path, monkeypatch):
@@ -356,6 +374,30 @@ def test_preview_all_unknown_is_confirmable_with_the_same_unknowns():
     fresh = table.compare_child(record, ident.key, ident, 0, json.dumps({"facts": {
         name: {"state": "no", "detail": ""} for name in facts}, "will_close": [], "kept": []}), "", True)
     assert fresh is not None and fresh.notice
+
+
+def test_parse_tracking_carries_mode_and_planned_paths():
+    ok = json.dumps({"facts": {}, "tracking": {"mode": "tracked", "planned_paths": [".dev/forge-log.yml"]}})
+    assert EndPreviews.parse_tracking(0, ok, True) == {"mode": "tracked", "planned_paths": [".dev/forge-log.yml"]}
+    # Unreadable, timed out or missing the key: unknown with an empty list, never a guess.
+    assert EndPreviews.parse_tracking(-9, "", False) == {"mode": "unknown", "planned_paths": []}
+    assert EndPreviews.parse_tracking(0, json.dumps({"facts": {}}), True) == {"mode": "unknown", "planned_paths": []}
+    assert EndPreviews.parse_tracking(0, "not json", True) == {"mode": "unknown", "planned_paths": []}
+
+
+def test_preview_carries_tracking_through_issue_and_stale_refresh():
+    table = EndPreviews("server"); ident = _identity()
+    facts, closing, kept = EndPreviews.parse_child(0, json.dumps({"facts": {}, "will_close": [], "kept": []}), "", True)
+    preview = table.issue(ident.key, ident, facts, closing, kept,
+                          tracking={"mode": "tracked", "planned_paths": [".dev/forge-log.yml"]})
+    assert preview.tracking.mode == "tracked" and preview.tracking.planned_paths == [".dev/forge-log.yml"]
+    # Backward compatible: callers that never pass tracking still get a valid preview (tracking=None).
+    bare = table.issue(ident.key, ident, facts, closing, kept)
+    assert bare.tracking is None
+    record = table.take(table.issue(ident.key, ident, facts, closing, kept, tracking={"mode": "ignored"}).preview_token)
+    fresh = table.compare_child(record, ident.key, ident, 0, json.dumps({"facts": {"x": {"state": "no", "detail": ""}},
+        "will_close": [], "kept": [], "tracking": {"mode": "tracked", "planned_paths": [".dev/.forge-session"]}}), "", True)
+    assert fresh is not None and fresh.tracking.mode == "tracked" and fresh.tracking.planned_paths == [".dev/.forge-session"]
 
 
 def test_preview_route_never_refuses_when_the_check_fails(checkout, tmp_path):
