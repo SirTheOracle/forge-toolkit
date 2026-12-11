@@ -18,6 +18,8 @@ interface Props {
   onInsertResume: () => void;
   /** Outcomes of park, resolve and ack render here. */
   outcome?: ReactNode;
+  /** Header controls that move here below the header's one-row width (E1: Save as project). */
+  controls?: ReactNode;
 }
 
 /** Everything that was in "Session controls and diagnostics", unchanged in behaviour (plan §3.4):
@@ -30,6 +32,7 @@ export default function SessionDetailsPanel({ detail, drafts, onInsertResume, ou
     <div className="details-panel" role="region" aria-label="Details">
       <div className="details-col">
         {outcome}
+        {props.controls && <div className="details-controls">{props.controls}</div>}
         <dl className="fact">
           <dt>Physical root</dt>
           <dd>{detail.identity.root}</dd>

@@ -47,7 +47,7 @@ BIN_SCRIPTS=(forge-bridge forge-start forge-dispatch-review forge-dispatch-pr-re
              forge-git-request forge-sync-main forge-web forge-orchestrator-host forge-orchestrator-package)
 # Legacy bin symlinks resolve libraries in this source tree. P3's copied
 # candidate package must copy this same declared inventory, not glob imports.
-LIB_FILES=(lib/forge_orchestrator.py lib/forge_assets.py lib/forge_ask.py lib/forge_install.py
+LIB_FILES=(lib/forge_orchestrator.py lib/forge_assets.py lib/forge_ask.py lib/forge_end.py lib/forge_install.py
            lib/forge_runtime.py lib/forge_native.py lib/forge_python_entry.py lib/forge_sha256sum.py lib/forge_git_entry.py)
 MANAGED_POLICY_FILES=(codex-forge.config.toml codex-forge-runtime.json idle-prompts.yml)
 

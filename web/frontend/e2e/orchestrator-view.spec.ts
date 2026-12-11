@@ -16,7 +16,7 @@ test("the conversation is shown by default, Details is collapsed, and the reply 
   await open(page);
   await expect(page.getByRole("heading", { name: /transcript/i })).toBeVisible();
   await expect(page.getByRole("button", { name: "Details", exact: true })).toHaveAttribute("aria-expanded", "false");
-  await expect(page.getByRole("button", { name: "Pause", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Pause pipeline", exact: true })).toBeVisible();
   await expect(page.getByLabel("message")).toBeVisible();
   await expect.poll(() => transcriptRequests.length).toBeGreaterThan(0);
   const loaded = transcriptRequests.length;
@@ -116,7 +116,7 @@ test("the transcript route never runs a subprocess", async ({ page }) => {
 
 test("Pause is in the header, Stop on the selected row, and Details holds the diagnostics", async ({ page }) => {
   await open(page);
-  await expect(page.locator(".session-head").getByRole("button", { name: "Pause", exact: true })).toBeVisible();
+  await expect(page.locator(".session-head").getByRole("button", { name: "Pause pipeline", exact: true })).toBeVisible();
   await expect(page.getByRole("listitem").filter({ has: page.getByRole("button", { name: /^forge-e2e/ }) })
     .getByRole("button", { name: "Request stop for forge-e2e" })).toBeVisible();
   await expandDiagnostics(page);

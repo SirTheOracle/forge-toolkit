@@ -1798,6 +1798,50 @@ def await_lock_release(protected: Path, timeout: float) -> bool:
     return False
 
 
+def end_deliveries(args: argparse.Namespace, protected: Path) -> int:
+    active=protected/'active'
+    def scan() -> list[str]:
+        found=[]
+        for pointer in sorted(active.glob(f'{args.session}.p*.json')) if active.exists() else []:
+            record=load_json(pointer); did=str(record.get('delivery_id') or '')
+            if did: found.append(did)
+        return found
+    def eligible(did: str) -> dict | None:
+        delivery=load_json(protected/'deliveries'/f'{did}.json')
+        return delivery if delivery.get('state')=='open' and str(delivery.get('session_incarnation'))==args.incarnation else None
+    if args.dry_run:
+        rows=[{'delivery_id':did,'state':'would-cancel'} for did in scan() if eligible(did)]
+        print(json.dumps({'schema':'forge-broker-end-deliveries/1','deliveries':rows},sort_keys=True)); return 0
+    if not protected.is_dir():
+        # No broker ever ran at this root: there is no delivery record to end.
+        print(json.dumps({'schema':'forge-broker-end-deliveries/1','deliveries':[]},sort_keys=True)); return 0
+    lock_path=protected/'broker.lock'
+    with open(lock_path,'a+') as lock:
+        try: fcntl.flock(lock.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:
+            rows=[]
+            for did in scan():
+                delivery=eligible(did)
+                if not delivery: continue
+                control_call(protected,{'action':'reap-delivery','session':str(delivery['session']),
+                    'pane':str(delivery['pane_index']),'force':True,'operator_command':'forge end'})
+                terminal=load_json(protected/'deliveries'/f'{did}.json')
+                if terminal.get('state')!='cancelled': raise Refusal('BROKER_STATE_RACE',did)
+                rows.append({'delivery_id':did,'state':'cancelled'})
+            print(json.dumps({'schema':'forge-broker-end-deliveries/1','deliveries':rows},sort_keys=True)); return 0
+        info=load_json(protected/'pid.json') if (protected/'pid.json').exists() else {}
+        if broker_pid_live(info): raise Refusal('BROKER_STATE_RACE','daemon became live')
+        rows=[]
+        for did in scan():
+            delivery=eligible(did)
+            if not delivery: continue
+            transition_delivery(Path(args.root),protected,delivery,'cancelled')
+            atomic_json(protected/'audit'/f"{utc().replace(':','')}-{uuid.uuid4().hex}.json",
+                {'event':'DELIVERY_REAPED','delivery_id':did,'forced':True,'operator_command':'forge end','at':utc()})
+            rows.append({'delivery_id':did,'state':'cancelled'})
+        print(json.dumps({'schema':'forge-broker-end-deliveries/1','deliveries':rows},sort_keys=True)); return 0
+
+
 def main() -> int:
     global TMUX_SOCKET
     p = argparse.ArgumentParser()
@@ -1810,6 +1854,7 @@ def main() -> int:
     s = sub.add_parser("control"); s.add_argument("--root", required=True); s.add_argument("--json", action="store_true"); s.add_argument("--expect-runtime-sha256")
     s = sub.add_parser("paths"); s.add_argument("--root", required=True); s.add_argument("--json", action="store_true")
     s = sub.add_parser("orchestrator-status"); s.add_argument("--root", required=True)
+    s = sub.add_parser("end-deliveries"); s.add_argument("--root", required=True); s.add_argument("--session", required=True); s.add_argument("--incarnation", required=True); s.add_argument("--dry-run", action="store_true"); s.add_argument("--json", action="store_true")
     s = sub.add_parser("once"); s.add_argument("--root", required=True); s.add_argument("--request", required=True)
     args = p.parse_args()
     TMUX_SOCKET = tmux_socket_from_context(os.environ.get("TMUX", ""))
@@ -1818,6 +1863,7 @@ def main() -> int:
     if args.cmd == "orchestrator-status":
         print(json.dumps(inspect_orchestrator(protected, root, git_dir, common, root_id), sort_keys=True))
         return 0
+    if args.cmd == "end-deliveries": return end_deliveries(args, protected)
     if args.cmd == "serve":
         return serve(args)
     if args.cmd == "start":

@@ -38,7 +38,7 @@ for (const scheme of ["light", "dark"] as const) {
   test(`Details is styled from the tokens in the ${scheme} theme`, async ({ page }, info) => {
     await page.emulateMedia({ colorScheme: scheme });
     await openSession(page);
-    await page.getByRole("button", { name: "Pause", exact: true }).click();
+    await page.getByRole("button", { name: "Pause pipeline", exact: true }).click();
     await expect(page.locator(".receipt").first()).toBeVisible();
     await expandDiagnostics(page);
     await expect(page.getByRole("heading", { name: "Stage facts" })).toBeVisible();

@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ApiProblem, getFleet, getOperation, newRequestId, postAction, postSpawn } from "./api";
+import { ApiProblem, getFleet, getOperation, newRequestId, postAction, postSpawn, postEndPreview, postFinishEnd } from "./api";
+import EndSession from "./components/EndSession";
+import EndNotices from "./components/EndNotices";
 import type { ActionBody } from "./api";
-import type { OperationReceipt } from "./types";
+import type { EndNotice, EndPreview, OperationReceipt } from "./types";
 import Inbox from "./components/Inbox";
 import type { InboxFilter } from "./components/Inbox";
 import SessionDetail from "./components/SessionDetail";
@@ -25,6 +27,7 @@ import type { Panels, Scope } from "./scope";
 
 interface Intent {
   owner: string; ownerLabel?: string; action: string; body: ActionBody; instance: string;
+  finishKey?: string;
   receipt?: OperationReceipt; error?: string; retry?: boolean; uncertain?: boolean;
   /** Composer sends only: which draft, at which edit revision, and whether it was cleared. */
   draftKey?: string; draftRevision?: number; draftCleared?: boolean;
@@ -74,6 +77,9 @@ export default function App() {
   const [contextOpen, setContextOpen] = useState(false);
   const [announce, setAnnounce] = useState("");
   const [manager, setManager] = useState<ManagerOpen | null>(null);
+  const [endOpen, setEndOpen] = useState(false);
+  const [endPreview, setEndPreview] = useState<EndPreview | null>(null);
+  const [endMessage, setEndMessage] = useState("");
   const managerEntry = useRef<HTMLElement | null>(null);
   const projectsToggle = useRef<HTMLButtonElement>(null);
   useEffect(() => { saveScope(scope); }, [scope]);
@@ -137,7 +143,10 @@ export default function App() {
     if (!settled || !scoped || settled.fleet.tmux_state !== "ok") return;
     const chosen = selectedNow.current;
     const live = chosen !== null && settled.fleet.sessions.some(s => s.identity.key === chosen);
-    if (chosen !== null && (live || intentOpen(current.current[chosen]))) { defaulted.current = true; return; }
+    const intent=current.current[chosen ?? ""];
+    const ended=Boolean(intent?.action==="end" && intent.receipt?.components.end_components
+      ?.some(row=>row.name==="tmux" && row.state==="done"));
+    if (chosen !== null && (live || (intentOpen(intent) && !ended))) { defaulted.current = true; return; }
     const visible = { ...settled.fleet, sessions: scoped.map((row) => row.card) };
     const next = defaultSelection(visible, scoped, defaulted.current ? null : stored.current, current.current);
     defaulted.current = true;
@@ -170,6 +179,14 @@ export default function App() {
         if (!pending(i) || !i.receipt) continue;
         try {
           const receipt = await getOperation(i.receipt.operation_id);
+          if (i.action === "end" && receipt.state === "refused"
+              && ["preview_stale", "preview_expired"].includes(receipt.components.refusal_code ?? "")) {
+            setEndPreview(receipt.components.end_preview ?? null);
+            setEndMessage(receipt.components.refusal_code === "preview_expired"
+              ? "The confirmation expired. Check the refreshed facts again."
+              : "These facts changed since you opened this. Check them again.");
+            setEndOpen(true);
+          }
           update(i.owner, { receipt, uncertain: receipt.state === "unknown", error: undefined }, i.body.request_id);
         } catch { update(i.owner, { error: "Operation status unavailable; still reconciling the same intent." }, i.body.request_id); }
       }
@@ -182,16 +199,24 @@ export default function App() {
     sending.current.add(i.owner);
     update(i.owner, { ...i, receipt: undefined, error: undefined, retry: false, uncertain: false });
     try {
-      const receipt = i.action === "spawn" ? await postSpawn(i.body) : await postAction(i.owner, i.action, i.body);
+      const receipt = i.action === "spawn" ? await postSpawn(i.body)
+        : i.action === "finish" && i.finishKey ? await postFinishEnd(i.finishKey, i.body)
+        : await postAction(i.owner, i.action, i.body);
       update(i.owner, { receipt, error: undefined, retry: false });
     } catch (e) {
-      if (e instanceof ApiProblem) update(i.owner, { error: `${e.problem.code}: ${e.problem.detail}`, uncertain: true });
+      if (i.action === "end" && e instanceof ApiProblem && e.problem.code === "preview_stale" && e.problem.end_preview) {
+        setEndPreview(e.problem.end_preview); setEndMessage(e.problem.detail); setEndOpen(true);
+        update(i.owner,{error:undefined,uncertain:false,retry:false});
+      } else if (i.action === "end" && e instanceof ApiProblem && e.problem.code === "preview_expired") {
+        setEndPreview(null); setEndMessage("The confirmation expired. Check the refreshed facts again."); setEndOpen(true);
+        update(i.owner,{error:undefined,uncertain:false,retry:false});
+      } else if (e instanceof ApiProblem) update(i.owner, { error: `${e.problem.code}: ${e.problem.detail}`, uncertain: true });
       else update(i.owner, { error: "Response lost; reconcile this exact request before another action.", retry: true });
     } finally { sending.current.delete(i.owner); }
   }, [update]);
   // An action for an EXPLICIT session (the row's Stop names its own key); `act` is the selected one.
   const actOn = useCallback((owner: string, action: string, body: Omit<ActionBody, "request_id" | "revision">): string | null => {
-    if (!snapshot || (current.current[owner] && pending(current.current[owner]!))) return null;
+    if (!snapshot || (action !== "end" && current.current[owner] && pending(current.current[owner]!))) return null;
     const dk = `${owner}:composer`;
     const requestId = newRequestId();
     const reply = action === "message" || action === "answer";
@@ -208,6 +233,24 @@ export default function App() {
   }, [snapshot, allSessions, submit, draftRevs]);
   const act = useCallback((action: string, body: Omit<ActionBody, "request_id" | "revision">): string | null =>
     selected ? actOn(selected, action, body) : null, [selected, actOn]);
+  const openEnd = useCallback(async () => {
+    if (!selected) return;
+    setEndOpen(true); setEndPreview(null); setEndMessage("Checking what is in flight…");
+    try { setEndPreview(await postEndPreview(selected)); setEndMessage(""); }
+    catch { setEndMessage("Could not check some facts. Unknown facts are shown below."); }
+  }, [selected]);
+  const confirmEnd = useCallback((token: string) => {
+    if (act("end", { preview_token: token }) !== null) { setEndOpen(false); setEndPreview(null); }
+  }, [act]);
+  const finishEnd = useCallback((notice: EndNotice) => {
+    const existing=current.current[`end:${notice.end_id}`];
+    if (!snapshot || (existing && pending(existing))) return;
+    void submit({owner:`end:${notice.end_id}`, ownerLabel:notice.name, action:"finish",
+      finishKey:notice.end_key, instance:snapshot.server_instance,
+      body:{request_id:newRequestId(),revision:snapshot.revision,
+        expected_server_instance:snapshot.server_instance}});
+  }, [snapshot, submit]);
+
   const stopRow = useCallback((key: string) => {
     if (actOn(key, "stop", { control: "stop" }) === null) return;
     const name = (allSessions ?? snapshot)?.sessions.find(s => s.identity.key === key)?.identity.name ?? key;
@@ -386,6 +429,8 @@ export default function App() {
       </div>
     </section>
     <main className="fi-detail detail">
+      {snapshot && <EndNotices notices={snapshot.ended ?? []} truncated={snapshot.ended_truncated ?? 0}
+        incomplete={snapshot.ended_listing_incomplete ?? false} onFinish={finishEnd} />}
       {(banner || fleet.isError) && <div className="fi-banner">
         {snapshot && !snapshot.mutations_enabled && <p role="status">Read-only: {snapshot.mutations_detail}</p>}
         {snapshot?.tmux_state === "unavailable" && <p role="status">tmux unavailable; retained fleet is stale. {snapshot.tmux_detail}</p>}
@@ -417,6 +462,11 @@ export default function App() {
           onSaveAsProject={saveable ? () => openManager(document.activeElement as HTMLElement | null, { projectId: null,
             prefill: { name: saveable.suggested_name ?? "", directory: saveable.suggested_directory } }) : undefined}
           saveAsProjectDisabled={!projectsWritable}
+          endOpen={endOpen} onEndOpen={() => { void openEnd(); }}
+          endPanel={endOpen ? <EndSession name={selectedDetail.identity.name}
+            root={selectedDetail.identity.root} preview={endPreview} loading={!endPreview}
+            message={endMessage} disabled={!controlsEnabled}
+            onConfirm={confirmEnd} onCancel={() => { setEndOpen(false); setEndPreview(null); }} /> : null}
           draft={drafts[draftKey] ?? ""}
           onDraftChange={v => { setDrafts(old => ({ ...old, [draftKey]: v }));
                                 setDraftRevs(old => ({ ...old, [draftKey]: (old[draftKey] ?? 0) + 1 })); }}

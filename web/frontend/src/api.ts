@@ -1,5 +1,6 @@
 import type {
   DirectoryListing,
+  EndPreview,
   FleetSnapshot,
   LinkCheckResponse,
   OperationReceipt,
@@ -98,6 +99,13 @@ export const postAction = (sessionKey: string, action: string, body: ActionBody)
 
 export const postSpawn = (body: ActionBody) =>
   request<OperationReceipt>("/api/spawn", { method: "POST", body: JSON.stringify(body) });
+
+export const postEndPreview = (sessionKey: string) =>
+  request<EndPreview>(`/api/sessions/${encodeURIComponent(sessionKey)}/end-preview`, { method: "POST" });
+
+export const postFinishEnd = (endKey: string, body: ActionBody) =>
+  request<OperationReceipt>(`/api/ends/${encodeURIComponent(endKey)}/actions/finish`,
+    { method: "POST", body: JSON.stringify(body) });
 
 /** cc-clickable-links. Read-only: which of these path candidates exist for this session.
  * The client sends text only; the server resolves relative ones against the session's root. */

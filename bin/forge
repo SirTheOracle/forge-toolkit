@@ -39,6 +39,8 @@
 #                  archive dead-session residue (crash recovery; never deletes)
 #   forge recover --service | --install | --uninstall | --print-registry
 #                  once-per-boot detection-only scan (com.forge.recover)
+#   forge end SESSION --expected-root PATH --expected-session-id $N --expected-incarnation N [--dry-run] [--json]
+#   forge end --finish END_ID --root PATH [--json]
 #   forge parked [--root PATH] [--session S] [--json]   list parked items (exit 10 if any)
 #   forge parked --resolve <slug> <stage> [--note "…"]  clear a parked item (proxies bridge)
 #   forge codex-broker status|stop [--root PATH]          inspect/drain the host broker
@@ -4090,7 +4092,8 @@ PY
     root-assets) shift; cmd_root_assets "$@" ;;
     gc)        shift; cmd_gc "$@" ;;
     recover)   shift; cmd_recover "$@" ;;
+    end)       shift; exec /usr/bin/python3 -I "$(_toolkit_root)/lib/forge_end.py" "$@" ;;
     parked)    shift; cmd_parked "$@" ;;
-    -h|--help|help) sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//' ;;
-    *) die "unknown verb '$1' (try: dispatch reply spawn ask asks preflight register worktree root-assets status board tasks gc recover parked codex-broker web-contract-version)" ;;
+    -h|--help|help) sed -n '2,52p' "$0" | sed 's/^# \{0,1\}//' ;;
+    *) die "unknown verb '$1' (try: dispatch reply spawn ask asks preflight register worktree root-assets status board tasks gc recover end parked codex-broker web-contract-version)" ;;
 esac

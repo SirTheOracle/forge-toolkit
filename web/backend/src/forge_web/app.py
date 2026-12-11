@@ -13,7 +13,9 @@ simply absent when the dist directory has not been built.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
+import os
 import time
 from typing import Any, Callable
 
@@ -21,8 +23,9 @@ from fastapi import Body, FastAPI, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import links, orchestrator, panes, project_api
+from . import links, orchestrator, panes, project_api, repo_identity
 from .actions import ActionRefused, ActionRunner, Plan
+from .end_previews import EndPreviews
 from .ack import ack_scope
 from .collector import Collector
 from .config import Config, load, probe_contract
@@ -33,7 +36,10 @@ from .models import (
     AnswerRequest,
     AnswerTerminalRequest,
     ControlRequest,
+    ActionEnvelope,
     DismissRequest,
+    EndPreview,
+    EndRequest,
     FleetSnapshot,
     LinkCheckRequest,
     LinkCheckResponse,
@@ -58,6 +64,14 @@ _STATUS_FOR_CODE = {
     "object_changed": 409,
     "target_vanished": 409,
     "target_changed": 409,
+    "preview_missing": 409,
+    "preview_expired": 409,
+    "preview_wrong_server": 409,
+    "preview_stale": 409,
+    "preview_unverifiable": 409,
+    "confirmation_mismatch": 409,
+    "session_ending": 409,
+    "actions_still_running": 409,
     "request_id_conflict": 409,
     "duplicate_unresolved": 409,
     "unknown_object": 404,
@@ -83,6 +97,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
     handles = HandleTable()
     receipts = ReceiptStore()
     sampler = BoardSampler()
+    end_previews = EndPreviews(receipts.instance)
 
     contract = probe_contract(cfg)
     mutations_enabled = cfg.mutations_enabled_at_launch and contract.ok
@@ -124,16 +139,14 @@ def create_app(cfg: Config | None = None) -> FastAPI:
     app = FastAPI(title="Forge control center", lifespan=lifespan, docs_url=None, redoc_url=None)
 
     def problem(code: str, detail: str, revision: int | None = None,
-                current_object_key: str | None = None) -> JSONResponse:
-        return JSONResponse(
-            status_code=_STATUS_FOR_CODE.get(code, 400),
-            content=Problem(code=code, detail=detail, revision=revision,
-                            current_object_key=current_object_key).model_dump(),
-        )
+                current_object_key: str | None = None, end_preview=None) -> JSONResponse:
+        return JSONResponse(status_code=_STATUS_FOR_CODE.get(code,400),
+            content=Problem(code=code,detail=detail,revision=revision,
+                current_object_key=current_object_key,end_preview=end_preview).model_dump(mode='json'))
 
     @app.exception_handler(ActionRefused)
     async def _refused(_request: Request, exc: ActionRefused) -> JSONResponse:
-        return problem(exc.code, exc.detail, current_object_key=exc.current_object_key)
+        return problem(exc.code,exc.detail,current_object_key=exc.current_object_key,end_preview=exc.end_preview)
 
     @app.exception_handler(HandleError)
     async def _handle(_request: Request, exc: HandleError) -> JSONResponse:
@@ -145,7 +158,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
 
     @app.middleware("http")
     async def reconcile_before_resolution(request: Request, call_next):
-        if request.method == "POST" and (request.url.path.startswith("/api/sessions/") or request.url.path == "/api/spawn"):
+        if request.method == "POST" and (request.url.path.startswith("/api/sessions/") or request.url.path.startswith("/api/ends/") or request.url.path == "/api/spawn"):
             try:
                 body = await request.json()
             except ValueError:
@@ -481,6 +494,55 @@ def create_app(cfg: Config | None = None) -> FastAPI:
     async def post_clear(key: str, payload: ControlRequest = Body(...)) -> OperationReceipt:
         payload.control = "clear"
         return await _control(key, payload)
+
+    @app.post("/api/sessions/{key}/end-preview", response_model=EndPreview)
+    async def post_end_preview(key: str) -> EndPreview:
+        _snapshot, detail = _session(key)
+        identity = detail.identity
+        argv = runner.commands.end(identity.name, identity.root, identity.session_id,
+                                   identity.created, dry_run=True)
+        # A timed-out or failed check yields every fact "unknown" with a fixed detail; that preview
+        # is still confirmable (End proceeds only if the confirm-time check digests the same).
+        rc, out, err, completed = await runner.run_preview(argv, identity.root)
+        return end_previews.from_child(key, identity, rc, out, err, completed)
+
+    @app.post("/api/sessions/{key}/actions/end", response_model=OperationReceipt)
+    async def post_end(key: str, payload: EndRequest) -> OperationReceipt:
+        _snapshot, detail = _session(key)
+        identity = detail.identity
+        repo = repo_identity.resolve(identity.root).repo_id or "root:" + os.path.realpath(identity.root)
+        def factory() -> Plan:
+            return Plan(action="end",
+                argv=runner.commands.end(identity.name, identity.root, identity.session_id, identity.created),
+                cwd=identity.root, lock_key="project:" + repo if not repo.startswith("root:") else repo,
+                lock_kind="root", session_name=identity.name, session_id=identity.session_id,
+                session_created=identity.created, session_root=os.path.realpath(identity.root),
+                end_preview_token=payload.preview_token, end_preview_table=end_previews,
+                end_preview_argv=runner.commands.end(identity.name, identity.root,
+                    identity.session_id, identity.created, dry_run=True),
+                end_session_key=key, end_identity=identity,
+                end_key_factory=lambda end_id: handles.issue("end", None, identity.root, end_id,
+                    payload={"root":identity.root,"end_id":end_id,"name":identity.name,
+                        "session_id":identity.session_id,"created":identity.created,"key":key}))
+        return await runner.submit("end", payload.model_dump(), factory, key)
+
+    @app.post("/api/ends/{end_key}/actions/finish", response_model=OperationReceipt)
+    async def post_finish(end_key: str, payload: ActionEnvelope) -> OperationReceipt:
+        reference = handles.resolve(end_key, expect_kind="end")
+        root = str(reference.payload["root"])
+        end_id = str(reference.payload["end_id"])
+        session_key = str(reference.payload.get("key") or "ended:" + end_id)
+        identity = {"name": str(reference.payload["name"]),
+                    "session_id": str(reference.payload["session_id"]),
+                    "created": str(reference.payload["created"]), "root": root,
+                    "key": session_key}
+        repo = repo_identity.resolve(root).repo_id or "root:" + os.path.realpath(root)
+        def factory() -> Plan:
+            return Plan(action="finish", argv=runner.commands.finish_end(
+                    end_id, root), cwd=root,
+                lock_key="project:" + repo if not repo.startswith("root:") else repo,
+                lock_kind="root", finish_identity=identity)
+        return await runner.submit("finish", payload.model_dump(), factory, session_key)
 
     @app.post("/api/sessions/{key}/actions/ack", response_model=OperationReceipt)
     async def post_ack(key: str, payload: AckRequest) -> OperationReceipt:

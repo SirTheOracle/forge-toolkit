@@ -680,7 +680,8 @@ describe("SessionDetail layout", () => {
     await waitFor(() => expect(api.getTranscript).toHaveBeenCalledTimes(1));
     expect(screen.getByLabelText("message")).toBeInTheDocument();
     expect(screen.queryByText("Stage facts")).toBeNull();
-    expect(screen.getByRole("button", { name: "Pause" })).toHaveAttribute("title", expect.stringMatching(/does not kill tmux/));
+    expect(screen.getByRole("button", { name: "Pause pipeline" })).toHaveAttribute("title",
+      "Asks the orchestrator to pause after the current stage. The session stays open.");
     expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();               // on the selected inbox row instead
     expect(screen.getByRole("button", { name: "Clear context" })).toBeInTheDocument();
     const toggle = screen.getByRole("button", { name: "Details" });
@@ -694,7 +695,7 @@ describe("SessionDetail layout", () => {
   it("sends Pause from the header and shows its outcome above the composer without opening Details", () => {
     const onAction = vi.fn();
     const ui = wrap(<SessionDetail {...base} onAction={onAction} detail={detail()} />);
-    fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+    fireEvent.click(screen.getByRole("button", { name: "Pause pipeline" }));
     expect(onAction).toHaveBeenCalledTimes(1);
     expect(onAction).toHaveBeenCalledWith("pause", { control: "pause" });
     ui.unmount();

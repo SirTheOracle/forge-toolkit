@@ -78,7 +78,15 @@ An operation is never collapsed into an exit code:
 - **`PARK PARTIAL`** — the parked record stands but the infra lock was not released.
 - **`FINALIZE_DEFERRED`** — the terminal cleanup write failed; retry finalize.
 - **Spawn partial** — the session is alive and on the board but population was incomplete.
-- **Pause/stop** are **requests**. Stop does not kill tmux or any running worker.
+- **Stop pipeline** sends `forge-stop` to pane 0. It does not kill tmux or any running worker.
+- **Pause pipeline** sends `forge-pause`; it leaves the session open.
+- **End session** requires an inline second confirmation, closes the exact tmux incarnation and
+  its pane processes, and cleans owned runtime records. The worktree, branch, uncommitted and
+  untracked files, stashes, proposals, QA artifacts, and logs are kept. A partial or unknown
+  result remains in the app with **Finish cleanup** or **Check again**; the owner is never sent
+  to a terminal. A Command Center process running inside the target session refuses End:
+  "This Command Center is running inside session `<name>`, so it cannot end that session.
+  Nothing was changed." Running the Command Center from inside the session it ends is unsupported.
 
 ## Projects
 

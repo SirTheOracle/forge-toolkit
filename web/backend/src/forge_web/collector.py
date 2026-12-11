@@ -22,6 +22,7 @@ import datetime
 import json
 import os
 import signal
+import subprocess
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -40,6 +41,9 @@ from .models import (
     AskTextState,
     BoardFreshness,
     BoardItem,
+    EndComponent,
+    EndNotice,
+    EndTracking,
     FleetSnapshot,
     LabelSource,
     SessionCard,
@@ -73,6 +77,27 @@ NONIDLE_STALE_AFTER_MISSES = 3
 
 def _now_iso() -> str:
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _process_running(record: Any) -> bool:
+    """V2-1: is the forge_end.py (or Finish) process a journal's `process` field named --
+    pid plus its `ps lstart` start stamp -- alive RIGHT NOW? Checked fresh on every read, so
+    it survives a backend restart, unlike the in-memory `_child_pids` the backend keeps only
+    for its own current process. A missing/malformed record, a dead pid, or a live pid whose
+    start stamp no longer matches (a recycled pid) are all "not running"; only an exact
+    pid+stamp match reads `True`."""
+    if not isinstance(record, dict):
+        return False
+    pid = record.get("pid")
+    started = record.get("started")
+    if not isinstance(pid, int) or pid <= 0 or not isinstance(started, str) or not started:
+        return False
+    try:
+        proc = subprocess.run(["/bin/ps", "-o", "lstart=", "-p", str(pid)],
+                               capture_output=True, text=True, timeout=2)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return proc.returncode == 0 and proc.stdout.strip() == started
 
 
 def _settled_idle(view: Any) -> bool:
@@ -553,6 +578,10 @@ class Collector:
         self._log_cache = {k: v for k, v in self._log_cache.items() if k in live_handles}
         self._ask_cache = {k: v for k, v in self._ask_cache.items() if k in live_handles}
         self._revision += 1
+        raw_ends, ended_truncated, ended_listing_incomplete = readers.end_journals(
+            os.path.expanduser(os.environ.get("FORGE_END_DIR", "~/.local/state/forge/ends"))
+        )
+        ended = [self._end_notice(value) for value in raw_ends]
         fleet = FleetSnapshot(
             revision=self._revision,
             generated_at=_now_iso(),
@@ -564,6 +593,9 @@ class Collector:
             board=self._board_fresh.model_copy(),
             sessions=cards,
             projects=self._projects_view(cards, inventory),
+            ended=ended,
+            ended_truncated=ended_truncated,
+            ended_listing_incomplete=ended_listing_incomplete,
         )
         for card in cards:
             details[card.identity.key].revision = self._revision
@@ -571,6 +603,42 @@ class Collector:
             revision=self._revision, generated_at=fleet.generated_at, fleet=fleet,
             details=details, scopes=scopes, sources=sources, transcripts=transcripts,
         )
+
+    def _end_notice(self, value: dict[str, Any]) -> EndNotice:
+        identity = value["identity"]
+        raw = value.get("components") if isinstance(value.get("components"), dict) else {}
+        components = [EndComponent(name=name, state=str(row.get("state", "unknown")),
+                                   detail=str(row.get("detail", "")))
+                      for name, row in raw.items() if isinstance(row, dict)]
+        tmux = next((row for row in components if row.name == "tmux"), None)
+        dirty = any(row.state in ("failed", "unknown", "pending") for row in components)
+        result = "unknown" if tmux is None or tmux.state == "unknown" else (
+            "not_ended" if tmux.state == "failed" else "partial" if dirty else "ended")
+        key = self.handles.issue("end", None, str(identity["root"]), str(value["end_id"]),
+            payload={"root": str(identity["root"]), "end_id": str(value["end_id"]),
+                     "name": str(identity["name"]), "session_id": str(identity["session_id"]),
+                     "created": str(identity["created"]),
+                     "key": value.get("session_key")})
+        raw_tracking = value.get("tracking") if isinstance(value.get("tracking"), dict) else None
+        tracking = None
+        if raw_tracking and raw_tracking.get("mode") in ("tracked", "ignored", "unknown"):
+            changed = raw_tracking.get("changed_paths")
+            planned = raw_tracking.get("planned_paths")
+            tracking = EndTracking(mode=str(raw_tracking["mode"]),
+                planned_paths=[str(p) for p in planned] if isinstance(planned, list) else [],
+                changed_paths=[str(p) for p in changed] if isinstance(changed, list) else [])
+        finished_at = value.get("finished_at")
+        # V2-1: "still running" is a backend fact, re-checked on every read (so it survives a
+        # backend restart), never guessed from how many of the 12 named components a mid-run
+        # journal happens to have written so far. Only an unfinished journal is worth the
+        # check; a finished one is never "running" regardless of what its `process` says.
+        running = (not finished_at) and _process_running(value.get("process"))
+        return EndNotice(end_id=str(value["end_id"]), end_key=key, name=str(identity["name"]),
+                         root=str(identity["root"]), finished_at=finished_at,
+                         result=result, components=components, running=running,
+                         closed=value.get("closed") if isinstance(value.get("closed"), list) else [],
+                         next_start=value.get("next_start") if isinstance(value.get("next_start"), dict) else None,
+                         tracking=tracking)
 
     def _projects_view(self, cards: list[SessionCard], inventory: Inventory) -> ProjectsView:
         """Saved projects with their live members (recomputed every publish; only manual

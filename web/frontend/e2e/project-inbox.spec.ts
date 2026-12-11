@@ -85,7 +85,7 @@ test("Stop is on the selected row and targets that exact session", async ({ page
   await page.getByRole("button", { name: /^forge-e2e · / }).click();
   const stop = page.getByRole("button", { name: "Request stop for forge-e2e" });
   await expect(stop).toBeVisible();
-  await expect(page.locator(".session-head").getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
+  await expect(page.locator(".session-head").getByRole("button", { name: "Stop pipeline", exact: true })).toHaveCount(0);
   await stop.focus();
   await page.keyboard.press("Enter");                                                          // keyboard reachable
   await expect(page.getByText(/Stop REQUESTED/)).toBeVisible();

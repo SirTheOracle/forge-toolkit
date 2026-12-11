@@ -3937,7 +3937,7 @@ cmd_log() {
     local root_identity="$_FORGE_P_ROOT_IDENTITY" capability_class="$_FORGE_P_CAPABILITY_CLASS"
     local delivery_lane="$_FORGE_P_DELIVERY_LANE" prompt_sha256="$_FORGE_P_PROMPT_SHA256"
     local constraints_sha256="$_FORGE_P_CONSTRAINTS_SHA"
-    cat >> "$pipeline_log" << EOF
+    _with_log_lock "$pipeline_log" _append_log_stdin "$pipeline_log" << EOF || return 1
 
   - timestamp: "$ts"
     delivery_id: $delivery_id
@@ -3957,7 +3957,7 @@ cmd_log() {
     files: []
 EOF
 
-    cat >> "$SUMMARY_LOG" << EOF
+    _with_log_lock "$SUMMARY_LOG" _append_log_stdin "$SUMMARY_LOG" << EOF || return 1
 
   - timestamp: "$ts"
     pipeline: $slug
@@ -3972,6 +3972,42 @@ EOF
     echo "Logged: $from → $to | $slug/$stage | $ts (session=$session)"
 }
 
+# Per-log lock (command-center-end-session §3.5(4)). The lock FILE lives in the runtime
+# area `.dev/forge-tmp/locks/` of the .dev tree that holds the log (beside the lifecycle
+# locks), never beside the log: a project that tracks `.dev/` must not see a new
+# `<log>.lock` beside every log. A log outside any `.dev/` tree keeps `<log>.lock`.
+_log_lock_path() {   # <log> -> lock path
+    local log="$1" devroot rel
+    case "$log" in
+        */.dev/*) devroot="${log%%/.dev/*}/.dev"; rel="${log#*/.dev/}" ;;
+        .dev/*)   devroot=".dev"; rel="${log#.dev/}" ;;
+        *)        printf '%s.lock' "$log"; return 0 ;;
+    esac
+    printf '%s/forge-tmp/locks/log-%s.lock' "$devroot" "${rel//\//--}"
+}
+# Exclusive per-log lock around <cmd...>, taken with Python fcntl on an inherited fd (the
+# _lifecycle_lock pattern; macOS ships no flock(1)). Bounded wait (10 s) -> rc 75, nothing
+# run, a visible LOG_LOCK line on stderr. Runs in a subshell, so fd 6 never leaks.
+_with_log_lock() {   # <log> <cmd...>
+    local log="$1"; shift
+    local lock; lock="$(_log_lock_path "$log")"
+    mkdir -p "$(dirname "$lock")" || return 1
+    (
+        exec 6>"$lock" || exit 1
+        FORGE_LL_WAIT_S="${FORGE_LOG_LOCK_WAIT_S:-10}" python3 - <<'PY' || { echo "LOG_LOCK: busy — could not lock $log within ${FORGE_LOG_LOCK_WAIT_S:-10}s" >&2; exit 75; }
+import fcntl,os,sys,time
+dl=time.time()+float(os.environ.get("FORGE_LL_WAIT_S","10"))
+while True:
+    try: fcntl.flock(6,fcntl.LOCK_EX|fcntl.LOCK_NB); sys.exit(0)
+    except OSError:
+        if time.time()>=dl: sys.exit(75)
+        time.sleep(0.05)
+PY
+        "$@"
+    )
+}
+_append_log_stdin() { local log="$1"; cat >> "$log"; }
+
 # Internal no-context patch primitive (orphan-log-entries fix, v2 Review #1).
 # Rewrites `response: null` -> a given string on a timestamp anchor in BOTH the
 # per-pipeline log and the summary log, reusing the same surgical string-replace
@@ -3981,52 +4017,43 @@ EOF
 # cmd_log_response would corrupt forge-context.yml (status=unknown) and spam a
 # STAGE heartbeat. Terminal worker callbacks use this primitive directly and reconcile asks after unlocking.
 #   _patch_response_by_ts <slug> <timestamp> <response>
+_patch_one_log_by_ts() {
+    local log="$1" ts="$2" response="$3" required="$4"
+    _with_log_lock "$log" python3 - "$log" "$ts" "$response" "$required" <<'PYEOF'
+import os,re,stat,sys,tempfile,time
+path,ts,response,required=sys.argv[1:5]
+ready=os.environ.get("FORGE_LOG_PATCH_READY"); release=os.environ.get("FORGE_LOG_PATCH_RELEASE")
+if ready and release:
+ open(ready,"w").close()
+ while not os.path.exists(release): time.sleep(.01)
+try: original=open(path,encoding="utf-8").read()
+except FileNotFoundError: raise SystemExit(0 if required=="soft" else 2)
+escaped=response.replace("\\","\\\\").replace('"','\\"')
+pat=re.compile(r'(timestamp:\s*"'+re.escape(ts)+r'"[^\n]*\n(?:\s+[^\n]*\n)*?\s+)response:\s*null',re.M)
+updated,count=pat.subn(lambda m:m.group(1)+'response: "'+escaped+'"',original,count=1)
+if count!=1:
+ if required!="soft": print(f"ERR: _patch_response_by_ts: pipeline_log patch failed (n={count}, ts={ts})",file=sys.stderr)
+ raise SystemExit(0 if required=="soft" else 2)
+fd,tmp=tempfile.mkstemp(prefix=".forge-log.",dir=os.path.dirname(path))
+try:
+ os.fchmod(fd,stat.S_IMODE(os.stat(path).st_mode))
+ with os.fdopen(fd,"w",encoding="utf-8") as out:
+  out.write(updated); out.flush(); os.fsync(out.fileno())
+ os.replace(tmp,path)
+finally:
+ try: os.unlink(tmp)
+ except FileNotFoundError: pass
+PYEOF
+}
 _patch_response_by_ts() {
-    local slug="$1" target_ts="$2" response="$3"
-    local pipeline_log="$DEV_DIR/proposals/$slug/forge-log.yml"
-    if [ ! -f "$pipeline_log" ]; then
+    local slug="$1" ts="$2" response="$3" pipeline="$DEV_DIR/proposals/$1/forge-log.yml"
+    if [ ! -f "$pipeline" ]; then
         echo "ERROR: _patch_response_by_ts: no log file for pipeline '$slug'" >&2
         return 1
     fi
-    python3 - "$pipeline_log" "$SUMMARY_LOG" "$target_ts" "$response" <<'PYEOF'
-import re, sys
-
-pipeline_log, summary_log, target_ts, response = sys.argv[1:5]
-escaped_response = response.replace('\\', '\\\\').replace('"', '\\"')
-
-# Match the entry by its timestamp anchor; replace ONLY its `response: null`.
-pat = re.compile(
-    r'(timestamp:\s*"' + re.escape(target_ts) + r'"[^\n]*\n(?:\s+[^\n]*\n)*?\s+)response:\s*null',
-    re.MULTILINE)
-
-def patch(text):
-    return pat.subn(lambda m: m.group(1) + 'response: "' + escaped_response + '"',
-                    text, count=1)
-
-with open(pipeline_log) as f:
-    content = f.read()
-content, n = patch(content)
-if n != 1:
-    print(f"ERR: _patch_response_by_ts: pipeline_log patch failed (n={n}, ts={target_ts})",
-          file=sys.stderr)
-    sys.exit(2)
-with open(pipeline_log, "w") as f:
-    f.write(content)
-
-# Summary log: same anchor; soft-fail if absent (older entries may pre-date it).
-try:
-    with open(summary_log) as f:
-        s_content = f.read()
-    s_new, sn = patch(s_content)
-    if sn == 1:
-        with open(summary_log, "w") as f:
-            f.write(s_new)
-except FileNotFoundError:
-    pass
-PYEOF
-    local rc=$?
-    if [ $rc -ne 0 ]; then
-        echo "ERROR: _patch_response_by_ts: failed for slug=$slug ts=$target_ts" >&2
+    if ! _patch_one_log_by_ts "$pipeline" "$ts" "$response" required \
+        || ! _patch_one_log_by_ts "$SUMMARY_LOG" "$ts" "$response" soft; then
+        echo "ERROR: _patch_response_by_ts: failed for slug=$slug ts=$ts" >&2
         return 1
     fi
 }
@@ -9860,7 +9887,172 @@ _stage_capability_class() {
     esac
 }
 
+_release_dead_holder() {
+ local sid="$1" created="$2" dry="$3" anchor holder
+ anchor=$(_infra_lock_anchor) || { echo INSPECT_FAILED; return 4; }
+ mkdir -p "$anchor" || { echo INSPECT_FAILED; return 4; }
+ holder="$anchor/infra.holder"
+ FORGE_RD_SID="$sid" FORGE_RD_CREATED="$created" FORGE_RD_DRY="$dry" FORGE_RD_HOLDER="$holder" \
+ FORGE_RD_FLOCK="$anchor/infra.flock" python3 - <<'PY'
+import fcntl,os,socket,subprocess,time,yaml
+# Same guard file and the same BSD flock the acquire path takes (python fcntl, :9684),
+# bounded at 10 s -> rc 75 -> INSPECT_FAILED. No flock(1) binary is required.
+guard=open(os.environ['FORGE_RD_FLOCK'],'w'); dl=time.time()+10
+while True:
+ try: fcntl.flock(guard,fcntl.LOCK_EX|fcntl.LOCK_NB); break
+ except OSError:
+  if time.time()>=dl: raise SystemExit(75)
+  time.sleep(0.05)
+p=os.environ['FORGE_RD_HOLDER']
+try: h=yaml.safe_load(open(p))
+except FileNotFoundError: print('NOT_HELD'); raise SystemExit(0)
+except Exception: print('ESCALATE'); raise SystemExit(4)
+if not isinstance(h,dict): print('ESCALATE'); raise SystemExit(4)
+host=socket.gethostname()
+if str(h.get('held_host') or h.get('host') or '')!=host or str(h.get('session_id') or '')!=os.environ['FORGE_RD_SID'] or str(h.get('session_created') or '')!=os.environ['FORGE_RD_CREATED']:
+ print('NOT_OURS'); raise SystemExit(0)
+try:
+ r=subprocess.run([os.environ.get('FORGE_TMUX_BIN','tmux'),'list-sessions','-F','#{session_id}|#{session_created}'],text=True,capture_output=True,timeout=5)
+except (OSError,subprocess.TimeoutExpired): print('INSPECT_FAILED'); raise SystemExit(4)
+needle=os.environ['FORGE_RD_SID']+'|'+os.environ['FORGE_RD_CREATED']
+if r.returncode==0 and needle in r.stdout.splitlines(): print('HOLDER_LIVE'); raise SystemExit(0)
+if r.returncode!=0 and 'no server running' not in r.stderr.lower(): print('INSPECT_FAILED'); raise SystemExit(4)
+if os.environ['FORGE_RD_DRY']=='true': print('WOULD_RELEASE')
+else: os.unlink(p); print('RELEASED')
+PY
+ local rc=$?
+ [ "$rc" -eq 75 ] && { echo INSPECT_FAILED; return 4; }
+ return "$rc"
+}
+
+_supersede_pending_revalidate() {
+ python3 - "$@" <<'PY'
+import datetime,sys,yaml
+path,stage,worker,session,inc,ts,started,ended=sys.argv[1:9]
+aliases={'inline':'claude-opus','general':'claude-opus','claude-general':'claude-opus','opus':'claude-opus','codex':'codex-a','orchestrator':'claude','claude-orchestrator':'claude','sonnet':'claude-sonnet'}
+canonical=lambda value:aliases.get(value,value)
+try: entries=(yaml.safe_load(open(path)) or {}).get('entries') or []
+except Exception: raise SystemExit(3)
+matched=[]
+for row in entries:
+ if not isinstance(row,dict) or row.get('response') is not None: continue
+ if str(row.get('stage') or '')!=stage or canonical(str(row.get('to') or ''))!=canonical(worker) or str(row.get('session') or '')!=session or str(row.get('timestamp') or '')!=ts: continue
+ row_inc=str(row.get('incarnation') or '')
+ if inc: owned=row_inc==inc
+ else:
+  try: owned=not row_inc and datetime.datetime.fromtimestamp(int(started),datetime.timezone.utc)<=datetime.datetime.fromisoformat(ts.replace('Z','+00:00'))<=datetime.datetime.fromisoformat(ended.replace('Z','+00:00'))
+  except Exception: owned=False
+ if owned: matched.append(row)
+raise SystemExit(0 if len(matched)==1 else 2)
+PY
+}
+
+cmd_supersede_dead() {
+ local root='' session='' sid='' created='' ended='' end_id='' dry=false
+ while [ $# -gt 0 ]; do case "$1" in
+  --root) [ $# -ge 2 ] || return 2; root="$2"; shift 2;; --session) [ $# -ge 2 ] || return 2; session="$2"; shift 2;;
+  --expected-session-id) [ $# -ge 2 ] || return 2; sid="$2"; shift 2;; --expected-incarnation) [ $# -ge 2 ] || return 2; created="$2"; shift 2;;
+  --ended-at) [ $# -ge 2 ] || return 2; ended="$2"; shift 2;; --end-id) [ $# -ge 2 ] || return 2; end_id="$2"; shift 2;; --dry-run) dry=true; shift;;
+  *) return 2;; esac; done
+ [ -n "$root" ] && [ -n "$session" ] && [ -n "$sid" ] && [ -n "$created" ] && [ -n "$ended" ] && [ -n "$end_id" ] || return 2
+ root=$(cd "$root" 2>/dev/null && pwd -P) || return 2
+ cd "$root" || return 2
+ local listed probe_rc successor=false
+ listed=$("${FORGE_TMUX_BIN:-tmux}" list-sessions -F '#{session_id}|#{session_created}|#{session_name}|#{session_path}' 2>&1); probe_rc=$?
+ if [ "$probe_rc" -eq 0 ]; then
+  # --dry-run is a read-only preview and is allowed while the identity is live (plan
+  # 3.5(2)); a mutation is refused. The live identity itself is never its own successor.
+  if [ "$dry" != true ]; then
+   printf '%s\n' "$listed" | python3 -c 'import os,sys; sid,created,name,root=sys.argv[1:5]; rows=[line.split("|",3) for line in sys.stdin.read().splitlines()]; raise SystemExit(0 if any(len(row)==4 and row[0]==sid and row[1]==created and row[2]==name and os.path.realpath(row[3])==root for row in rows) else 1)' "$sid" "$created" "$session" "$root" && { echo HOLDER_LIVE; return 3; }
+  fi
+  printf '%s\n' "$listed" | python3 -c 'import os,sys; sid,created,n,r=sys.argv[1:5]; rows=[line.split("|",3) for line in sys.stdin.read().splitlines()]; raise SystemExit(0 if any(len(row)==4 and row[2]==n and os.path.realpath(row[3])==r and (row[0],row[1])!=(sid,created) for row in rows) else 1)' "$sid" "$created" "$session" "$root" && successor=true
+ elif ! printf '%s' "$listed" | grep -qi 'no server running'; then
+  echo INSPECT_FAILED; return 4
+ fi
+ local rows; rows=$(mktemp "${TMPDIR:-/tmp}/forge-supersede.XXXXXX") || return 1
+ # The row scan's own failure (PyYAML not importable, any uncaught exception) is a failed
+ # inspection, never "known, none": an empty $rows must not read as "nothing owned" (C6/C9).
+ python3 - "$root" "$session" "$created" "$ended" "$successor" >"$rows" <<'PY' || { rm -f "$rows"; echo "INSPECT_FAILED supersede-dead row scan failed" >&2; return 4; }
+import datetime,glob,os,sys,yaml
+root,session,created,ended,successor=sys.argv[1:6]
+start=datetime.datetime.fromtimestamp(int(created),datetime.timezone.utc)
+stop=datetime.datetime.fromisoformat(ended.replace('Z','+00:00'))
+for p in glob.glob(os.path.join(root,'.dev/proposals/*/forge-log.yml')):
+ slug=os.path.basename(os.path.dirname(p))
+ try: entries=(yaml.safe_load(open(p)) or {}).get('entries') or []
+ except Exception: print('UNPARSEABLE|'+p); continue
+ for e in entries:
+  if not isinstance(e,dict) or e.get('response') is not None: continue
+  inc=str(e.get('incarnation') or ''); owned=e.get('session')==session and inc==created
+  if not inc and e.get('session')==session:
+   # supersede-dead ownership is strict equality on the recorded name: a row whose session
+   # is empty or the cmd_log `unknown` sentinel is never owned by a dead incarnation, so it
+   # is reported LEFT, never closed (T-SESSION-LOCKSTEP class (e)).
+   if successor=='true': owned=False
+   else:
+    try: when=datetime.datetime.fromisoformat(str(e.get('timestamp')).replace('Z','+00:00')); owned=start<=when<=stop
+    except Exception: owned=False
+  flag='true' if e.get('uncommitted') else 'false'
+  row_kind='parked' if e.get('parked_at') else 'blocked' if e.get('blocked_at') else 'running'
+  reason=str(e.get('parked_reason') or '')
+  # LEFT owner-unknown: a row this incarnation could have written but whose owner cannot be
+  # proven -- no incarnation recorded, the name (or no name / the `unknown` sentinel), and a
+  # timestamp inside [incarnation start, ended-at]. Rows outside that window predate or
+  # postdate the incarnation and are provably another session's (LEFT not-owned).
+  in_window=False
+  if not inc:
+   try: in_window=start<=datetime.datetime.fromisoformat(str(e.get('timestamp')).replace('Z','+00:00'))<=stop
+   except Exception: in_window=True
+  if owned: tag='OWNED'
+  elif in_window and str(e.get('session') or '') in (session,'','unknown'): tag='UNKNOWN'
+  else: tag='OTHER'
+  # supersede-dead ownership is strict equality: the `unknown` sentinel above only routes a row
+  # to LEFT owner-unknown (reported, never closed), never to OWNED.
+  values=[tag,slug,str(e.get('stage') or ''),str(e.get('to') or ''),str(e.get('timestamp') or ''),inc,row_kind,reason,flag]
+  print('|'.join(value.replace('|',' ').replace('\t',' ').replace('\n',' ') for value in values))
+PY
+ local kind slug stage to ts row_inc row_kind reason uncommitted closed_any=false
+ while IFS='|' read -r kind slug stage to ts row_inc row_kind reason uncommitted; do
+  [ "$kind" = UNPARSEABLE ] && { echo "UNPARSEABLE path=$slug"; continue; }
+  [ "$kind" = UNKNOWN ] && { echo "LEFT owner-unknown slug=$slug stage=$stage worker=$to"; continue; }
+  [ "$kind" = OWNED ] || { echo "LEFT not-owned slug=$slug stage=$stage"; continue; }
+  [ "$dry" = true ] && { echo "$row_kind slug=$slug stage=$stage worker=$to reason=$reason uncommitted=$uncommitted"; continue; }
+  _lifecycle_lock "$slug" "$stage" || { rm -f "$rows"; return 1; }
+  local actor_inc="$row_inc" log="$root/.dev/proposals/$slug/forge-log.yml"
+  _supersede_pending_revalidate "$log" "$stage" "$to" "$session" "$actor_inc" "$ts" "$created" "$ended" || { _lifecycle_unlock; rm -f "$rows"; return 1; }
+  local selection='' src=1 st=RUNNING cbid=none
+  selection="$(_callback_mutation_select "$root/.dev/forge-tmp/callbacks" "$slug" "$stage" "$session" "$actor_inc" DONE,ERROR,BLOCKED,PARKED "$log")" && src=0 || src=$?
+  [ "$src" -eq 0 ] || [ "$src" -eq 1 ] || { _lifecycle_unlock; rm -f "$rows"; return 1; }
+  if [ "$src" -eq 0 ]; then
+   local cb selected_ts cbs cbi origin hash
+   IFS='|' read -r cb st cbid selected_ts cbs cbi origin hash <<<"$selection"
+   local selection_after
+   selection_after="$(_callback_mutation_select "$root/.dev/forge-tmp/callbacks" "$slug" "$stage" "$session" "$actor_inc" DONE,ERROR,BLOCKED,PARKED "$log")" || { _lifecycle_unlock; rm -f "$rows"; return 1; }
+   [ "$selected_ts" = "$ts" ] && [ "$selection_after" = "$selection" ] && _supersede_pending_revalidate "$log" "$stage" "$to" "$session" "$actor_inc" "$ts" "$created" "$ended" || { _lifecycle_unlock; rm -f "$rows"; return 1; }
+   [ "$st" = BLOCKED ] && row_kind=blocked
+   [ "$st" = PARKED ] && row_kind=parked
+  fi
+  _patch_response_by_ts "$slug" "$ts" "FORGE_SUPERSEDED: session ended (forge end $end_id); auto-closed $ended" || { _lifecycle_unlock; rm -f "$rows"; return 1; }
+  if [ "$src" -eq 0 ]; then
+   (cd "$root" && cmd_callback_consume --_no_lock --_closed-selection "$selection" --slug "$slug" --stage "$stage" --status "$st") || { _lifecycle_unlock; rm -f "$rows"; return 1; }
+  fi
+  echo "$row_kind slug=$slug stage=$stage worker=$to reason=$reason uncommitted=$uncommitted callback_id=$cbid prior_status=$st"
+  # No caller identity exists here (the recorded identity is proven dead), so this emit has no
+  # require_identity gate: the audit names the ended identity itself (T17 exemption).
+  _emit_event SUPERSEDE_AUDIT "$slug" "stage=$stage prior_callback_id=$cbid prior_status=$st end_id=$end_id ended_session=$session ended_session_id=$sid ended_incarnation=$created uncommitted=$uncommitted"
+  _lifecycle_unlock; _archive_resolved_asks "$root" "$slug" "$stage" supersede_dead; closed_any=true
+ done <"$rows"
+ # Re-render the status file only when an entry was closed: a no-op run must not rewrite a
+ # same-name successor's status file.
+ rm -f "$rows"; [ "$closed_any" = true ] && _render_status_file; return 0
+}
+
 cmd_infra_lock() {
+ if [ "${1:-}" = release-dead ]; then
+  shift; local sid='' created='' dry=false
+  while [ $# -gt 0 ]; do case "$1" in --expected-session-id) [ $# -ge 2 ] || return 2; sid="$2";shift 2;; --expected-incarnation) [ $# -ge 2 ] || return 2; created="$2";shift 2;; --dry-run) dry=true;shift;; *) return 2;; esac; done
+  [ -n "$sid" ] && [ -n "$created" ] || return 2; _release_dead_holder "$sid" "$created" "$dry"; return
+ fi
     local action="" slug="" stage="" timeout="" interval="" force=false
     # First positional (not starting with --) is the action.
     while [ $# -gt 0 ]; do
@@ -11800,6 +11992,18 @@ except (ValueError, AttributeError):
 print(provider if provider in ("claude", "codex") else "unknown")'
 }
 
+# These two cleanup verbs prove a recorded dead identity; they do not target a live
+# session and therefore must run before the live-target router consumes/rejects their
+# expectation operands.  Their command-local parsers remain the sole authority.
+case "${1:-}" in
+    supersede-dead)
+        shift; cmd_supersede_dead "$@"; exit $? ;;
+    infra-lock)
+        if [ "${2:-}" = release-dead ]; then
+            shift 2; cmd_infra_lock release-dead "$@"; exit $?
+        fi ;;
+esac
+
 # ---- Global cross-session flags (session-pin hardening P1.6) ----
 # PROCESS-LOCAL, NEVER exported → authorization cannot be inherited by a nested bridge
 # call, and an in-pane orchestrator cannot acquire the bypass from its session env.
@@ -11977,6 +12181,9 @@ case "${1:-help}" in
                       cmd_callback_consume "$@" ;;
     park)            shift; cmd_park "$@" ;;
     blocked-audit)   shift; cmd_blocked_audit "$@" ;;
+    __test-patch-response) shift; [ "${FORGE_TEST_HOOKS:-0}" = 1 ] || exit 2; _patch_response_by_ts "$@" ;;
+    __test-append-log) shift; [ "${FORGE_TEST_HOOKS:-0}" = 1 ] || exit 2; _with_log_lock "$1" _append_log_stdin "$1" ;;
+    supersede-dead)  shift; cmd_supersede_dead "$@" ;;
     infra-lock)      shift; cmd_infra_lock "$@" ;;
     wait)            shift; cmd_wait "$@" ;;
     digest)          shift; cmd_digest "$@" ;;
