@@ -127,8 +127,46 @@ describe("ActivityBanner (the StageLine rules)", () => {
       progress: { phase: "pending", text: "coding is pending · running status unconfirmed.", slug: "alpha",
                   stage: "coding", worker: null, started_at: null, source_at: null, fresh: false } }) });
     const { container } = banner(d);
-    expect(container.textContent).toContain("Thinking or writing");
+    expect(container.textContent).toContain("Planning the next step or writing a reply");
     expect(container.textContent).not.toContain("coding is pending");
+  });
+
+  // Thinking: a hook-observed open turn with nothing running yet is shown apart from work.
+  const thinkingOrch = (over: Partial<OrchestratorView["summary"]["live"]> = {}, extra: Partial<OrchestratorView> = {}) =>
+    orch({ state: "working", activity: "Thinking or writing",
+      live: { ...orch().summary.live, state: "working", line: "Thinking or writing", kind: "model",
+              observed_by: "hook", since: "2026-09-14T10:00:00Z", ...over } }, extra);
+
+  it("thinking is labelled Thinking with animated dots in place of the work icon, and is announced as Working", () => {
+    const { container } = banner(detail({ generated_at: "2026-09-14T10:00:12Z", orchestrator: thinkingOrch() }));
+    expect(q(container, ".activity-banner")).toHaveAttribute("data-thinking", "true");
+    expect(q(container, ".activity-banner")).toHaveAttribute("data-state", "working");
+    expect(q(container, ".activity-label")).toHaveTextContent(/^Thinking$/);
+    expect(q(container, ".activity-now")).toHaveTextContent(/^Planning the next step or writing a reply · 12s$/);
+    expect(q(container, ".activity-orb .thinking-dots")).toHaveAttribute("aria-hidden", "true");
+    expect(container.querySelector(".activity-orb svg")).toBeNull();
+    expect(screen.getByRole("status")).toHaveTextContent(/^Orchestrator Working\. /);
+  });
+
+  it("thinking keeps the backend's qualifiers", () => {
+    const { container } = banner(detail({ orchestrator: thinkingOrch({ since: null,
+      line: "Thinking or writing · also waiting for your reply" }) }));
+    expect(q(container, ".activity-now")).toHaveTextContent(/^Planning the next step or writing a reply · also waiting for your reply$/);
+  });
+
+  it("a running tool, a retained view and a turn without hook evidence are never shown as thinking", () => {
+    const tool = banner(detail({ orchestrator: thinkingOrch({ kind: "tool", line: "Running a command: npm test" }) }));
+    expect(q(tool.container, ".activity-banner")).not.toHaveAttribute("data-thinking");
+    expect(q(tool.container, ".activity-label")).toHaveTextContent(/^Working$/);
+    expect(tool.container.querySelector(".thinking-dots")).toBeNull();
+    tool.unmount();
+    const stale = banner(detail({ orchestrator: thinkingOrch({}, { collection: "stale" }) }));
+    expect(q(stale.container, ".activity-banner")).not.toHaveAttribute("data-thinking");
+    expect(q(stale.container, ".activity-label")).toHaveTextContent(/^Last known · Working$/);
+    stale.unmount();
+    const records = banner(detail({ orchestrator: thinkingOrch({ observed_by: "records" }) }));
+    expect(q(records.container, ".activity-banner")).not.toHaveAttribute("data-thinking");
+    expect(q(records.container, ".activity-label")).toHaveTextContent(/^Working$/);
   });
 
   it("states limited evidence as a qualifier (the reply's own notes moved to Details)", () => {
@@ -528,6 +566,26 @@ describe("TranscriptPanel", () => {
     expect(screen.getByText(/queued · not yet received/)).toBeInTheDocument();
     expect(api.getTranscript).toHaveBeenCalledTimes(1);
     expect(api.getTranscript).toHaveBeenCalledWith("s-1");
+  });
+
+  it("shows a thinking row after the last message while the orchestrator thinks, and removes it when work starts", async () => {
+    vi.mocked(api.getTranscript).mockResolvedValue(pageOf([msg("a", "owner", "please do X", { delivery: "accepted" })]));
+    const live = { ...orch().summary.live, state: "working" as const, line: "Thinking or writing",
+      kind: "model" as const, observed_by: "hook" as const, since: "2026-09-14T10:00:00Z" };
+    const thinking = detail({ generated_at: "2026-09-14T10:00:07Z",
+      orchestrator: orch({ state: "working", activity: "Thinking or writing", live }) });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const ui = render(<QueryClientProvider client={client}><TranscriptPanel detail={thinking} /></QueryClientProvider>);
+    await screen.findByText("please do X");
+    const row = ui.container.querySelector(".thinking-row") as HTMLElement;
+    expect(row).toHaveTextContent("OrchestratorThinking · 7s");
+    expect(row.querySelector(".thinking-dots")).toHaveAttribute("aria-hidden", "true");
+    // the row follows the transcript list, so it sits under the owner's message
+    expect(ui.container.querySelector(".transcript-list")!.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const working = detail({ generated_at: "2026-09-14T10:00:09Z", orchestrator: orch({ state: "working",
+      activity: "Running a command: npm test", live: { ...live, kind: "tool", line: "Running a command: npm test" } }) });
+    ui.rerender(<QueryClientProvider client={client}><TranscriptPanel detail={working} /></QueryClientProvider>);
+    expect(ui.container.querySelector(".thinking-row")).toBeNull();
   });
 
   it("refetches only when transcript_revision changes", async () => {

@@ -21,6 +21,12 @@ export const STATE_LABEL: Record<ActivityState, string> = {
   unknown: "Status unconfirmed",
 };
 
+/** The orchestrator's turn is open and no tool, agent or worker wait is running: it is reading,
+ * planning or writing. Shown in place of "Working" so thinking never looks like work (the state
+ * itself, and what assistive technology hears, stay "Working"). */
+export const THINKING_LABEL = "Thinking";
+export const THINKING_LINE = "Planning the next step or writing a reply";
+
 export const UNAVAILABLE = "Orchestrator status unavailable for this session.";
 export const STALE_NOTE = "collection deferred; showing the last good view";
 export const NO_COMPLETION = "No completed stage recorded";
@@ -54,6 +60,10 @@ export interface ActivitySignals {
   label: string;
   stale: boolean;
   tone: ActivityTone;
+  /** A hook-observed open turn with nothing running yet (live.kind "model"); never on a retained view. */
+  thinking: boolean;
+  /** How long this thinking stretch has lasted ("12s"), when `thinking` and a start is known. */
+  thinkingFor: string | null;
   pendingStage: string | null;
   activity: ActivityPart[];
   /** Evidence limits and the retained-view collection note. */
@@ -140,7 +150,8 @@ export function activitySignals(detail: SessionDetailView, fallback: AwaitingOwn
   const needs = needsYou(detail, fallback);
   const pendingStage = detail.stage.session_pending_stage;
   if (!view) {
-    return { state: "unknown", label: STATE_LABEL.unknown, stale: false, tone: "neutral", pendingStage,
+    return { state: "unknown", label: STATE_LABEL.unknown, stale: false, tone: "neutral", thinking: false,
+      thinkingFor: null, pendingStage,
       activity: [{ key: "unavailable", text: UNAVAILABLE }], evidence: [], observed: null, completed, needs };
   }
   const s = view.summary;
@@ -164,12 +175,19 @@ export function activitySignals(detail: SessionDetailView, fallback: AwaitingOwn
   const source = progress ? /\s*\(([^()]+)\)\s*$/.exec(progress.text) : null;
   const progressText = progress ? progress.text.replace(/\s*\([^()]+\)\s*$/, "") : null;
   const duration = elapsed(live.since, clock);
+  const stale = view.collection === "stale";
+  // Thinking needs real turn evidence (the hook), not the generic fallback line (F-029).
+  const thinking = !stale && s.state === "working" && live.kind === "model" && live.observed_by === "hook"
+    && liveState;
   // F-009: `waiting_owner` never takes the liveState branch, so the background-task note the
   // fleet card already carries in this same `live.line` must be kept here.
   const waitingBgNote = s.state === "waiting_owner" ? /· (\d+ background tasks? still running)(?=\.?$)/.exec(live.line) : null;
   const activity: ActivityPart[] = [];
   if (s.state === "queued") activity.push({ key: "queued", text: queuedLine(s.queued_count) });
-  if (liveState) activity.push({ key: "live", text: `${liveLine}${duration ? ` · ${duration}` : ""}` });
+  if (liveState) {
+    const line = thinking ? liveLine.replace(/^Thinking or writing/, THINKING_LINE) : liveLine;
+    activity.push({ key: "live", text: `${line}${duration ? ` · ${duration}` : ""}` });
+  }
   else {
     if (progressText) activity.push({ key: "progress", text: progressText, title: source ? `Source: ${source[1]}` : undefined });
     if (progress && !progress.fresh) activity.push({ key: "fresh", text: "not recently confirmed" });
@@ -180,7 +198,6 @@ export function activitySignals(detail: SessionDetailView, fallback: AwaitingOwn
   // Every qualifier is kept (C5); only the punctuation of the join changes: a part followed by
   // another (joined with " · ") never ends in its own sentence-final period (A2).
   for (let i = 0; i < activity.length - 1; i++) activity[i] = { ...activity[i]!, text: activity[i]!.text.replace(/\.$/, "") };
-  const stale = view.collection === "stale";
   const evidence: string[] = [];
   if (s.evidence !== "exact") {
     evidence.push(s.evidence === "legacy" ? "limited evidence (legacy records)" : "no orchestrator turn recorded yet");
@@ -190,8 +207,8 @@ export function activitySignals(detail: SessionDetailView, fallback: AwaitingOwn
   const age = relativeAge(live.observed_at, clock);
   return {
     state: s.state,
-    label: stale ? `Last known · ${STATE_LABEL[s.state]}` : STATE_LABEL[s.state],
-    stale, tone: toneOf(s.state, stale), pendingStage, activity, evidence,
+    label: stale ? `Last known · ${STATE_LABEL[s.state]}` : thinking ? THINKING_LABEL : STATE_LABEL[s.state],
+    stale, tone: toneOf(s.state, stale), thinking, thinkingFor: thinking ? duration : null, pendingStage, activity, evidence,
     // The plan asks for an observation age for working / background work and for a retained view.
     observed: age && (stale || s.state === "working" || s.state === "waiting_work")
       ? `${stale ? "Last observed" : "Observed"} ${age}` : null,
@@ -203,5 +220,7 @@ export function activitySignals(detail: SessionDetailView, fallback: AwaitingOwn
  * activity text, so routine polls stay quiet. */
 export function announcement(signals: ActivitySignals): string {
   const needs = `${signals.needs.text}${signals.needs.more > 0 ? ` and ${signals.needs.more} more` : ""}`;
-  return `Orchestrator ${signals.label}. Needs you: ${needs}${/[.?!]$/.test(needs) ? "" : "."}`;
+  // Thinking and working alternate many times a turn; both are announced as "Working".
+  const label = signals.thinking ? STATE_LABEL.working : signals.label;
+  return `Orchestrator ${label}. Needs you: ${needs}${/[.?!]$/.test(needs) ? "" : "."}`;
 }

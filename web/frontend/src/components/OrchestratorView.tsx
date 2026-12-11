@@ -11,7 +11,7 @@ import RichText from "./RichText";
 import { sessionLinks } from "../links";
 import type { RichLinks } from "../links";
 import { findAskingMessage, isPaneZeroDialog, workerNotices } from "../session";
-import { activitySignals, announcement } from "../activity";
+import { activitySignals, announcement, THINKING_LABEL } from "../activity";
 import type { ActivityState } from "../activity";
 import { relativeAge } from "../text";
 import { useStickToBottom } from "../hooks/useStickToBottom";
@@ -26,6 +26,11 @@ const STATE_ICON: Record<ActivityState, IconName> = {
   unknown: "circle-help",
 };
 
+/** Three dots that pulse in turn: the orchestrator is thinking. Decorative; the label says so. */
+function ThinkingDots() {
+  return <span className="thinking-dots" aria-hidden="true"><i /><i /><i /></span>;
+}
+
 /** The approved Status banner (command-center-activity-banner): what the orchestrator is doing
  * now, then a ruled footer with Last completed and Needs you. It sits above the transcript and
  * never creates transcript rows; the full questions stay in the transcript and question tray. */
@@ -38,9 +43,11 @@ export function ActivityBanner({ detail, now }: { detail: SessionDetailView; now
   const evidence = [...a.evidence, ...(a.observed ? [a.observed] : [])];
   return (
     <section className={`activity-banner activity-${a.tone}`} aria-labelledby={id} data-state={a.state}
-      data-stale={a.stale || undefined}>
+      data-stale={a.stale || undefined} data-thinking={a.thinking || undefined}>
       <div className="activity-head">
-        <span className="activity-orb"><Icon name={a.stale ? "clock-3" : STATE_ICON[a.state]} /></span>
+        <span className="activity-orb">
+          {a.thinking ? <ThinkingDots /> : <Icon name={a.stale ? "clock-3" : STATE_ICON[a.state]} />}
+        </span>
         <div className="activity-main">
           <h4 className="activity-title" id={id}>Orchestrator activity</h4>
           <p className="activity-state">
@@ -339,7 +346,12 @@ export function TranscriptPanel({ detail, hidden = false, onAnswer, busy, outcom
   };
   const page = newest.data;
   const messages = merge(older, page?.messages ?? []);
-  useStickToBottom(scroller, messages[0]?.message_id, messages[messages.length - 1]?.message_id, hidden);
+  // The thinking row sits after the last message, where the owner's own message just landed. It
+  // counts as a new last item so an owner at the bottom is kept at the bottom when it appears.
+  const signals = activitySignals(detail);
+  const lastId = messages[messages.length - 1]?.message_id;
+  useStickToBottom(scroller, messages[0]?.message_id,
+    signals.thinking && lastId !== undefined ? `${lastId}:thinking` : lastId, hidden);
   // A conversational question is marked on the message that asked it (F6); else a trailing block.
   const { askingIds, matched } = useMemo(() => {
     const ids = new Set<string>();
@@ -368,6 +380,15 @@ export function TranscriptPanel({ detail, hidden = false, onAnswer, busy, outcom
           {messages.map((m) => <MessageItem key={m.message_id} m={m} now={detail.generated_at} asking={askingIds.has(m.message_id)}
             links={links} />)}
         </ol>
+        {signals.thinking && (
+          <div className="thinking-row">
+            <p className="message-head"><span className="speaker">Orchestrator</span></p>
+            <p className="thinking-bubble">
+              <ThinkingDots />
+              <span>{THINKING_LABEL}{signals.thinkingFor ? ` · ${signals.thinkingFor}` : ""}</span>
+            </p>
+          </div>
+        )}
         {view && view.summary.live.conversation !== "current" && (
           <p className="conversation-freshness">
             {view.summary.live.conversation_note || "Turn in progress"}
