@@ -313,7 +313,8 @@ def parse_spawn(stdout: str, stderr: str) -> OutcomeComponents:
         components.spawn_result = "ensured"
     elif stdout.startswith("PLAN ") or stdout.startswith("DRY-RUN "):
         components.spawn_result = "plan"
-    if "on_spawn FAILED" in blob or "panes after populate" in blob or "stamp missing" in blob:
+    if ("on_spawn FAILED" in blob or "panes after populate" in blob or "stamp missing" in blob
+            or "PANES-NOT-READY" in blob):
         components.spawn_result = "partial"
     return components
 

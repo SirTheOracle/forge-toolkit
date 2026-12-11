@@ -14,7 +14,7 @@ FHOME="$WORK/home"; mkdir -p "$FHOME"
 USERSITE="$(python3 -c 'import site; print(site.getusersitepackages())')"
 REG="$WORK/registry.yml"
 reg(){ HOME="$FHOME" PYTHONPATH="$USERSITE" FORGE_REGISTRY_FILE="$REG" "$FORGE" register "$@"; }
-spawn(){ HOME="$FHOME" PYTHONPATH="$USERSITE" FORGE_REGISTRY_FILE="$REG" "$FORGE" spawn "$@"; }
+spawn(){ HOME="$FHOME" PYTHONPATH="$USERSITE" FORGE_REGISTRY_FILE="$REG" FORGE_SPAWN_READY_TIMEOUT_S="${FORGE_SPAWN_READY_TIMEOUT_S:-0}" "$FORGE" spawn "$@"; }
 ok(){ PASS=$((PASS+1)); printf '  ok: %s\n' "$1"; }
 bad(){ FAIL=$((FAIL+1)); printf '  FAIL: %s\n' "$1"; }
 new_repo(){ R="$WORK/$1"; mkdir -p "$R/.dev"; git -C "$R" init -q 2>/dev/null; echo '.dev/' > "$R/.gitignore"; R="$(cd "$R" && pwd -P)"; }
@@ -213,6 +213,178 @@ NR="$WORK/newroot"; mkdir -p "$NR"; git -C "$NR" init -q; echo '.dev/' > "$NR/.g
 out=$(reg "$NR" 2>&1); rc=$?
 { [ "$rc" -eq 0 ] && [ -d "$NR/.dev" ]; } \
   && ok "T15 gate creates .dev so the trailing-slash pattern can match" || bad "T15 fresh root refused (rc=$rc): $out"
+
+# ── panes-ready / spawn readiness (headless-start-update-prompts Phase 2) ──────
+# RFAKE: a richer fake tmux. list-panes with pane_pid fields prints five panes whose
+# pane_current_command is FAKE_CMD_<i> (default the CLI; "gone" drops the pane); capture-pane
+# prints FAKE_SCREEN_<i>. RBR: a fake bridge whose pane-state prints FAKE_STATE_<i> (default
+# idle) and logs every call. FORGE_PANES_PS_FIXTURE stands in for ps.
+RFAKE="$WORK/faketmux-ready"; cat > "$RFAKE" <<'SH'
+#!/bin/bash
+if [ "${1:-}" = -u ]; then shift          # tab-format readers pass -u (tests/forge-orchestrator/test_tmux_locale.py)
+else case "$*" in *list-panes*$'\t'*) echo "NO-U $*" >> "${TMUX_LOG:?}" ;; esac; fi
+echo "$@" >> "${TMUX_LOG:?}"
+case "$1" in
+  list-sessions) exit 1 ;;
+  new-session)   exit 0 ;;
+  show-environment)
+    case "$*" in
+      *FORGE_INITIATIVE*) [ -n "${FAKE_INITIATIVE:-}" ] || exit 1; echo "FORGE_INITIATIVE=$FAKE_INITIATIVE" ;;
+      *) shift; while [ "${1:-}" != "-t" ] && [ $# -gt 0 ]; do shift; done; echo "TMUX_SESSION=${2:-}" ;;
+    esac ;;
+  display-message)
+    case "$*" in
+      *@forge-provider*) [ "${FAKE_PROVIDER_FAIL:-0}" = 1 ] && exit 1; echo "${FAKE_PROVIDER_0:-}" ;;
+      *pane_id*) a="$*"; t="${a##*-t }"; t="${t%% *}"; echo "%fake-${t##*.}" ;;
+      *) exit 0 ;;
+    esac ;;
+  list-panes)
+    case "$*" in
+      *pane_pid*)
+        for i in 0 1 2 3 4; do
+          eval "c=\${FAKE_CMD_$i:-}"; [ "$c" = gone ] && continue
+          case "$i" in 0) w=claude; d=claude ;; 1) w=claude-opus; d=claude ;; 2) w=claude-sonnet; d=claude ;;
+                       3) w=codex-a; d=codex ;; 4) w=codex-b; d=codex ;; esac
+          p=""; [ "$i" = 0 ] && p="${FAKE_PROVIDER_0:-}"
+          printf '%s\t%s\t%s\t%s\t%s\n' "$i" "$((7000+i))" "${c:-$d}" "$w" "$p"
+        done ;;
+      *) for i in 0 1 2 3 4; do echo "$i"; done ;;
+    esac ;;
+  capture-pane) t="${*##*-t }"; i="${t##*.}"; i="${i%% *}"; eval "s=\${FAKE_SCREEN_$i:-}"
+                printf '%b\n' "${s:-booting\\nlast line of pane $i}" ;;
+  *) exit 0 ;;
+esac
+SH
+chmod +x "$RFAKE"
+RBR="$WORK/fake-bridge-ready"; cat > "$RBR" <<'SH'
+#!/bin/bash
+echo "$*" >> "${BRIDGE_LOG:?}"
+[ "$1" = pane-state ] || exit 0
+p=""; while [ $# -gt 0 ]; do case "$1" in --pane) p="$2"; shift 2 ;; *) shift ;; esac; done
+eval "s=\${FAKE_STATE_$p:-idle}"; echo "$s"
+SH
+chmod +x "$RBR"
+PSFX="$WORK/ps-none.txt"; : > "$PSFX"
+rdy_repo(){ new_repo "$1"; mkdir -p "$R/.claude"; printf 'forge:\n  control_center:\n    on_spawn: ["true"]\n' > "$R/.claude/forge-project.yml"; }
+# Logs are set in the CALLER's shell (rlogs), never inside rspawn: rspawn runs inside $(...).
+rlogs(){ TL "$1"; BRIDGE_LOG="$WORK/bridge.$1.log"; : > "$BRIDGE_LOG"; }
+rspawn(){
+  TMUX_LOG="$TMUX_LOG" BRIDGE_LOG="$BRIDGE_LOG" FORGE_TMUX_BIN="$RFAKE" FORGE_BRIDGE_BIN="$RBR" \
+    FORGE_PANES_PS_FIXTURE="${PSFX_USE:-$PSFX}" FORGE_PANES_READY_INTERVAL_S=0.1 \
+    FORGE_SPAWN_READY_TIMEOUT_S="${READY_T:-1}" spawn "$@"; }
+rec_of(){ printf '%s' "$1/.dev/attention/spawn-$2-panes-not-ready.json"; }
+
+echo "── spawn readiness: all idle → SPAWNED, no marker, no record, one poll (T-READY-1) ──"
+rdy_repo rdy1
+rlogs r1
+out=$(rspawn rdyall --root "$R" 2>"$WORK/r1.err"); rc=$?; err=$(cat "$WORK/r1.err")
+{ [ "$rc" -eq 0 ] && echo "$out" | grep -q '^SPAWNED @rdyall ' && ! echo "$err" | grep -q PANES-NOT-READY \
+  && [ ! -e "$(rec_of "$R" rdyall)" ] && [ "$(grep -c '^pane-state ' "$BRIDGE_LOG")" = 5 ]; } \
+  && ok "T-READY-1 all idle: SPAWNED, no marker, no record; populate route probed exactly once (5 pane reads)" \
+  || bad "T-READY-1 rc=$rc out=$out err=$err reads=$(grep -c '^pane-state ' "$BRIDGE_LOG")"
+
+echo "── spawn readiness: pane 3 unrecognised → marker + record with excerpt and relaunch (T-READY-2) ──"
+rdy_repo rdy2
+rlogs r2
+out=$(FAKE_STATE_3=unknown FAKE_SCREEN_3='Update available! 0.176.0\ntoken=sk-abcdefgh12345678 here\n1. Update now\n2. Skip' \
+      rspawn rdyunrec --root "$R" 2>"$WORK/r2.err"); rc=$?; err=$(cat "$WORK/r2.err")
+{ [ "$rc" -eq 0 ] && echo "$out" | grep -q '^SPAWNED @rdyunrec ' \
+  && echo "$err" | grep -qx 'PANES-NOT-READY @rdyunrec 3:codex-a:unrecognised' \
+  && echo "$err" | grep -q 'pane 3 codex-a (unrecognised): 2. Skip'; } \
+  && ok "T-READY-2 marker on stderr names pane/worker/state and the last visible line; SPAWNED kept, rc 0" \
+  || bad "T-READY-2 rc=$rc out=$out err=$err"
+python3 - "$(rec_of "$R" rdyunrec)" <<'PY' && ok "T-READY-2 record: cc-spawn/1 panes[] with redacted excerpt and the relaunch command" || bad "T-READY-2 record wrong"
+import json, sys
+r = json.load(open(sys.argv[1]))
+assert (r["schema"], r["event"], r["state"], r["session"], r["route"]) == ("cc-spawn/1", "spawn-state", "panes-not-ready", "rdyunrec", "legacy"), r
+assert [p["idx"] for p in r["panes"]] == [3], r["panes"]
+p = r["panes"][0]
+assert (p["worker"], p["state"]) == ("codex-a", "unrecognised"), p
+assert p["relaunch"] == "forge pane-relaunch --session rdyunrec --pane 3", p
+assert "2. Skip" in p["excerpt"] and "sk-abcdefgh" not in p["excerpt"] and "«redacted»" in p["excerpt"], p["excerpt"]
+assert len(p["excerpt"].splitlines()) <= 12
+PY
+
+echo "── spawn readiness: a pane at a shell is exited; a shell with a live codex-launch child is starting (T-READY-3, M4) ──"
+rdy_repo rdy3
+printf '7999 7003 /bin/bash %s/bin/forge codex-launch --root /r --session rdystate --pane 3 --effort high\n' "$ROOT" > "$WORK/ps-starting.txt"
+rlogs r3
+out=$(FAKE_CMD_3=bash FAKE_CMD_4=zsh FAKE_CMD_2=gone PSFX_USE="$WORK/ps-starting.txt" \
+      rspawn rdystate --root "$R" 2>"$WORK/r3.err"); rc=$?; err=$(cat "$WORK/r3.err")
+{ echo "$err" | grep -qx 'PANES-NOT-READY @rdystate 2:claude-sonnet:dead 3:codex-a:starting 4:codex-b:exited' \
+  && ! grep -q -- '--pane 3 ' "$BRIDGE_LOG" && ! grep -q -- '--pane 4 ' "$BRIDGE_LOG"; } \
+  && ok "T-READY-3 dead/starting/exited from process facts; shell panes never read through the screen" \
+  || bad "T-READY-3 err=$err bridge=$(cat "$BRIDGE_LOG")"
+
+echo "── spawn readiness: FORGE_SPAWN_READY_TIMEOUT_S=0 skips the check (T-READY-4) ──"
+rdy_repo rdy4
+rlogs r4
+out=$(READY_T=0 FAKE_STATE_3=unknown rspawn rdyskip --root "$R" 2>&1); rc=$?
+{ [ "$rc" -eq 0 ] && ! echo "$out" | grep -q PANES-NOT-READY && [ ! -s "$BRIDGE_LOG" ] && [ ! -e "$(rec_of "$R" rdyskip)" ]; } \
+  && ok "T-READY-4 timeout 0: no probe, no marker, no record" || bad "T-READY-4 rc=$rc out=$out"
+
+echo "── ENSURE: a busy pane writes nothing; all up removes the record; a stuck pane keeps it (T-READY-5) ──"
+rdy_repo rdy5
+printf 'rdyens\t%s\n' "$R" > "$WORK/rdyens.tsv"
+rlogs r5a
+out=$(FORGE_TMUX_LIST="$WORK/rdyens.tsv" FAKE_STATE_1=busy rspawn --root "$R" 2>&1); rc=$?
+{ [ "$rc" -eq 0 ] && echo "$out" | grep -q '^ENSURE @rdyens' && [ ! -e "$(rec_of "$R" rdyens)" ]; } \
+  && ok "T-READY-5 ENSURE with a busy pane writes no record" || bad "T-READY-5 busy rc=$rc out=$out"
+[ ! -s "$BRIDGE_LOG" ] && ok "T-READY-5 ENSURE with no record reads no pane (short-circuit)" || bad "T-READY-5 ENSURE read panes with no record: $(cat "$BRIDGE_LOG")"
+mkdir -p "$R/.dev/attention"; echo '{}' > "$(rec_of "$R" rdyens)"
+rlogs r5b
+FORGE_TMUX_LIST="$WORK/rdyens.tsv" FAKE_STATE_3=unknown rspawn --root "$R" >/dev/null 2>&1
+[ -e "$(rec_of "$R" rdyens)" ] && ok "T-READY-5 ENSURE keeps the record while a pane is unrecognised" || bad "T-READY-5 record removed early"
+rlogs r5c
+FORGE_TMUX_LIST="$WORK/rdyens.tsv" FAKE_STATE_1=busy rspawn --root "$R" >/dev/null 2>&1
+[ ! -e "$(rec_of "$R" rdyens)" ] && ok "T-READY-5 ENSURE removes the record once no pane is unrecognised/exited/dead" || bad "T-READY-5 record kept"
+grep -q 'send-keys\|respawn-pane\|kill-session' "$TMUX_LOG" && bad "T-READY-5 ENSURE typed into a pane" || ok "T-READY-5 ENSURE never types into or relaunches a pane"
+
+echo "── qualified route: host JSON stays the last stdout line, exit = host's (T-READY-6, review B1) ──"
+QTK="$WORK/qtk"; mkdir -p "$QTK/bin" "$QTK/lib"
+cp "$ROOT/bin/forge" "$ROOT/bin/forge-cc-hook" "$QTK/bin/"; cp "$ROOT/lib/forge_panes.py" "$QTK/lib/"
+cat > "$QTK/bin/forge-orchestrator-host" <<'PY'
+import json, os, sys
+cmd = sys.argv[1]
+if cmd == "route":
+    print("qualified"); sys.exit(0)
+if cmd == "spawn":
+    session = sys.argv[sys.argv.index("--session") + 1]
+    if "--dry-run" in sys.argv:
+        print(json.dumps({"plan": "create", "session": session})); sys.exit(0)
+    print(json.dumps({"admission": "verified", "role": "orchestrator", "session": session}))
+    sys.exit(int(os.environ.get("FAKE_HOST_RC", "0")))
+sys.exit(64)
+PY
+qspawn(){
+  HOME="$FHOME" PYTHONPATH="$USERSITE" FORGE_REGISTRY_FILE="$REG" TMUX_LOG="$TMUX_LOG" BRIDGE_LOG="$BRIDGE_LOG" \
+    FORGE_TMUX_BIN="$RFAKE" FORGE_BRIDGE_BIN="$RBR" FORGE_PANES_PS_FIXTURE="$PSFX" FORGE_PANES_READY_INTERVAL_S=0.1 \
+    FORGE_SPAWN_READY_TIMEOUT_S=1 "$QTK/bin/forge" spawn "$@"; }
+new_repo qroot
+rlogs q1
+out=$(FAKE_STATE_3=unknown FAKE_PROVIDER_0=codex qspawn qsess --root "$R" 2>"$WORK/q1.err"); rc=$?; err=$(cat "$WORK/q1.err")
+last=$(printf '%s\n' "$out" | awk 'NF{l=$0} END{print l}')
+{ [ "$rc" -eq 0 ] && printf '%s' "$last" | python3 -c 'import json,sys; assert json.load(sys.stdin)["session"]=="qsess"' \
+  && echo "$err" | grep -qx 'PANES-NOT-READY @qsess 3:codex-a:unrecognised' && ! echo "$out" | grep -q PANES-NOT-READY; } \
+  && ok "T-READY-6 qualified: marker on stderr only, host JSON last on stdout, rc = host's" \
+  || bad "T-READY-6 rc=$rc out=$out err=$err"
+python3 - "$(rec_of "$R" qsess)" <<'PY' && ok "T-READY-6 qualified record: route=qualified, relaunch null, remedy names no command that would refuse" || bad "T-READY-6 record wrong"
+import json, sys
+r = json.load(open(sys.argv[1]))
+assert r["route"] == "qualified" and r["panes"][0]["relaunch"] is None, r
+assert "No single-pane relaunch exists" in r["remedy"] and "qsess" in r["remedy"], r["remedy"]
+PY
+rlogs q2
+out=$(FAKE_HOST_RC=3 FAKE_STATE_3=unknown qspawn qfail --root "$R" 2>&1); rc=$?
+{ [ "$rc" -eq 3 ] && [ ! -s "$BRIDGE_LOG" ]; } && ok "T-READY-6 host non-zero: exit 3 kept, no probe" || bad "T-READY-6 rc=$rc out=$out"
+rlogs q3
+out=$(FAKE_STATE_3=unknown qspawn qdry --root "$R" --dry-run 2>&1); rc=$?
+{ [ "$rc" -eq 0 ] && [ ! -s "$BRIDGE_LOG" ] && ! echo "$out" | grep -q PANES-NOT-READY; } \
+  && ok "T-READY-6 --dry-run: no probe" || bad "T-READY-6 dry rc=$rc out=$out"
+rlogs q4
+out=$(qspawn qidle --root "$R" 2>&1); rc=$?
+{ [ "$rc" -eq 0 ] && ! echo "$out" | grep -q PANES-NOT-READY && [ "$(grep -c '^pane-state ' "$BRIDGE_LOG")" = 5 ]; } \
+  && ok "T-READY-6 qualified all idle: no marker" || bad "T-READY-6 idle rc=$rc out=$out"
 
 echo
 echo "═══════════════════════════════════════"

@@ -4513,6 +4513,43 @@ h5="$(FORGE_HEALTH_FIXTURE="$HFIX/claude-opus-clear-before.txt" _worker_health s
 [ "$h5" = "$h3" ] && ok "T-ACM-HEALTH-COMPAT an unwritable copy-out never changes the verdict" \
   || bad "T-ACM-HEALTH-COMPAT unwritable path leaked: $h5"
 
+echo "── pane-state: the bridge entry IS _worker_health (headless-start-update-prompts step 7) ──"
+# Same function, so this is a wiring test: for every fixture the CLI prints byte-for-byte what
+# the sourced classifier returns.
+_ps_bad=""
+for _fx in claude-opus-clear-before.txt claude-opus-idle-low.txt claude-sonnet-clear-after.txt \
+           codex-a-clear-after.txt codex-a-clear-before.txt codex-b-clear-before.txt \
+           deep-conversation-before.txt startup-screens/codex-update-synthetic.txt; do
+  case "$_fx" in
+    claude-sonnet*) _k=claude-sonnet ;;
+    codex-b*) _k=codex-b ;;
+    codex-*|startup-screens/codex-*) _k=codex-a ;;
+    *) _k=claude-opus ;;
+  esac
+  _want="$(FORGE_IDLE_PROMPTS_FILE="$ROOT/config/idle-prompts.yml" FORGE_HEALTH_FIXTURE="$HFIX/$_fx" _worker_health s 3 "$_k")"
+  _got="$(FORGE_IDLE_PROMPTS_FILE="$ROOT/config/idle-prompts.yml" FORGE_HEALTH_FIXTURE="$HFIX/$_fx" "$BRIDGE" pane-state --session s --pane 3 --kind "$_k")"
+  [ -n "$_want" ] && [ "$_want" = "$_got" ] || _ps_bad="$_ps_bad $_fx:$_want/$_got"
+done
+[ -z "$_ps_bad" ] && ok "T-PANE-STATE pane-state prints exactly _worker_health's verdict on every fixture" \
+  || bad "T-PANE-STATE diverged:$_ps_bad"
+# Review B3: an update (or any start-up) screen must never classify idle. The G1 control
+# capture of the real Codex update screen (and G6's Claude capture, if one appears) is committed
+# into fixtures/startup-screens/ beside the synthetic one; this loop then covers it.
+_ss_bad=""; _ss_n=0
+for _fx in "$HFIX"/startup-screens/*.txt; do
+  _ss_n=$((_ss_n+1))
+  case "$(basename "$_fx")" in claude*) _k=claude-opus ;; *) _k=codex-a ;; esac
+  _st="$(FORGE_IDLE_PROMPTS_FILE="$ROOT/config/idle-prompts.yml" FORGE_HEALTH_FIXTURE="$_fx" "$BRIDGE" pane-state --session s --pane 3 --kind "$_k")"
+  [ "$_st" != idle ] || _ss_bad="$_ss_bad $(basename "$_fx")"
+done
+[ "$_ss_n" -ge 1 ] && [ -z "$_ss_bad" ] && ok "T-PANE-STATE-STARTUP $_ss_n start-up screen fixture(s) never read idle (B3)" \
+  || bad "T-PANE-STATE-STARTUP idle start-up screen(s):$_ss_bad (n=$_ss_n)"
+"$BRIDGE" pane-state --session s --pane 3 >/dev/null 2>&1; _rc1=$?
+"$BRIDGE" pane-state --session s --pane x --kind codex-a >/dev/null 2>&1; _rc2=$?
+"$BRIDGE" pane-state --session s --pane 3 --kind claude >/dev/null 2>&1; _rc3=$?
+[ "$_rc1" = 2 ] && [ "$_rc2" = 2 ] && [ "$_rc3" = 2 ] && ok "T-PANE-STATE usage errors exit 2" \
+  || bad "T-PANE-STATE usage rc=$_rc1/$_rc2/$_rc3"
+
 echo "── ACM §R: post-reset ledger truth ──"
 # D-2: the shipped HYG §Reset block unsets its tmux stub at run.sh:2132, ~800 lines above
 # this insertion point. _reset_worker_locked issues `tmux send-keys`, so without a stub this

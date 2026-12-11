@@ -1499,6 +1499,39 @@ run_status | grep -q "Codex update available" \
   || bad "record without installed was dropped"
 unset FORGE_WATCH_CODEX_BIN
 
+echo "── SPAWN-PANES-NOT-READY: hot, notifies, names the pane, its last line and the fix (headless-start-update-prompts step 13) ──"
+new_env cpanes
+R=$(mk_root proj); live_session forge-1 "$R"
+cat > "$(attn "$R")/spawn-forge-1-panes-not-ready.json" <<JSON
+{"schema":"cc-spawn/1","event":"spawn-state","session":"forge-1","root":"$R","state":"panes-not-ready","detail":"3 codex-a unrecognised","emitted_at":"$(iso_ago 30)","route":"legacy","panes":[{"idx":3,"worker":"codex-a","state":"unrecognised","excerpt":"Update available\n1. Update now\n2. Skip","relaunch":"forge pane-relaunch --session forge-1 --pane 3"}]}
+JSON
+run_status --board | python3 -c '
+import json,sys
+b=json.load(sys.stdin)
+row={r["condition"]:r for r in b["hot"]}["SPAWN-PANES-NOT-READY"]
+assert row["state"]=="needs-input" and row["session"]=="forge-1", row
+assert "pane 3 codex-a unrecognised" in row["msg"] and "2. Skip" in row["msg"], row["msg"]
+assert "relaunch: forge pane-relaunch --session forge-1 --pane 3" in row["msg"], row["msg"]
+' && ok "SPAWN-PANES-NOT-READY hot/needs-input with the last screen line and the relaunch command" \
+  || bad "SPAWN-PANES-NOT-READY board row wrong"
+run_check >/dev/null
+assert_notified "panes not at their input prompt" "SPAWN-PANES-NOT-READY notifies"
+cat > "$(attn "$R")/spawn-forge-2-panes-not-ready.json" <<JSON
+{"schema":"cc-spawn/1","event":"spawn-state","session":"forge-2","root":"$R","state":"panes-not-ready","detail":"4 codex-b exited","emitted_at":"$(iso_ago 30)","route":"qualified","remedy":"No single-pane relaunch exists for a qualified-route session. Stop session forge-2 and start it again.","panes":[{"idx":4,"worker":"codex-b","state":"exited","excerpt":"","relaunch":null}]}
+JSON
+run_status | grep -q "forge-2 — panes not at their input prompt" \
+  && bad "SPAWN-PANES-NOT-READY rendered for a session that is not live" \
+  || ok "SPAWN-PANES-NOT-READY: a record whose session is gone renders nothing"
+live_session forge-2 "$R"
+cat > "$(attn "$R")/spawn-forge-2-panes-not-ready.json" <<JSON
+{"schema":"cc-spawn/1","event":"spawn-state","session":"forge-2","root":"$R","state":"panes-not-ready","detail":"4 codex-b exited","emitted_at":"$(iso_ago 30)","route":"qualified","remedy":"No single-pane relaunch exists for a qualified-route session. Stop session forge-2 and start it again.","panes":[{"idx":4,"worker":"codex-b","state":"exited","excerpt":"","relaunch":null}]}
+JSON
+run_status | grep -q "forge-2 — panes not at their input prompt: pane 4 codex-b exited — No single-pane relaunch exists" \
+  && ok "SPAWN-PANES-NOT-READY qualified route carries the remedy, not a relaunch command" \
+  || bad "SPAWN-PANES-NOT-READY qualified remedy missing"
+rm -f "$(attn "$R")"/spawn-forge-*-panes-not-ready.json
+assert_status_missing "panes not at their input prompt" "removed record clears SPAWN-PANES-NOT-READY"
+
 echo "── spawn-state: ancient event is residue; removed file clears (T-WATCH-SPAWN-CLEAR) ──"
 new_env cspawn4
 R=$(mk_root proj); live_session forge-1 "$R"

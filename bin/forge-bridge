@@ -11764,6 +11764,35 @@ cmd_identity() {
     esac
 }
 
+# pane-state — headless-start-update-prompts step 7. A thin read-only entry over the ONE
+# classifier: prints exactly what _worker_health returns (idle|busy|prompting|unknown). Like
+# cmd_orchestrator_status it never calls require_identity, so it writes no identity audit and
+# takes no lock; it targets the named session directly. Verified at 6fa2532: _worker_health
+# (:4263) reads only its arguments, FORGE_HEALTH_FIXTURE, $WINDOW (:60) and
+# $FORGE_IDLE_PROMPTS_FILE (:10752), all set before the main case, so no copy of the
+# classifier (and no parity test) is needed. Read by `forge panes-ready` (lib/forge_panes.py).
+cmd_pane_state() {
+    local sess="" pane="" kind=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --session) [ $# -ge 2 ] || { echo "ERROR: pane-state --session requires a value" >&2; return 2; }; sess="$2"; shift 2 ;;
+            --pane)    [ $# -ge 2 ] || { echo "ERROR: pane-state --pane requires a value" >&2; return 2; }; pane="$2"; shift 2 ;;
+            --kind)    [ $# -ge 2 ] || { echo "ERROR: pane-state --kind requires a value" >&2; return 2; }; kind="$2"; shift 2 ;;
+            *) echo "Usage: forge-bridge pane-state --session S --pane N --kind claude-opus|claude-sonnet|codex-a|codex-b" >&2; return 2 ;;
+        esac
+    done
+    if [ -z "$sess" ] || [ -z "$pane" ] || [ -z "$kind" ]; then
+        echo "Usage: forge-bridge pane-state --session S --pane N --kind claude-opus|claude-sonnet|codex-a|codex-b" >&2
+        return 2
+    fi
+    case "$pane" in *[!0-9]*) echo "ERROR: pane-state --pane must be a pane index" >&2; return 2 ;; esac
+    case "$kind" in
+        claude-opus|claude-sonnet|codex-a|codex-b) ;;
+        *) echo "ERROR: pane-state --kind must be claude-opus|claude-sonnet|codex-a|codex-b" >&2; return 2 ;;
+    esac
+    printf '%s\n' "$(_worker_health "$sess" "$pane" "$kind")"
+}
+
 cmd_orchestrator_status() {
     [ "$#" = 0 ] || { echo "orchestrator-status takes no arguments" >&2; return 2; }
     # Use the shared resolver without require_identity's audit write.
@@ -11987,6 +12016,7 @@ case "${1:-help}" in
     alias-self-test)     shift; cmd_alias_self_test "$@" ;;
     identity)            cmd_identity ;;
     orchestrator-status) shift; cmd_orchestrator_status "$@" ;;
+    pane-state)          shift; cmd_pane_state "$@" ;;
     health)              cmd_health ;;
     constraint-check)    shift; cmd_constraint_check "$@" ;;
     constraints)         shift; cmd_constraints "$@" ;;
@@ -12012,6 +12042,8 @@ case "${1:-help}" in
         echo "  stall-check [--project-root <p>] <pane>"
         echo "                                Classify pane state (IDLE/ACTIVE/STALLED/PROMPTING/COMPLETED-PENDING-LOG-RESPONSE/DEAD/UNKNOWN)"
         echo "  health                        Verify all 5 panes exist and run expected worker process; exits 0 only if all OK"
+        echo "  pane-state --session <s> --pane <n> --kind <claude-opus|claude-sonnet|codex-a|codex-b>"
+        echo "                                Print the pane classifier's verdict (idle|busy|prompting|unknown); read-only, no identity audit"
         echo ""
         echo "No-tmux commands (file-based; RUN FROM THE PROJECT ROOT — .dev resolves against the current directory — with or without a session):"
         echo "  preflight                     Print kickoff snapshot (pwd, branch, merge state, halt status)"

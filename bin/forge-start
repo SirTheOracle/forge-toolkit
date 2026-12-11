@@ -369,7 +369,7 @@ mv -f "$DIR/.dev/.forge-session.tmp.$$" "$DIR/.dev/.forge-session"
 if [ "$POPULATE" = 1 ]; then _POPULATE_OK=1; fi   # populate succeeded — disarm the failure trap
 
 echo ""
-echo "Session '$SESSION' ready."
+echo "Session '$SESSION' started."
 if [ -f "$DIR/.dev/forge-worktree.json" ]; then
     IFS=$'\t' read -r _wt_branch _wt_base _wt_sha _wt_ahead _wt_trust < <(python3 - "$DIR/.dev/forge-worktree.json" <<'PY'
 import json,sys
@@ -415,5 +415,18 @@ if _forge_should_attach; then
     exec tmux attach-session -t "$SESSION"
 fi
 
+# headless-start-update-prompts step 14: an explicitly detached start (--no-attach or
+# FORGE_START_ATTACH=0) reports each pane's readiness synchronously and prints its lines. An
+# attached start has already exec'd above and never probes (the operator is looking at the
+# panes; no job control around exec tmux attach). --populate-existing never probes: forge spawn
+# owns that check, so there is no double wait. FORGE_SPAWN_READY_TIMEOUT_S=0 skips.
+case "$FORGE_START_ATTACH" in
+    0|no|false)
+        _ready_t="${FORGE_SPAWN_READY_TIMEOUT_S:-60}"
+        if [ "$POPULATE" = 0 ] && [ "$_ready_t" != 0 ]; then
+            "$FORGE_BIN" panes-ready --session "$SESSION" --root "$DIR" --record --timeout "$_ready_t" || true
+            echo ""
+        fi ;;
+esac
 echo "Attach with:  tmux attach -t $SESSION"
 echo ""

@@ -403,6 +403,53 @@ L="$(_attach_run att-populate FORGE_START_ATTACH=1 TMUX= FAKE_HAS_RC=0 FAKE_PANE
   || bad "T-START-ATTACH-POPULATE: attached in populate mode: $(tail -1 "$L")"
 rm -rf "$ATT"
 
+echo "── T-START-READY: detached starts report readiness; attached starts never probe (headless-start-update-prompts step 14) ──"
+RDY="$(mktemp -d "${TMPDIR:-/tmp}/fsrdy.XXXXXX")"; RDY="$(cd "$RDY" && pwd -P)"; git -C "$RDY" init -q
+RDYLOG="$WORK/ready.calls"; export RDYLOG
+RF="$WORK/fake-forge-ready"
+cat > "$RF" <<'SH'
+#!/bin/bash
+echo "$*" >> "${RDYLOG:?}"
+if [ "$1" = panes-ready ]; then
+  echo "PANES-NOT-READY @$3 3:codex-a:unrecognised"
+  echo "  pane 3 codex-a (unrecognised): Update available"
+  exit 1
+fi
+exit 0
+SH
+chmod +x "$RF"
+_ready_run() {   # _ready_run <log> <env...> -- <args...> ; prints stdout+stderr
+  local _log="$WORK/$1.log"; shift; : > "$_log"; : > "$RDYLOG"
+  local -a _env=(); while [ "$1" != "--" ]; do _env+=("$1"); shift; done; shift
+  ( cd "$RDY" && env TMLOG="$_log" PATH="$SHIM:$PATH" FORGE_BRIDGE_BIN="$FB" FORGE_BIN="$RF" HOME="$WORK/h" \
+      ${_env[@]+"${_env[@]}"} bash "$START" "$@" 2>&1 )
+}
+out="$(_ready_run rdy-detached TMUX= -- --here --no-attach)"; rc=$?
+{ [ "$rc" = 0 ] && grep -qx "panes-ready --session forge-1 --root $RDY --record --timeout 60" "$RDYLOG" \
+  && [ "$(grep -c '^panes-ready ' "$RDYLOG")" = 1 ] \
+  && printf '%s\n' "$out" | grep -qx 'PANES-NOT-READY @forge-1 3:codex-a:unrecognised'; } \
+  && ok 'T-START-READY --no-attach runs panes-ready --record once and prints its lines; rc 0' \
+  || bad "T-START-READY detached rc=$rc calls=$(cat "$RDYLOG") out=$out"
+printf '%s\n' "$out" | grep -qx "Session 'forge-1' started." && ! printf '%s\n' "$out" | grep -q "' ready\." \
+  && ok "T-START-READY wording: 'started', never an unchecked 'ready'" || bad "T-START-READY wording: $out"
+_ready_run rdy-env FORGE_START_ATTACH=0 TMUX= -- --here >/dev/null
+grep -q '^panes-ready ' "$RDYLOG" && ok 'T-START-READY FORGE_START_ATTACH=0 is the env form of --no-attach' \
+  || bad "T-START-READY env detach did not probe: $(cat "$RDYLOG")"
+_ready_run rdy-attached FORGE_START_ATTACH=1 TMUX= -- --here >/dev/null
+{ ! grep -q '^panes-ready' "$RDYLOG" && grep -qx 'attach-session -t forge-1' "$WORK/rdy-attached.log"; } \
+  && ok 'T-START-READY an attached start never invokes panes-ready (review B4)' \
+  || bad "T-START-READY attached start probed: $(cat "$RDYLOG")"
+_ready_run rdy-piped TMUX= -- --here >/dev/null
+! grep -q '^panes-ready' "$RDYLOG" && ok 'T-START-READY a piped start without --no-attach does not probe' \
+  || bad "T-START-READY piped start probed"
+_ready_run rdy-pop FAKE_HAS_RC=0 FAKE_PANES=1 FAKE_DISP="$RDY" -- --populate-existing rdypop >/dev/null
+! grep -q '^panes-ready' "$RDYLOG" && ok 'T-START-READY --populate-existing never probes (forge spawn owns the check)' \
+  || bad "T-START-READY populate probed"
+_ready_run rdy-zero FORGE_SPAWN_READY_TIMEOUT_S=0 TMUX= -- --here --no-attach >/dev/null
+! grep -q '^panes-ready' "$RDYLOG" && ok 'T-START-READY FORGE_SPAWN_READY_TIMEOUT_S=0 skips the probe' \
+  || bad "T-START-READY timeout 0 probed"
+rm -rf "$RDY"
+
 echo "── T-START-UPDATE-NOTICE: a pending Codex update is named once (headless-start-update-prompts step 6) ──"
 UPD="$(mktemp -d "${TMPDIR:-/tmp}/fsupd.XXXXXX")"; UPD="$(cd "$UPD" && pwd -P)"; git -C "$UPD" init -q
 UDOC="$WORK/fake-codex-doctor-update"

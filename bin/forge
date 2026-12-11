@@ -48,6 +48,10 @@
 #                  register/disable require the distinct qualified management entry
 #   forge orchestrator-recover --root PATH --launch-id ID
 #                  disposition interrupted preparation after original resources are terminal
+#   forge panes-ready --session S [--root PATH] [--timeout N] [--record] [--json]
+#                  [--route legacy|qualified] [--clear-only] [--pane N]...
+#                  is every pane at its input prompt? only `idle` is ever called ready;
+#                  exit 0 all idle, 1 not ready (PANES-NOT-READY line + each pane's last line)
 #
 # Dispatch REUSES `forge-bridge send claude` (the proven 3-step cmd_send split);
 # it never reimplements tmux send-keys. Every write lands under the target root's
@@ -2454,9 +2458,15 @@ cmd_spawn() {
         name="$(sanitize_name "$name")"
         local -a host_flags=()
         [ "$dry" = false ] || host_flags=(--dry-run)
+        # headless-start-update-prompts step 10a (review B1): the host's JSON stays the last
+        # stdout line and the exit status stays the host's; the readiness check (from THIS
+        # toolkit's bin/forge, not the staged package) only adds stderr, so host_json_result
+        # and every existing qualified-route caller are unchanged.
+        local hrc=0
         /usr/bin/python3 -I "$host_backend" spawn --root "$root" --session "$name" \
-            ${provider_request[@]+"${provider_request[@]}"} ${host_flags[@]+"${host_flags[@]}"}
-        return $?
+            ${provider_request[@]+"${provider_request[@]}"} ${host_flags[@]+"${host_flags[@]}"} || hrc=$?
+        if [ "$hrc" -eq 0 ] && [ "$dry" = false ]; then _spawn_ready_check "$name" "$root" qualified; fi
+        return "$hrc"
     fi
 
     # Explicit legacy reuse needs native process and receipt corroboration,
@@ -2513,6 +2523,7 @@ cmd_spawn() {
             fi
             rm -f "$root/.dev/attention/spawn-$at_root-needs-repair.json" \
                   "$root/.dev/attention/spawn-$at_root-population-failure.json" 2>/dev/null || true
+            _spawn_ready_reconcile "$at_root" "$root"
             echo "ENSURE @$at_root (already active at $root, ${pc} panes) — no-op"; return 0
         fi
         if [ "$dry" = true ]; then
@@ -2600,7 +2611,55 @@ cmd_spawn() {
     else
         spawn_state_event "$root" "$name" "needs-repair" "post-spawn verify: stamp='$stamp' panes=${fpc:-?}"
     fi
+    # headless-start-update-prompts step 10: "started" means every pane reached its input prompt,
+    # or the panes that did not are named. cmd_spawn is the ONLY owner of this check on the
+    # populate route (forge-start --populate-existing never probes), so there is no double wait.
+    if [ "$no_populate" = false ]; then _spawn_ready_check "$name" "$root" legacy; fi
     echo "SPAWNED @$name root=$root (stamps set; board via forge-watch)"
+}
+
+# ── panes-ready (headless-start-update-prompts steps 8-9) ─────────────────────
+# Polls every pane (lib/forge_panes.py) until all five are `idle` or --timeout ends; screen
+# verdicts come only from `forge-bridge pane-state`. --record writes or removes
+# .dev/attention/spawn-<S>-panes-not-ready.json; --clear-only (ENSURE) only ever removes it.
+cmd_panes_ready() {
+    local session="" root=""
+    local -a pass=()
+    while [ $# -gt 0 ]; do case "$1" in
+        --session) [ $# -ge 2 ] || die "panes-ready: --session requires a value"; session="$2"; shift 2 ;;
+        --root) [ $# -ge 2 ] || die "panes-ready: --root requires a value"; root="$2"; shift 2 ;;
+        --timeout|--route|--pane) [ $# -ge 2 ] || die "panes-ready: $1 requires a value"; pass+=("$1" "$2"); shift 2 ;;
+        --record|--json|--clear-only) pass+=("$1"); shift ;;
+        *) die "panes-ready: unknown flag $1" ;;
+    esac; done
+    [ -n "$session" ] || die "panes-ready requires --session S"
+    if [ -z "$root" ]; then root="$(session_root "$session")" || die "panes-ready: session '$session' is not live"; fi
+    root="$(cd "$root" 2>/dev/null && pwd -P)" || die "panes-ready: no such root '$root'"
+    FORGE_TMUX_BIN="$FORGE_TMUX_BIN" FORGE_BRIDGE_BIN="$FORGE_BRIDGE_BIN" \
+        python3 "$(_toolkit_root)/lib/forge_panes.py" ready --session "$session" --root "$root" ${pass[@]+"${pass[@]}"}
+}
+
+# _spawn_ready_check <session> <root> <route> — steps 10/10a. Waits up to
+# FORGE_SPAWN_READY_TIMEOUT_S (default 60; 0 skips) for every pane's input prompt; when one does
+# not arrive, prints PANES-NOT-READY @<session> <idx>:<worker>:<state>… and each pane's last
+# visible line to STDERR. Never changes the caller's stdout or exit status.
+_spawn_ready_check() {
+    local t="${FORGE_SPAWN_READY_TIMEOUT_S:-60}" out="" rc=0
+    case "$t" in ''|*[!0-9]*) t=60 ;; esac
+    [ "$t" -gt 0 ] || return 0
+    out="$( (cmd_panes_ready --session "$1" --root "$2" --route "$3" --record --timeout "$t") 2>&1 )" || rc=$?
+    [ "$rc" -eq 0 ] || printf '%s\n' "$out" >&2
+    return 0
+}
+
+# _spawn_ready_reconcile <session> <root> — step 11 (ENSURE). One poll; removes the not-ready
+# record only when no pane is unrecognised, exited or dead; never writes one, so a session
+# mid-pipeline cannot raise a false record. Same 0-skips switch.
+_spawn_ready_reconcile() {
+    local t="${FORGE_SPAWN_READY_TIMEOUT_S:-60}"
+    case "$t" in ''|*[!0-9]*) t=60 ;; esac
+    [ "$t" -gt 0 ] || return 0
+    ( cmd_panes_ready --session "$1" --root "$2" --clear-only ) >/dev/null 2>&1 || true
 }
 
 cmd_gc() {
@@ -4139,6 +4198,7 @@ PY
     gc)        shift; cmd_gc "$@" ;;
     recover)   shift; cmd_recover "$@" ;;
     parked)    shift; cmd_parked "$@" ;;
+    panes-ready) shift; cmd_panes_ready "$@" ;;
     -h|--help|help) sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//' ;;
     *) die "unknown verb '$1' (try: dispatch reply spawn ask asks preflight register worktree root-assets status board tasks gc recover parked codex-broker web-contract-version)" ;;
 esac
