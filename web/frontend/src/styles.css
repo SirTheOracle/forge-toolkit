@@ -32,7 +32,15 @@ code, pre { font-family: var(--font-mono); }
 .fi-sr-only { position: absolute; overflow: hidden; width: 1px; height: 1px; clip-path: inset(50%); white-space: nowrap; }
 .fi-top { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; padding: 12px 15px;
   border-bottom: 1px solid var(--line); background: var(--bg); }
-.fi-brand { font-size: var(--fs-15); font-weight: 700; white-space: nowrap; }
+.fi-brand { display: inline-flex; align-items: center; gap: 8px; font-size: var(--fs-15); font-weight: 700; white-space: nowrap; }
+/* command-center-logo: the supplied mark beside the product name, decorative (aria-hidden; the name is the text).
+ * 48px art drawn at 24px, so it is pixel-exact at 2x. Light: the transparent colour mark. Dark: the supplied
+ * dark-ground mark, whose ground matches --bg, so it shows no box on the dark header. */
+.fi-mark { flex: none; width: 24px; height: 24px; background: url("./assets/forge-mark-light.svg") center / 24px 24px no-repeat; }
+:root[data-theme="dark"] .fi-mark { background-image: url("./assets/forge-mark-dark.svg"); }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) .fi-mark { background-image: url("./assets/forge-mark-dark.svg"); }
+}
 .fi-scope { display: flex; flex: 1; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
 .fi-pick { position: relative; }
 .head-actions { margin-left: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
