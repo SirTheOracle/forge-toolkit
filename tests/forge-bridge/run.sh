@@ -82,13 +82,13 @@ chmod +x "$BROKER_STUB"
 export FORGE_BROKER_BIN="$BROKER_STUB"
 export FORGE_BROKER_CAPTURE="$WORK/broker-actions.jsonl"; : > "$FORGE_BROKER_CAPTURE"
 S1="fbid1-$$"; S2="fbid2-$$"; S3="fbid3-$$"; S4="fbid4-$$"; GS="fbguard-$$"
-HS=""; DS=""; VS=""; FS=""; US=""; SW=""; RS=""; HH=""; SMS=""; RPS=""; GV9S=""; UNKBAD=""
+HS=""; DS=""; VS=""; FS=""; US=""; SW=""; RS=""; HH=""; SMS=""; RPS=""; GV9S=""; UNKBAD=""; DS2=""; DSA=""; DSB=""
 p0_cleanup(){
     # Every fixture session construction variable is declared here; no global sweep.
     local p0_session
     for p0_session in "${S1:-}" "${S2:-}" "${S3:-}" "${S4:-}" "${GS:-}" \
         "${HS:-}" "${DS:-}" "${VS:-}" "${FS:-}" "${US:-}" "${SW:-}" \
-        "${RS:-}" "${HH:-}" "${SMS:-}" "${RPS:-}" "${GV9S:-}" "${UNKBAD:-}"; do
+        "${RS:-}" "${HH:-}" "${SMS:-}" "${RPS:-}" "${GV9S:-}" "${UNKBAD:-}" "${DS2:-}" "${DSA:-}" "${DSB:-}"; do
         [ -n "$p0_session" ] || continue
         tmux kill-session -t "=$p0_session" 2>/dev/null || true
     done
@@ -6945,6 +6945,547 @@ GHBLOCK
   tmux kill-session -t "$DS" 2>/dev/null
 else
   echo "  (skip: tmux unavailable — cc-initiative-progress-bar CG1)"
+fi
+
+echo "── cc-initiative-progress-bar CG4: plan check, verdict capture, unchanged paths (real tmux) ──"
+if command -v tmux >/dev/null 2>&1; then
+  DS="fbipc-$$"; PR_="$(mkR planroot)"
+  mk_session "$DS" 220 50 "$PR_"
+  sleep 1
+  PP="$WORK/plan-prompts"; mkdir -p "$PP"
+  for _s in adhoc invented fix-reproduce fix-scout fix-qa fix-qa-retry review; do
+    printf 'plan prompt for {{slug}} at {{stage}} to {{worker}}\n' > "$PP/$_s.txt"
+  done
+  PLOCKS="$PR_/.dev/forge-tmp/plan-infra-locks"; mkdir -p "$PLOCKS"
+  PENV="FORGE_WATCH_TRIGGER=0 FORGE_PROMPTS_DIR=$PP FORGE_INFRA_LOCK_DIR=$PLOCKS FORGE_WORKER_HYGIENE_MODE=observe"
+  PEV="$PR_/.dev/forge-tmp/orchestrator-events.log"
+  pb(){ local tag="$1" mode="$2"; shift 2; run_in_pane "$DS:0.0" "$tag" "( cd $PR_ && $PENV FORGE_INITIATIVE_MODE=$mode $BRIDGE $* )"; }
+  pbs(){ local tag="$1" mode="$2"; shift 2; run_in_pane "$DS:0.0" "$tag" "( cd $PR_ && $PENV FORGE_INITIATIVE_MODE=$mode $BRIDGE $* >$WORK/$tag.out 2>$WORK/$tag.err )"; }
+  pclose(){ run_in_pane "$DS:0.$1" "pclose-$2-$3" "( cd $PR_ && FORGE_WATCH_TRIGGER=0 $BRIDGE callback --slug $2 --stage $3 --status DONE --worker $4 --message $5 --quiet )"; }
+  pfield(){ python3 -c 'import sys,yaml; d=yaml.safe_load(open(sys.argv[1])); print(eval(sys.argv[2]))' "$PR_/.dev/initiatives/$1.yml" "$2" 2>/dev/null; }
+
+  # ── T-INIT-PLAN registered and operational stages pass in ENFORCE with no record ────────────
+  _ipreg="$(python3 -c 'import json,sys; print(" ".join(s for s in json.load(open(sys.argv[1]))["stages"] if not s.startswith("fix-")))' "$ROOT/config/orchestrator-assets.json")"
+  run_in_pane "$DS:0.0" ipl-reg "( cd $PR_ && for s in $_ipreg commit-review pr-review sync-main finalize; do $PENV FORGE_INITIATIVE_MODE=enforce $BRIDGE log --slug pc-\$s --stage \$s --from claude --to claude --prompt p >/dev/null 2>&1 || echo REFUSED:\$s; done )"
+  pb ipl-rep enforce dispatch --slug pc-rep --stage fix-reproduce --worker claude-opus
+  pclose 1 pc-rep fix-reproduce claude-opus d
+  pb ipl-sct enforce dispatch --slug pc-sct --stage fix-scout --worker codex-a
+  pclose 3 pc-sct fix-scout codex-a d
+  { ! out_of ipl-reg | grep -q 'REFUSED:' && [ "$(rc_of ipl-rep)" = 0 ] && [ "$(rc_of ipl-sct)" = 0 ] \
+    && ! grep -q 'reason=initiative-plan-missing' "$PEV"; } \
+    && ok "T-INIT-PLAN every registered stage (log; fix-reproduce/fix-scout via dispatch) and every exempt stage passes in enforce with no record" \
+    || bad "T-INIT-PLAN registered $(out_of ipl-reg | tr '\n' ' ') rep=$(rc_of ipl-rep) sct=$(rc_of ipl-sct) $(grep 'initiative-plan-missing' "$PEV" | tr '\n' ' ')"
+
+  # ── T-INIT-PLAN an invented stage: observe warns, enforce refuses (log and dispatch) ──────────
+  pbs ipl-obs observe log --slug pc-inv --stage invented --from claude --to codex-b --prompt p
+  { [ "$(rc_of ipl-obs)" = 0 ] && grep -q '^Logged: ' "$WORK/ipl-obs.out" \
+    && grep -q 'WARN: INITIATIVE_PLAN_MISSING (observe mode, requirement 2)' "$WORK/ipl-obs.err" \
+    && grep -q 'initiative start --slug pc-inv --kind adhoc' "$WORK/ipl-obs.err" \
+    && grep -q 'GUARD_WARN: pipeline=pc-inv stage=invented reason=initiative-plan-missing requirement=2 mode=observe' "$PEV"; } \
+    && ok "T-INIT-PLAN observe: an invented stage warns with the exact start command and the row is still written" \
+    || bad "T-INIT-PLAN observe rc=$(rc_of ipl-obs) $(cat "$WORK/ipl-obs.err" | tr '\n' ' ')"
+  pb ipl-obsc observe log-response --slug pc-inv --to codex-b --stage invented --response done
+  pb ipl-enf enforce log --slug pc-inv2 --stage invented --from claude --to codex-b --prompt p
+  pb ipl-enfd enforce dispatch --slug pc-inv3 --stage adhoc --worker codex-b
+  { [ "$(rc_of ipl-enf)" = 6 ] && [ "$(rc_of ipl-enfd)" = 6 ] \
+    && out_of ipl-enf | grep -q '^INITIATIVE_PLAN_MISSING (requirement 2): ' && out_of ipl-enfd | grep -q '^INITIATIVE_PLAN_MISSING (requirement 2): ' \
+    && [ ! -f "$PR_/.dev/proposals/pc-inv2/forge-log.yml" ] && [ ! -f "$PR_/.dev/proposals/pc-inv3/forge-log.yml" ] \
+    && grep -q 'GUARD_BLOCK: pipeline=pc-inv3 stage=adhoc reason=initiative-plan-missing requirement=2 mode=enforce' "$PEV"; } \
+    && ok "T-INIT-PLAN enforce: an invented stage (log) and an unplanned adhoc dispatch exit 6 before any row is written" \
+    || bad "T-INIT-PLAN enforce log=$(rc_of ipl-enf) dispatch=$(rc_of ipl-enfd) $(out_of ipl-enfd | tr '\n' ' ')"
+  pb ipl-rec enforce initiative start --slug pc-rec --kind adhoc --title Rec --end-result E --task t1=One
+  pb ipl-noclaim enforce dispatch --slug pc-rec --stage adhoc --worker codex-b
+  pb ipl-add enforce initiative step add --slug pc-rec --id side --title Side --stages adhoc
+  pb ipl-claim enforce dispatch --slug pc-rec --stage adhoc --worker codex-b
+  { [ "$(rc_of ipl-noclaim)" = 6 ] && out_of ipl-noclaim | grep -q 'initiative step add --slug pc-rec --id <id> --title "..." --stages adhoc' \
+    && [ "$(rc_of ipl-claim)" = 0 ]; } \
+    && ok "T-INIT-PLAN a record with no claiming step is refused with the step add command; a claiming step passes" \
+    || bad "T-INIT-PLAN claim noclaim=$(rc_of ipl-noclaim) claim=$(rc_of ipl-claim) $(out_of ipl-claim | tr "\n" " ")"
+  pclose 4 pc-rec adhoc codex-b d
+  pb ipl-sib enforce initiative start --slug pc-par --kind build --title Parent
+  pb ipl-sibd enforce dispatch --slug pc-par-fix --stage adhoc --worker codex-b
+  { [ "$(rc_of ipl-sibd)" = 6 ] && out_of ipl-sibd | grep -q 'Follow-up on pc-par? Record it as a step of pc-par instead'; } \
+    && ok "T-INIT-PLAN a slug that extends an active record leads with the sibling hint" \
+    || bad "T-INIT-PLAN sibling $(out_of ipl-sibd | tr '\n' ' ')"
+  # ── T-INIT-PLAN-REQ (R3 S15 §9.1; Round 4 F7, round 5 B4): requirements 1-7 through the REAL log AND
+  # dispatch, with the row's own (session, incarnation): invalid record, skipped step, unreadable log and
+  # every fresh-run recovery included. Each refusal names its requirement on BOTH paths; its printed
+  # command is RUN AS PRINTED (placeholders filled) with the exit status that command must have; then
+  # the same log and the same dispatch pass, and the passing dispatch wrote a real row with a delivery. ──
+  DS2="fbipc2-$$"; mk_session "$DS2" 220 50 "$PR_"; sleep 1
+  _ipq=""
+  preq(){ local tag="$1" n="$2"                   # refusal shape: exit 6, requirement n, a printed command
+    [ "$(rc_of "$tag")" = 6 ] && out_of "$tag" | grep -q "^INITIATIVE_PLAN_MISSING (requirement $n): " \
+      && out_of "$tag" | grep -q "^  \[requirement $n\] " || _ipq="$_ipq $tag-not-req$n(rc=$(rc_of "$tag"))"; }
+  prun(){ local tag="$1" pane="$2" which="${3:-1}" want="${4:-0}"  # run the which-th printed command, as printed
+    out_of "$tag" | grep '^    ~/bin/forge-bridge initiative ' | sed -n "${which}p" | sed -E \
+      "s#^    ~/bin/forge-bridge#$BRIDGE#; s#<descriptive-slug>#pc-desc#g; s#<id>=<title>#w1=Work#g; s#<id>#w9#g" > "$WORK/$tag.cmd"
+    [ -s "$WORK/$tag.cmd" ] || _ipq="$_ipq $tag-no-command"
+    run_in_pane "$pane" "$tag-run" "( cd $PR_ && $PENV FORGE_INITIATIVE_MODE=enforce bash $WORK/$tag.cmd )"
+    [ "$(rc_of "$tag-run")" = "$want" ] || _ipq="$_ipq $tag-command-rc$(rc_of "$tag-run")-not-$want($(out_of "$tag-run" | tr '\n' ' '))"; }
+  plog(){ run_in_pane "$1" "$2" "( cd $PR_ && $PENV FORGE_INITIATIVE_MODE=enforce $BRIDGE log --slug $3 --stage adhoc --from claude --to codex-b --prompt p )"; }
+  pdis(){ pb "$1" enforce dispatch --slug "$2" --stage adhoc --worker codex-b; }
+  # both paths refuse with requirement n (nothing written by either)
+  pboth(){ local tag="$1" slug="$2" n="$3"
+    plog "$DS:0.0" "$tag" "$slug"; preq "$tag" "$n"
+    pdis "$tag-d" "$slug"; preq "$tag-d" "$n"; }
+  # after the fix: the same log passes (closed again), then the same dispatch passes with a real row and
+  # a broker delivery, and its worker closes it.
+  ppass(){ local tag="$1" slug="$2"
+    plog "$DS:0.0" "$tag-log" "$slug"; [ "$(rc_of "$tag-log")" = 0 ] || _ipq="$_ipq $tag-log-rerun($(out_of "$tag-log" | head -3 | tr '\n' ' '))"
+    pb "$tag-logc" enforce log-response --slug "$slug" --to codex-b --stage adhoc --response done
+    pdis "$tag-dis" "$slug"; [ "$(rc_of "$tag-dis")" = 0 ] || _ipq="$_ipq $tag-dispatch-rerun($(out_of "$tag-dis" | head -3 | tr '\n' ' '))"
+    python3 - "$PR_/.dev/proposals/$slug/forge-log.yml" <<'PY' || _ipq="$_ipq $tag-no-dispatched-row"
+import sys, yaml
+rows = (yaml.safe_load(open(sys.argv[1])) or {}).get("entries") or []
+last = rows[-1] if rows else {}
+sys.exit(0 if last.get("stage") == "adhoc" and last.get("to") == "codex-b" and last.get("response") is None
+         and str(last.get("delivery_id") or "").startswith("delivery-") else 1)
+PY
+    pclose 4 "$slug" adhoc codex-b d; }
+  # 1. the shared `adhoc` slug: the printed start names a descriptive slug.
+  pboth ipq1 adhoc 1; prun ipq1 "$DS:0.0"; ppass ipq1 pc-desc
+  # 2. no record: the printed start.
+  pboth ipq2 pc-r2 2; prun ipq2 "$DS:0.0"; ppass ipq2 pc-r2
+  # 2. an INVALID record: the printed check is a diagnostic (exit 1, names the field); after the plan is
+  #    rewritten the same rows pass.
+  printf 'schema: nope\n' > "$PR_/.dev/initiatives/pc-r2b.yml"
+  pboth ipq2b pc-r2b 2; prun ipq2b "$DS:0.0" 1 1
+  grep -q 'INVALID record pc-r2b' "$WORK/out.ipq2b-run" 2>/dev/null || out_of ipq2b-run | grep -q 'INVALID record pc-r2b' || _ipq="$_ipq ipq2b-check-silent"
+  rm -f "$PR_/.dev/initiatives/pc-r2b.yml"
+  pb ipq2b-s enforce initiative start --slug pc-r2b --kind adhoc --title R2b --end-result E --step w1=Work:adhoc
+  ppass ipq2b pc-r2b
+  # 3. a closed plan (a historical ad hoc plan never passes): the printed --reopen.
+  pb ipq3-s enforce initiative start --slug pc-r3 --kind adhoc --title R3 --end-result E --step w1=Work:adhoc
+  pb ipq3-c enforce initiative close --slug pc-r3 --reason done
+  pboth ipq3 pc-r3 3; prun ipq3 "$DS:0.0" 1; ppass ipq3 pc-r3
+  # 4. a finished plan (PR merged), ad hoc AND build: the printed --new-run, which claims the stage.
+  pb ipq4-s enforce initiative start --slug pc-r4 --kind adhoc --title R4 --end-result E --step w1=Work:adhoc
+  pb ipq4-p enforce initiative pr --slug pc-r4 --url https://github.com/o/r/pull/4 --state merged
+  pboth ipq4 pc-r4 4; prun ipq4 "$DS:0.0"; ppass ipq4 pc-r4
+  pb ipq4b-s enforce initiative start --slug pc-r4b --kind build --title R4b
+  pb ipq4b-p enforce initiative pr --slug pc-r4b --url https://github.com/o/r/pull/5 --state merged
+  pboth ipq4b pc-r4b 4
+  out_of ipq4b | grep -q -- '--kind build --title "..." --step "<id>=<title>:adhoc"' || _ipq="$_ipq ipq4b-new-run-has-no-claiming-step"
+  sleep 1.1; prun ipq4b "$DS:0.0"; ppass ipq4b pc-r4b
+  # 5. a plan owned by ANOTHER session: refused through log AND dispatch with this pane's own pair; the
+  #    printed resume (run here) takes it over.
+  run_in_pane "$DS2:0.0" ipq5-s "( cd $PR_ && $PENV FORGE_INITIATIVE_MODE=enforce $BRIDGE initiative start --slug pc-r5 --kind adhoc --title R5 --end-result E --step w1=Work:adhoc )"
+  pboth ipq5 pc-r5 5; prun ipq5 "$DS:0.0"; ppass ipq5 pc-r5
+  # 6. the run boundary lost (the slug log rewritten under the plan): the printed --new-run.
+  run_in_pane "$DS:0.0" ipq6-0 "( cd $PR_ && $PENV FORGE_INITIATIVE_MODE=enforce $BRIDGE log --slug pc-r6 --stage commit-review --from claude --to claude-opus --prompt p )"
+  pb ipq6-s enforce initiative start --slug pc-r6 --kind adhoc --title R6 --end-result E --step w1=Work:adhoc
+  [ "$(pfield pc-r6 'd["run"]["log_floor"]')" = 1 ] || _ipq="$_ipq req6-floor-not-1"
+  printf 'pipeline: pc-r6\nentries:\n' > "$PR_/.dev/proposals/pc-r6/forge-log.yml"
+  pboth ipq6 pc-r6 6; sleep 1.1; prun ipq6 "$DS:0.0"; ppass ipq6 pc-r6
+  # 6. an UNREADABLE slug log: not a lost boundary. The printed check reports it (exit 1); --new-run is
+  #    not offered (it cannot start from that log); once valid evidence is restored the rows pass.
+  pb ipq6b-s enforce initiative start --slug pc-r6b --kind adhoc --title R6b --end-result E --step w1=Work:adhoc
+  mkdir -p "$PR_/.dev/proposals/pc-r6b"; printf 'entries: [unclosed\n' > "$PR_/.dev/proposals/pc-r6b/forge-log.yml"
+  pboth ipq6b pc-r6b 6
+  { out_of ipq6b | grep -q 'is unusable evidence' && out_of ipq6b | grep -q "$PR_/.dev/proposals/pc-r6b/forge-log.yml" \
+    && ! out_of ipq6b | grep -q -- '--new-run'; } || _ipq="$_ipq ipq6b-diagnostic($(out_of ipq6b | tr '\n' ' '))"
+  prun ipq6b "$DS:0.0" 1 1
+  out_of ipq6b-run | grep -q 'INVALID log for pc-r6b' || _ipq="$_ipq ipq6b-check-did-not-name-the-log"
+  printf 'pipeline: pc-r6b\nentries:\n' > "$PR_/.dev/proposals/pc-r6b/forge-log.yml"   # valid evidence restored
+  ppass ipq6b pc-r6b
+  # 7. a plan with no step claiming the stage (a build record): the printed step add.
+  pb ipq7-s enforce initiative start --slug pc-r7 --kind build --title R7
+  pboth ipq7 pc-r7 7; prun ipq7 "$DS:0.0"; ppass ipq7 pc-r7
+  # 7. the claiming step is SKIPPED: the printed unskip.
+  pb ipq7b-s enforce initiative start --slug pc-r7b --kind adhoc --title R7b --end-result E --step w1=Work:adhoc --task t1=One
+  pb ipq7b-k enforce initiative step skip --slug pc-r7b --step w1 --reason later
+  pboth ipq7b pc-r7b 7; prun ipq7b "$DS:0.0"; ppass ipq7b pc-r7b
+  [ -z "$_ipq" ] \
+    && ok "T-INIT-PLAN-REQ requirements 1-7 (shared slug, none, invalid, closed, finished ad hoc and build, foreign owner, lost boundary, unreadable log, unclaimed, skipped) refuse with their number through log AND dispatch; each printed command runs as printed; the rows then pass and the dispatch writes its row and delivery" \
+    || bad "T-INIT-PLAN-REQ:$_ipq"
+  unset -f preq prun plog pdis pboth ppass
+  : > "$PEV"
+  run_in_pane "$DS:0.0" ipl-dry "( cd $PR_ && $PENV FORGE_INITIATIVE_MODE=enforce $BRIDGE dispatch --slug pc-dry --stage invented --worker codex-b --dry-run >$WORK/ipl-dry.out 2>$WORK/ipl-dry.err; echo )"
+  run_in_pane "$DS:0.0" ipl-dry0 "( cd $PR_ && $PENV FORGE_INITIATIVE_LIB=/nonexistent $BRIDGE dispatch --slug pc-dry --stage invented --worker codex-b --dry-run >$WORK/ipl-dry0.out 2>$WORK/ipl-dry0.err; echo )"
+  { [ "$(rc_of ipl-dry)" = 0 ] && cmp -s "$WORK/ipl-dry.out" "$WORK/ipl-dry0.out" \
+    && [ "$(cat "$WORK/ipl-dry.out")" = "plan prompt for {pc-dry} at {invented} to {codex-b}" ] \
+    && [ ! -s "$WORK/ipl-dry.err" ] && ! grep -q 'initiative-plan-missing' "$PEV" \
+    && [ ! -f "$PR_/.dev/proposals/pc-dry/forge-log.yml" ]; } \
+    && ok "T-ILG-DRYRUN (initiative) --dry-run of an invented stage under enforce renders byte-identically, exits 0, emits nothing" \
+    || bad "T-ILG-DRYRUN initiative rc=$(rc_of ipl-dry) out=[$(cat "$WORK/ipl-dry.out")] err=[$(cat "$WORK/ipl-dry.err")]"
+  pb ipl-typo enfroce log --slug pc-typo --stage proposal --from claude --to claude --prompt p
+  { [ "$(rc_of ipl-typo)" = 1 ] && out_of ipl-typo | grep -q 'FORGE_INITIATIVE_MODE must be enforce|observe' \
+    && [ ! -f "$PR_/.dev/proposals/pc-typo/forge-log.yml" ]; } \
+    && ok "T-INIT-PLAN an invalid FORGE_INITIATIVE_MODE is a hard error, never a silent observe" \
+    || bad "T-INIT-PLAN typo rc=$(rc_of ipl-typo) $(out_of ipl-typo | tr '\n' ' ')"
+
+  # ── T-INIT-VERDICT (S17): capture bound to the attempt row, through the REAL worker callback ───
+  pb ivc0 observe initiative start --slug vc --kind fix --title Verdicts
+  pb ivc-acq observe infra-lock acquire --slug vc --stage fix-qa
+  pb ivc1 observe dispatch --slug vc --stage fix-qa --worker claude-opus
+  mkdir -p "$PR_/.dev/qa/vc"; printf 'verdict: PASS\n' > "$PR_/.dev/qa/vc/fix-manifest.yaml"
+  pclose 1 vc fix-qa claude-opus fixed
+  pb ivc-rel observe infra-lock release --slug vc --stage fix-qa --force
+  _ivc_ts="$(python3 -c 'import sys,yaml; print([e["timestamp"] for e in yaml.safe_load(open(sys.argv[1]))["entries"] if e["stage"] == "fix-qa"][0])' "$PR_/.dev/proposals/vc/forge-log.yml")"
+  { [ "$(rc_of ivc1)" = 0 ] \
+    && [ "$(pfield vc '[(a["stage"], a["row_timestamp"], a["verdict"], len(a["manifest_sha256"] or "")) for a in d["attempts"]]')" = "[('fix-qa', '$_ivc_ts', 'PASS', 64)]" ]; } \
+    && ok "T-INIT-VERDICT a fix-qa DONE callback captures the manifest verdict, bound to that attempt's row timestamp" \
+    || bad "T-INIT-VERDICT capture ts=$_ivc_ts attempts=$(pfield vc 'd["attempts"]')"
+  # A second capture of the same row (what a later orchestrator log-response would run) adds nothing.
+  ( cd "$PR_" && python3 "$ROOT/lib/forge_initiative.py" --root "$PR_" capture --slug vc --stage fix-qa --row-ts "$_ivc_ts" ) >/dev/null 2>&1
+  [ "$(pfield vc "len([a for a in d['attempts'] if a['row_timestamp'] == '$_ivc_ts'])")" = 1 ] \
+    && [ "$(pfield vc '[(a["run_id"] == d["run"]["id"], a["log_index"]) for a in d["attempts"]]')" = "[(True, $(python3 -c 'import sys,yaml; print([n for n, e in enumerate(yaml.safe_load(open(sys.argv[1]))["entries"]) if e["stage"] == "fix-qa"][0])' "$PR_/.dev/proposals/vc/forge-log.yml"))]" ] \
+    && ok "T-INIT-VERDICT exactly one capture per attempt row (a repeated capture is a no-op), bound to this run and the row's log index" \
+    || bad "T-INIT-VERDICT duplicate capture attempts=$(pfield vc 'd["attempts"]')"
+  pb ivc-acq2 observe infra-lock acquire --slug vc --stage fix-qa-retry
+  touch -t 202001010000 "$PR_/.dev/qa/vc/fix-manifest.yaml"
+  pb ivc2 observe dispatch --slug vc --stage fix-qa-retry --worker claude-opus
+  pclose 1 vc fix-qa-retry claude-opus retried
+  pb ivc-rel2 observe infra-lock release --slug vc --stage fix-qa-retry --force
+  { [ "$(pfield vc '[(a["stage"], a["verdict"], a.get("note")) for a in d["attempts"]][-1]')" = "('fix-qa-retry', None, 'manifest predates attempt')" ]; } \
+    && ok "T-INIT-VERDICT a manifest older than the attempt row is captured as verdict null, 'manifest predates attempt'" \
+    || bad "T-INIT-VERDICT stale manifest attempts=$(pfield vc 'd["attempts"]')"
+
+  # A later orchestrator log-response on the same (already closed) fix-qa row captures nothing more.
+  pb ivc-lr observe log-response --slug vc --to claude-opus --stage fix-qa --response "FORGE_DONE:_fix-qa"
+  [ "$(pfield vc "len([a for a in d['attempts'] if a['stage'] == 'fix-qa'])")" = 1 ] \
+    && ok "T-INIT-VERDICT a later log-response on the closed fix-qa row adds no second capture" \
+    || bad "T-INIT-VERDICT log-response recaptured attempts=$(pfield vc 'd["attempts"]')"
+
+  # ── T-INIT-CB-BOUNDARY (R3 F8; round 5 B5): the callback/broker boundary is the BASELINE's off the
+  # verdict path, and a failing or unavailable verdict hook changes nothing but ONE stderr WARN. Every
+  # fixture row is born by a real DISPATCH (with its broker delivery), in two roots: once with the bridge
+  # of the commit BEFORE this feature (the parent of the commit that added lib/forge_initiative.py),
+  # once with this bridge. The worker's callback is NOT --quiet, so its orchestrator notification runs.
+  # Compared after normalisation: exit status, stdout, stderr (less the one WARN), the slug log (the
+  # broker terminalization of the row), the orchestrator events in order (notification, usage and
+  # lock-release rows), each callback file's CONTENT, the broker requests the callback sent (the
+  # reconcile intent), the usage state, and a probe that the worker and lifecycle locks were released.
+  # A probe library records any initiative process the callback starts. ─────────────────────────────
+  _icb=""
+  _ibase="$(git -C "$ROOT" log --format=%H -1 --diff-filter=A -- lib/forge_initiative.py 2>/dev/null)"
+  BTREE="$WORK/base-tree"; mkdir -p "$BTREE"
+  if [ -n "$_ibase" ] && git -C "$ROOT" archive "$_ibase^" bin lib config prompts | tar -x -C "$BTREE" 2>/dev/null \
+     && [ ! -f "$BTREE/lib/forge_initiative.py" ]; then
+    RA="$(mkR cbbase)"; RB="$(mkR cbnew)"; BB="$BTREE/bin/forge-bridge"
+    # One session per root (a callback's identity is its session's root); names normalise to <sess>.
+    DSA="fbcba-$$"; DSB="fbcbb-$$"; mk_session "$DSA" 220 50 "$RA"; mk_session "$DSB" 220 50 "$RB"; sleep 1
+    sess_of(){ [ "$1" = "$RA" ] && printf '%s' "$DSA" || printf '%s' "$DSB"; }
+    for _s in coding commit-review; do printf 'plan prompt for {{slug}} at {{stage}} to {{worker}}\n' > "$PP/$_s.txt"; done
+    PROBE="$WORK/init-probe.py"; PROBELOG="$WORK/init-probe.log"
+    printf 'import sys\nopen(%s, "a").write(" ".join(sys.argv[1:]) + "\\n")\n' "'$PROBELOG'" > "$PROBE"
+    printf 'import sys\nsys.exit(1)\n' > "$WORK/init-exit1.py"
+    printf 'import time\ntime.sleep(10)\n' > "$WORK/init-stall.py"
+    cbn(){ sed -E "s#$RA#<root>#g; s#$RB#<root>#g; s#$BTREE#<tree>#g; s#$ROOT#<tree>#g; s#$DSA#<sess>#g; s#$DSB#<sess>#g; s/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z/<ts>/g; s/[0-9]{8}T[0-9]{6}Z/<ts>/g; s/[0-9a-f]{8,}/<hex>/g; s/(elapsed|duration|ms|secs|epoch)=[0-9]+/\1=<n>/g; s/[$][0-9]+/<sid>/g; s/-[0-9]{2,}-[0-9]{2,}/-<n>-<n>/g; s/\b1[0-9]{9}\b/<epoch>/g" "$@" 2>/dev/null; }
+    # The stage's worker under Hard Rule 22: HIGH stages to claude-opus (pane 1), the rest to codex-b (pane 4).
+    cbw(){ case "$1" in fix-qa|review) printf 'claude-opus 1' ;; *) printf 'codex-b 4' ;; esac; }
+    cbrow(){ local root="$1" br="$2" slug="$3" stage="$4" w e="$PENV FORGE_INFRA_LOCK_DIR=$1/.dev/forge-tmp/locks FORGE_INITIATIVE_MODE=observe"
+      w="$(cbw "$stage")"; w="${w% *}"
+      mkdir -p "$root/.dev/forge-tmp/locks"
+      # Every fixture row is born by dispatch (a real delivery), under the infra lock where the stage
+      # is infra-class, exactly as the orchestrator routes it.
+      run_in_pane "$(sess_of "$root"):0.0" "cbl-$(basename "$root")-$slug" "( cd $root && { $e $br infra-lock acquire --slug $slug --stage $stage >/dev/null 2>&1 || true; } && $e $br dispatch --slug $slug --stage $stage --worker $w )"
+      python3 - "$root/.dev/proposals/$slug/forge-log.yml" "$stage" <<'PY' || _icb="$_icb $slug-not-dispatched-in-$(basename "$root")[$(out_of "cbl-$(basename "$root")-$slug" | head -6 | tr '\n' ' ')]"
+import sys, yaml
+rows = (yaml.safe_load(open(sys.argv[1])) or {}).get("entries") or []
+sys.exit(0 if rows and rows[-1].get("stage") == sys.argv[2] and rows[-1].get("response") is None
+         and str(rows[-1].get("delivery_id") or "").startswith("delivery-") else 1)
+PY
+    }
+    cblocks(){ python3 - "$1/.dev/forge-tmp/locks" <<'PY'
+import fcntl, os, sys
+held = []
+for name in sorted(os.listdir(sys.argv[1])) if os.path.isdir(sys.argv[1]) else []:
+    if not (name.startswith("worker") or name.startswith("lifecycle")):
+        continue
+    with open(os.path.join(sys.argv[1], name), "a") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB); fcntl.flock(f, fcntl.LOCK_UN)
+        except OSError:
+            held.append(name)
+print("held=" + ",".join(held))
+PY
+    }
+    cbcall(){ local root="$1" br="$2" slug="$3" stage="$4" status="$5" lib="$6" extra="${7:-}" tag="cb-$(basename "$1")-$3" pane w
+      w="$(cbw "$stage")"; pane="${w#* }"; w="${w% *}"
+      : > "$root/.dev/forge-tmp/orchestrator-events.log" 2>/dev/null; : > "$WORK/$tag.broker"
+      tmux clear-history -t "$(sess_of "$root"):0.0" 2>/dev/null
+      run_in_pane "$(sess_of "$root"):0.$pane" "$tag" "( cd $root && s=\$(date +%s) && FORGE_WATCH_TRIGGER=0 FORGE_BROKER_CAPTURE=$WORK/$tag.broker $extra ${lib:+FORGE_INITIATIVE_LIB=$lib} $br callback --slug $slug --stage $stage --status $status --worker $w --message cbmark-$slug >$WORK/$tag.out 2>$WORK/$tag.err; r=\$?; echo \$((\$(date +%s)-s)) > $WORK/$tag.secs; exit \$r )"
+      sleep 0.5
+      tmux capture-pane -p -t "$(sess_of "$root"):0.0" 2>/dev/null | grep -c "cbmark-$slug" > "$WORK/$tag.notified"
+      cp "$root/.dev/forge-tmp/orchestrator-events.log" "$WORK/$tag.events" 2>/dev/null || : > "$WORK/$tag.events"
+      cblocks "$root" > "$WORK/$tag.locks"
+      run_in_pane "$(sess_of "$root"):0.0" "$tag-rel" "( cd $root && $PENV FORGE_INFRA_LOCK_DIR=$root/.dev/forge-tmp/locks $br infra-lock release --slug $slug --stage $stage --force >/dev/null 2>\&1; true )"; }
+    cbsame(){ local slug="$1" label="$2" a="cb-$(basename "$RA")-$1" b="cb-$(basename "$RB")-$1"
+      [ "$(rc_of "$a")" = "$(rc_of "$b")" ] || _icb="$_icb $label-rc($(rc_of "$a")/$(rc_of "$b"))"
+      [ "$(cbn "$WORK/$a.out")" = "$(cbn "$WORK/$b.out")" ] || _icb="$_icb $label-stdout[$(diff <(cbn "$WORK/$a.out") <(cbn "$WORK/$b.out") | head -4 | tr '\n' ' ')]"
+      [ "$(cbn "$WORK/$a.err")" = "$(cbn "$WORK/$b.err" | grep -v -e '^WARN: initiative verdict for ' -e '^INITIATIVE: captured ')" ] || _icb="$_icb $label-stderr[$(diff <(cbn "$WORK/$a.err") <(cbn "$WORK/$b.err") | head -4 | tr '\n' ' ')]"
+      [ "$(cbn "$RA/.dev/proposals/$slug/forge-log.yml")" = "$(cbn "$RB/.dev/proposals/$slug/forge-log.yml")" ] || _icb="$_icb $label-row"
+      [ "$(cbn "$WORK/$a.events" | grep -v initiative)" = "$(cbn "$WORK/$b.events" | grep -v initiative)" ] \
+        || _icb="$_icb $label-events[$(diff <(cbn "$WORK/$a.events" | grep -v initiative) <(cbn "$WORK/$b.events" | grep -v initiative) | head -6 | tr '\n' ' ')]"
+      [ "$(cbn "$WORK/$a.broker")" = "$(cbn "$WORK/$b.broker")" ] && { [ "${3:-reconcile}" != reconcile ] || grep -q '"action":"reconcile-delivery"' "$WORK/$b.broker"; } \
+        || _icb="$_icb $label-broker[$(cbn "$WORK/$b.broker" | tr '\n' ' ' | head -c 200)]"
+      [ "$(cat "$WORK/$a.notified")" = "$(cat "$WORK/$b.notified")" ] && [ "$(cat "$WORK/$b.notified")" -ge 1 ] || _icb="$_icb $label-notify($(cat "$WORK/$a.notified")/$(cat "$WORK/$b.notified"))"
+      [ "$(cat "$WORK/$a.locks")" = "held=" ] && [ "$(cat "$WORK/$b.locks")" = "held=" ] || _icb="$_icb $label-locks($(cat "$WORK/$a.locks")/$(cat "$WORK/$b.locks"))"
+      local ca cb_
+      ca="$(cd "$RA/.dev/forge-tmp" 2>/dev/null && find callbacks -type f -name "*$slug*" 2>/dev/null | sort | while read -r f; do printf '== %s\n' "$f"; cat "$f"; done | cbn)"
+      cb_="$(cd "$RB/.dev/forge-tmp" 2>/dev/null && find callbacks -type f -name "*$slug*" 2>/dev/null | sort | while read -r f; do printf '== %s\n' "$f"; cat "$f"; done | cbn)"
+      [ -n "$ca" ] && [ "$ca" = "$cb_" ] || _icb="$_icb $label-callback-contents[$(diff <(printf '%s\n' "$ca") <(printf '%s\n' "$cb_") | head -4 | tr '\n' ' ')]"
+      [ "$(cat "$RA"/.dev/forge-usage.*.yml 2>/dev/null | cbn)" = "$(cat "$RB"/.dev/forge-usage.*.yml 2>/dev/null | cbn)" ] || _icb="$_icb $label-usage"; }
+    # Off the verdict path: DONE on an ordinary build stage (review: a dispatched `coding` row needs a
+    # commit lane this fixture does not have), an operational review and an ad hoc stage. No initiative
+    # process may start, and no WARN is printed.
+    for _st in review commit-review adhoc; do
+      cbrow "$RA" "$BB" "cbo-$_st" "$_st"; cbrow "$RB" "$BRIDGE" "cbo-$_st" "$_st"
+      cbcall "$RA" "$BB" "cbo-$_st" "$_st" DONE ""; : > "$PROBELOG"
+      cbcall "$RB" "$BRIDGE" "cbo-$_st" "$_st" DONE "$PROBE"
+      [ ! -s "$PROBELOG" ] || _icb="$_icb $_st-spawned($(tr '\n' ' ' < "$PROBELOG"))"
+      ! grep -q 'initiative' "$WORK/cb-$(basename "$RB")-cbo-$_st.err" || _icb="$_icb $_st-warned"
+      cbsame "cbo-$_st" "$_st"
+      { [ "$(rc_of "cb-$(basename "$RB")-cbo-$_st")" = 0 ] && ! grep -q 'response: null' "$RB/.dev/proposals/cbo-$_st/forge-log.yml"; } \
+        || _icb="$_icb $_st-not-closed($(head -c 300 "$WORK/cb-$(basename "$RB")-cbo-$_st.err" | tr '\n' ' '))"
+    done
+    [ -z "$_icb" ] \
+      && ok "T-INIT-CB-BOUNDARY DONE on dispatched review, commit-review and adhoc rows matches the baseline bridge (status, stdout, stderr, row, ordered events, callback contents, broker reconcile, notification, usage, lock release) and starts no initiative process" \
+      || bad "T-INIT-CB-BOUNDARY off-path:$_icb"
+    # On the verdict path with the hook (a) unavailable, (b) exiting 1, (c) stalled past its 3 s box,
+    # (d) blocked on a held writer lock: the callback is the baseline's, plus exactly ONE stderr WARN
+    # (and its durable event), and the record gains no attempt. (e) the broker DEFERS terminalization
+    # (reconcile exit 5 → TERMINALIZE_DEFERRED): the callback is the baseline's and the verdict is
+    # still captured once, after the deferred result.
+    _icb=""
+    mkdir -p "$RB/.dev/initiatives/.lock"
+    for _c in a b c d e; do
+      run_in_pane "$DSB:0.0" "cbf-$_c-rec" "( cd $RB && $PENV FORGE_INITIATIVE_MODE=enforce $BRIDGE initiative start --slug cbf-$_c --kind fix --title F$_c >/dev/null 2>&1 )"
+      cbrow "$RA" "$BB" "cbf-$_c" fix-qa; cbrow "$RB" "$BRIDGE" "cbf-$_c" fix-qa
+      mkdir -p "$RA/.dev/qa/cbf-$_c" "$RB/.dev/qa/cbf-$_c"; sleep 1.1
+      printf 'verdict: PASS\n' | tee "$RA/.dev/qa/cbf-$_c/fix-manifest.yaml" > "$RB/.dev/qa/cbf-$_c/fix-manifest.yaml"
+      _xe=""; [ "$_c" = e ] && _xe="FORGE_BROKER_RECONCILE_RC=5"
+      cbcall "$RA" "$BB" "cbf-$_c" fix-qa DONE "" "$_xe"
+      case "$_c" in
+        a) cbcall "$RB" "$BRIDGE" cbf-a fix-qa DONE "$WORK/absent/forge_initiative.py" ;;
+        b) cbcall "$RB" "$BRIDGE" cbf-b fix-qa DONE "$WORK/init-exit1.py" ;;
+        c) cbcall "$RB" "$BRIDGE" cbf-c fix-qa DONE "$WORK/init-stall.py" ;;
+        d) python3 -c 'import fcntl,sys,time; f=open(sys.argv[1],"a"); fcntl.flock(f,fcntl.LOCK_EX); open(sys.argv[2],"w").close(); time.sleep(12)' \
+             "$RB/.dev/initiatives/.lock/cbf-d.lock" "$WORK/cbf-d.held" & _ilockpid=$!
+           for _w in 1 2 3 4 5 6 7 8 9 10; do [ -f "$WORK/cbf-d.held" ] && break; sleep 0.2; done
+           cbcall "$RB" "$BRIDGE" cbf-d fix-qa DONE ""
+           kill "$_ilockpid" 2>/dev/null; wait "$_ilockpid" 2>/dev/null ;;
+        e) cbcall "$RB" "$BRIDGE" cbf-e fix-qa DONE "" "$_xe" ;;
+      esac
+    done
+    for _c in a b c d e; do
+      _rb="cb-$(basename "$RB")-cbf-$_c"; _na="$(python3 -c 'import sys,yaml; print(len(yaml.safe_load(open(sys.argv[1])).get("attempts") or []))' "$RB/.dev/initiatives/cbf-$_c.yml" 2>/dev/null)"
+      cbsame "cbf-$_c" "hook-$_c"
+      { [ "$(rc_of "$_rb")" = 0 ] && ! grep -q 'response: null' "$RB/.dev/proposals/cbf-$_c/forge-log.yml"; } || _icb="$_icb hook-$_c-not-closed"
+      ! grep -q 'initiative' "$WORK/cb-$(basename "$RA")-cbf-$_c.events" || _icb="$_icb base-$_c-warned"
+      if [ "$_c" = e ]; then
+        grep -q 'TERMINALIZE_DEFERRED' "$WORK/$_rb.out" || _icb="$_icb deferred-not-reported"
+        [ "$(grep -c '^WARN' "$WORK/$_rb.err")" = 0 ] && [ "$_na" = 1 ] && [ "$(grep -c '^INITIATIVE: captured cbf-e verdict PASS' "$WORK/$_rb.err")" = 1 ] \
+          || _icb="$_icb deferred-capture(warn=$(grep -c '^WARN' "$WORK/$_rb.err") attempts=$_na)"
+        continue
+      fi
+      [ "$(grep -c '^WARN: initiative verdict for cbf-'"$_c"'/fix-qa attempt ' "$WORK/$_rb.err")" = 1 ] && [ "$(grep -c '^WARN' "$WORK/$_rb.err")" = 1 ] \
+        || _icb="$_icb hook-$_c-stderr-warns[$(tr '\n' ' ' < "$WORK/$_rb.err" | head -c 200)]"
+      [ "$(grep -c "^WARN: pipeline=cbf-$_c stage=fix-qa reason=initiative-capture-" "$WORK/$_rb.events")" = 1 ] \
+        || _icb="$_icb hook-$_c-warn-events($(grep 'initiative' "$WORK/$_rb.events" | tr '\n' ' '))"
+      [ "$_na" = 0 ] || _icb="$_icb hook-$_c-attempt-written($_na)"
+    done
+    # The stall is cut at its 3 s box: the callback takes at most ~4 s longer than the baseline's.
+    [ $(( $(cat "$WORK/cb-$(basename "$RB")-cbf-c.secs") - $(cat "$WORK/cb-$(basename "$RA")-cbf-c.secs") )) -le 4 ] \
+      || _icb="$_icb hook-c-not-bounded($(cat "$WORK/cb-$(basename "$RB")-cbf-c.secs")s vs $(cat "$WORK/cb-$(basename "$RA")-cbf-c.secs")s)"
+    [ -z "$_icb" ] \
+      && ok "T-INIT-CB-BOUNDARY a fix-qa DONE with the hook unavailable, exiting 1, stalled (cut at 3 s) or lock-blocked matches the baseline callback with exactly one stderr WARN and no attempt; a deferred broker result still matches and captures once" \
+      || bad "T-INIT-CB-BOUNDARY failing hook:$_icb"
+    # ── T-INIT-UNCHANGED-BASELINE (§9.2; Round 4 F11, round 5 B8): every unchanged path against the
+    # ARCHIVED BASELINE bridge, case by case, with the status, stdout and the relevant row/context:
+    #   previews (registered and invented stage, --dry-run): no slug log, no event, no record written;
+    #   direct log and log-response of a registered stage, plan-less and with a build plan;
+    #   in-process dispatch of a registered stage with no plan, with a plan and with the record lock HELD;
+    #   a late response on an unrelated slug while another pipeline is active (row + context);
+    #   a log-response whose update_context FAILS (context read-only; row + context). ───────────────
+    _icb=""
+    cbx(){ local root="$1" br="$2" tag="$3"; shift 3
+      run_in_pane "$(sess_of "$root"):0.0" "$tag-$(basename "$root")" "( cd $root && $PENV FORGE_INITIATIVE_MODE=enforce $br $* >$WORK/$tag-$(basename "$root").out 2>$WORK/$tag-$(basename "$root").err; r=\$?; echo; exit \$r )"; }
+    cbxsame(){ local tag="$1" label="$2"
+      [ "$(rc_of "$tag-$(basename "$RA")")" = "$(rc_of "$tag-$(basename "$RB")")" ] || _icb="$_icb $label-rc($(rc_of "$tag-$(basename "$RA")")/$(rc_of "$tag-$(basename "$RB")"))"
+      [ "$(cbn "$WORK/$tag-$(basename "$RA").out")" = "$(cbn "$WORK/$tag-$(basename "$RB").out")" ] \
+        || _icb="$_icb $label-stdout[$(diff <(cbn "$WORK/$tag-$(basename "$RA").out") <(cbn "$WORK/$tag-$(basename "$RB").out") | head -4 | tr '\n' ' ')]"; }
+    cbxrow(){ [ "$(cbn "$RA/.dev/proposals/$1/forge-log.yml")" = "$(cbn "$RB/.dev/proposals/$1/forge-log.yml")" ] || _icb="$_icb $2-row"; }
+    cbxctx(){ [ "$(cbn "$RA/.dev/forge-context.$DSA.yml" | grep -v updated_at)" = "$(cbn "$RB/.dev/forge-context.$DSB.yml" | grep -v updated_at)" ] || _icb="$_icb $1-context"; }
+    both(){ for _r in "$RA:$BB" "$RB:$BRIDGE"; do cbx "${_r%%:*}" "${_r#*:}" "$@"; done; }
+    # previews
+    : > "$RA/.dev/forge-tmp/orchestrator-events.log"; : > "$RB/.dev/forge-tmp/orchestrator-events.log"
+    both ipv-reg dispatch --slug cbu-pv1 --stage review --worker claude-opus --dry-run
+    both ipv-inv dispatch --slug cbu-pv2 --stage invented --worker codex-b --dry-run
+    cbxsame ipv-reg preview-registered; cbxsame ipv-inv preview-invented
+    for _p in cbu-pv1 cbu-pv2; do
+      [ ! -e "$RB/.dev/proposals/$_p/forge-log.yml" ] && [ ! -e "$RB/.dev/initiatives/$_p.yml" ] || _icb="$_icb preview-$_p-wrote"
+    done
+    { [ "$(cbn "$RA/.dev/forge-tmp/orchestrator-events.log")" = "$(cbn "$RB/.dev/forge-tmp/orchestrator-events.log")" ] \
+      && ! grep -q initiative "$RB/.dev/forge-tmp/orchestrator-events.log"; } \
+      || _icb="$_icb preview-events[$(diff <(cbn "$RA/.dev/forge-tmp/orchestrator-events.log") <(cbn "$RB/.dev/forge-tmp/orchestrator-events.log") | head -4 | tr '\n' ' ')]"
+    [ ! -s "$WORK/ipv-inv-$(basename "$RB").err" ] || _icb="$_icb preview-stderr"
+    # direct log / log-response, plan-less and planned (the plan exists in the patched root only)
+    run_in_pane "$DSB:0.0" cbu-lp-rec "( cd $RB && $PENV FORGE_INITIATIVE_MODE=enforce $BRIDGE initiative start --slug cbu-lp2 --kind build --title B >/dev/null 2>&1 )"
+    for _v in cbu-lp1 cbu-lp2; do
+      both "ilg-$_v" log --slug $_v --stage review --from claude --to claude-opus --prompt p
+      both "ilgr-$_v" log-response --slug $_v --to claude-opus --stage review --response "FORGE_DONE:_review"
+      cbxsame "ilg-$_v" "log-$_v"; cbxsame "ilgr-$_v" "log-response-$_v"; cbxrow "$_v" "log-$_v"
+    done
+    # in-process dispatch: no plan, a plan, the record lock held (a WARN, nothing else differs)
+    run_in_pane "$DSB:0.0" cbu-d2-rec "( cd $RB && $PENV FORGE_INITIATIVE_MODE=enforce $BRIDGE initiative start --slug cbu-d2 --kind build --title D2 >/dev/null 2>&1 )"
+    for _v in cbu-d1 cbu-d2 cbu-d3; do
+      if [ "$_v" = cbu-d3 ]; then
+        mkdir -p "$RB/.dev/initiatives/.lock"
+        python3 -c 'import fcntl,sys,time; f=open(sys.argv[1],"a"); fcntl.flock(f,fcntl.LOCK_EX); open(sys.argv[2],"w").close(); time.sleep(6)' \
+          "$RB/.dev/initiatives/.lock/$_v.lock" "$WORK/$_v.held" & _ilockpid=$!
+        for _w in 1 2 3 4 5 6 7 8 9 10; do [ -f "$WORK/$_v.held" ] && break; sleep 0.2; done
+      fi
+      both "ibd-$_v" dispatch --slug $_v --stage review --worker claude-opus
+      [ "$_v" = cbu-d3 ] && { kill "$_ilockpid" 2>/dev/null; wait "$_ilockpid" 2>/dev/null; }
+      cbxsame "ibd-$_v" "in-process-dispatch-$_v"; cbxrow "$_v" "in-process-dispatch-$_v"
+      [ "$(rc_of "ibd-$_v-$(basename "$RB")")" = 0 ] || _icb="$_icb in-process-dispatch-$_v-failed"
+      cbcall "$RA" "$BB" "$_v" review DONE ""; cbcall "$RB" "$BRIDGE" "$_v" review DONE ""
+    done
+    grep -q 'WARN: initiative scaffold for cbu-d3 not written' "$WORK/ibd-cbu-d3-$(basename "$RB").err" || _icb="$_icb held-lock-no-WARN"
+    # a late response on an unrelated slug while another pipeline is active
+    both ilc set-context --slug cbu-ctx
+    both ill log --slug cbu-late --stage commit-review --from claude --to claude-opus --prompt p
+    both ilr log-response --slug cbu-late --to claude-opus --stage commit-review --response "FORGE_DONE:_commit-review"
+    cbxsame ilr late-unrelated-response; cbxrow cbu-late late-unrelated-response; cbxctx late-unrelated-response
+    # a log-response whose update_context fails
+    for _r in "$RA:$BB" "$RB:$BRIDGE"; do
+      _rt="${_r%%:*}"; _cf="$_rt/.dev/forge-context.$(sess_of "$_rt").yml"
+      cbx "$_rt" "${_r#*:}" ifl log --slug cbu-fail --stage commit-review --from claude --to claude-opus --prompt p
+      chmod 444 "$_cf"
+      cbx "$_rt" "${_r#*:}" ifr log-response --slug cbu-fail --to claude-opus --stage commit-review --response "FORGE_DONE:_commit-review"
+      chmod 644 "$_cf"
+    done
+    cbxsame ifr update-context-failure; cbxrow cbu-fail update-context-failure; cbxctx update-context-failure
+    [ "$(rc_of "ifr-$(basename "$RA")")" != 0 ] || _icb="$_icb update-context-did-not-fail-at-baseline"
+    [ -z "$_icb" ] \
+      && ok "T-INIT-UNCHANGED-BASELINE previews (registered, invented: no writes or events), log and log-response (plan-less, planned), in-process dispatch (no plan, plan, held lock), a late unrelated response and a failing update_context match the baseline bridge (status, stdout, row, context)" \
+      || bad "T-INIT-UNCHANGED-BASELINE:$_icb"
+    unset -f cbx cbxsame cbxrow cbxctx both
+    # BLOCKED on fix-qa (last: an unresolved BLOCKED item refuses later dispatches) is not hooked.
+    _icb=""
+    cbrow "$RA" "$BB" cbo-blk fix-qa; cbrow "$RB" "$BRIDGE" cbo-blk fix-qa
+    cbcall "$RA" "$BB" cbo-blk fix-qa BLOCKED ""; : > "$PROBELOG"
+    cbcall "$RB" "$BRIDGE" cbo-blk fix-qa BLOCKED "$PROBE"
+    [ ! -s "$PROBELOG" ] || _icb="$_icb blocked-fix-qa-spawned"
+    cbsame cbo-blk blocked-fix-qa any
+    [ "$(rc_of "cb-$(basename "$RB")-cbo-blk")" = 0 ] || _icb="$_icb blocked-rc"
+    [ -z "$_icb" ] \
+      && ok "T-INIT-CB-BOUNDARY BLOCKED on fix-qa matches the baseline bridge and starts no initiative process" \
+      || bad "T-INIT-CB-BOUNDARY blocked:$_icb"
+    unset -f cbn cbrow cbcall cbsame sess_of
+    tmux kill-session -t "$DSA" 2>/dev/null; tmux kill-session -t "$DSB" 2>/dev/null
+  else
+    bad "T-INIT-CB-BOUNDARY no baseline bridge (the commit that added lib/forge_initiative.py was not found: '$_ibase')"
+  fi
+
+  # ── T-INIT-UNCHANGED (§9.2): log / log-response stdout and status with and without a record ────
+  _iuc=""
+  norm(){ sed -E 's/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z/<ts>/g; s/u-[a-z0-9]+/<slug>/g' "$1"; }
+  pb iu-b0 observe initiative start --slug u-build --kind build --title B
+  pbs iu-log0 observe log --slug u-plain --stage review --from claude --to claude-opus --prompt p
+  pbs iu-log1 observe log --slug u-build --stage review --from claude --to claude-opus --prompt p
+  pbs iu-miss observe log --slug u-plain --stage review --from claude
+  [ "$(rc_of iu-log0)" = 0 ] && [ "$(rc_of iu-log1)" = 0 ] && [ "$(rc_of iu-miss)" = 1 ] || _iuc="$_iuc log-rc"
+  [ "$(norm "$WORK/iu-log0.out")" = "$(norm "$WORK/iu-log1.out")" ] || _iuc="$_iuc log-stdout"
+  grep -q 'ERROR: Missing required flags.' "$WORK/iu-miss.out" || _iuc="$_iuc missing-args-stdout"
+  rm -f "$PR_/.dev/initiatives/u-plain.yml"                  # the plan-less slug stays plan-less
+  pb iu-adhoc observe initiative start --slug u-adhoc --kind adhoc --title Ad --end-result E --task t1=One --step s2=Two:adhoc
+  pbs iu-log2 observe log --slug u-adhoc --stage adhoc --from claude --to codex-b --prompt p
+  pbs iu-r0 observe log-response --slug u-plain --to claude-opus --stage review --response "FORGE_DONE:_review"
+  pbs iu-r1 observe log-response --slug u-build --to claude-opus --stage review --response "FORGE_DONE:_review"
+  pbs iu-r2 observe log-response --slug u-adhoc --to codex-b --stage adhoc --response "FORGE_DONE:_adhoc"
+  [ "$(rc_of iu-r0)" = "$(rc_of iu-r1)" ] && [ "$(rc_of iu-r0)" = "$(rc_of iu-r2)" ] || _iuc="$_iuc response-rc"
+  [ "$(norm "$WORK/iu-r0.out" | sed 's/stage=review/stage=X/; s/to=claude-opus/to=X/')" = "$(norm "$WORK/iu-r2.out" | sed 's/stage=adhoc/stage=X/; s/to=codex-b/to=X/; s/FORGE_DONE:_adhoc/FORGE_DONE:_review/')" ] || _iuc="$_iuc response-stdout"
+  [ "$(norm "$WORK/iu-r0.out")" = "$(norm "$WORK/iu-r1.out")" ] || _iuc="$_iuc response-stdout-build"
+  grep -q 'INITIATIVE: next step of u-adhoc is t1' "$WORK/iu-r2.err" || _iuc="$_iuc no-nudge-on-stderr"
+  ! grep -q 'INITIATIVE' "$WORK/iu-r2.out" || _iuc="$_iuc nudge-on-stdout"
+  mkdir -p "$WORK/failing-lib"; printf 'import sys\nprint("HOOK STDOUT NOISE")\nsys.exit(9)\n' > "$WORK/failing-lib/lib.py"
+  pbs iu-log3 observe log --slug u-plain2 --stage review --from claude --to claude-opus --prompt p
+  run_in_pane "$DS:0.0" iu-r3 "( cd $PR_ && $PENV FORGE_INITIATIVE_LIB=$WORK/failing-lib/lib.py $BRIDGE log-response --slug u-plain2 --to claude-opus --stage review --response FORGE_DONE:_review >$WORK/iu-r3.out 2>$WORK/iu-r3.err )"
+  [ "$(rc_of iu-r3)" = "$(rc_of iu-r0)" ] || _iuc="$_iuc forced-fail-rc"
+  ! grep -q 'HOOK STDOUT NOISE' "$WORK/iu-r3.out" || _iuc="$_iuc forced-fail-stdout"
+  [ "$(norm "$WORK/iu-r3.out")" = "$(norm "$WORK/iu-r0.out")" ] || _iuc="$_iuc forced-fail-stdout-shape"
+  [ -z "$_iuc" ] \
+    && ok "T-INIT-UNCHANGED log and log-response stdout/status are identical plan-less, build, adhoc (nudge on stderr) and with the hook forced to fail" \
+    || bad "T-INIT-UNCHANGED:$_iuc | $(cat "$WORK/iu-r0.out" "$WORK/iu-r2.out" "$WORK/iu-r3.out" | tr '\n' ' ')"
+  # Late closure of an unrelated active pipeline still updates the context exactly as before.
+  pb iu-ctx observe set-context --slug u-plain
+  pbs iu-late observe log --slug u-late --stage review --from claude --to claude-opus --prompt p
+  pbs iu-late2 observe log-response --slug u-late --to claude-opus --stage review --response "FORGE_DONE:_review"
+  { [ "$(rc_of iu-late2)" = 0 ] && grep -q 'last_stage_completed: review' "$PR_/.dev/forge-context.$DS.yml"; } \
+    && ok "T-INIT-UNCHANGED the update_context hook still records a late closure (its status is the command's status)" \
+    || bad "T-INIT-UNCHANGED late closure $(cat "$PR_/.dev/forge-context.$DS.yml" | tr '\n' ' ')"
+
+  # ── T-INIT-PROVIDER-TICKS (§9.2, Round 4 F11): both provider lanes' coding prompt, rendered by the
+  # bridge for a Claude (claude-sonnet) and a Codex (codex-b) worker, carries the tick commands and the
+  # "continue the stage" instruction; the commands AS RENDERED, run from that worker's pane, never block:
+  # missing record and an invalid task id exit 0 with a WARN; a resumed run re-declares the same ids as a
+  # no-op and keeps its ticks. The fix-code prompt's commands exit 0 with a WARN on a missing record.
+  _ipt=""
+  for _lane in "2:claude-sonnet" "4:codex-b"; do   # coding is THROUGHPUT tier (Hard Rule 22)
+    _pn="${_lane%%:*}"; _w="${_lane#*:}"; _sl="pt-$_w"
+    run_in_pane "$DS:0.0" "ipt-c-$_w" "( cd $PR_ && $PENV $BRIDGE constraints init --slug $_sl >/dev/null 2>&1 )"   # coding renders the ledger
+    run_in_pane "$DS:0.0" "ipt-r-$_w" "( cd $PR_ && $PENV FORGE_PROMPTS_DIR=$ROOT/prompts FORGE_INITIATIVE_MODE=enforce $BRIDGE dispatch --slug $_sl --stage coding --worker $_w --dry-run >$WORK/ipt-$_w.prompt 2>$WORK/ipt-$_w.prompt.err; echo )"
+    grep -q 'safe to ignore: continue the stage' "$WORK/ipt-$_w.prompt" || _ipt="$_ipt $_w-no-continue-instruction[$(head -c 300 $WORK/ipt-$_w.prompt.err | tr "\n" " ")]"
+    grep '^ *~/bin/forge-bridge initiative task ' "$WORK/ipt-$_w.prompt" | sed -E "s#^ *~/bin/forge-bridge#$BRIDGE#; s#<group ([0-9]) title>#Group \1#g" > "$WORK/ipt-$_w.cmds"
+    [ "$(grep -c "initiative task set --slug $_sl --step coding" "$WORK/ipt-$_w.cmds")" = 1 ] \
+      && [ "$(grep -c "initiative task done --slug $_sl --step coding --task g<n>" "$WORK/ipt-$_w.cmds")" = 1 ] || _ipt="$_ipt $_w-rendered-commands"
+    sed -n 1p "$WORK/ipt-$_w.cmds" > "$WORK/ipt-$_w.set"
+    _done(){ sed -n 2p "$WORK/ipt-$_w.cmds" | sed "s/g<n>/$1/" > "$WORK/ipt-$_w.done-$1"; }
+    _done g1; _done g2; _done g9
+    wrun(){ run_in_pane "$DS:0.$_pn" "$1" "( cd $PR_ && FORGE_WATCH_TRIGGER=0 bash $2 >$WORK/$1.out 2>$WORK/$1.err )"
+      [ "$(rc_of "$1")" = 0 ] || _ipt="$_ipt $1-rc=$(rc_of "$1")"; }
+    # missing record
+    wrun "ipt-m1-$_w" "$WORK/ipt-$_w.set"; wrun "ipt-m2-$_w" "$WORK/ipt-$_w.done-g1"
+    grep -q '^WARN' "$WORK/ipt-m1-$_w.err" && grep -q '^WARN' "$WORK/ipt-m2-$_w.err" || _ipt="$_ipt $_w-missing-no-warn"
+    # a real run: the coding row to this worker scaffolds the build record with its coding step
+    run_in_pane "$DS:0.0" "ipt-l-$_w" "( cd $PR_ && $PENV FORGE_INITIATIVE_MODE=enforce $BRIDGE log --slug $_sl --stage coding --from claude --to $_w --prompt p >/dev/null 2>&1 )"
+    wrun "ipt-s1-$_w" "$WORK/ipt-$_w.set"; wrun "ipt-d1-$_w" "$WORK/ipt-$_w.done-g1"
+    wrun "ipt-d9-$_w" "$WORK/ipt-$_w.done-g9"
+    grep -q '^WARN' "$WORK/ipt-d9-$_w.err" || _ipt="$_ipt $_w-invalid-id-no-warn"
+    [ ! -s "$WORK/ipt-s1-$_w.err" ] && [ ! -s "$WORK/ipt-d1-$_w.err" ] || _ipt="$_ipt $_w-succeeding-command-warned($(cat "$WORK/ipt-s1-$_w.err" "$WORK/ipt-d1-$_w.err" | tr '\n' ' '))"
+    # Round 5 B8: a REAL resume. The stage is closed by its worker, the plan is taken over by another
+    # orchestrator session with the printed `initiative resume`, the stage is re-dispatched from there,
+    # and the worker's re-run re-declares the same ids (a no-op) and ticks the next group; then the
+    # worker closes the re-run, the stage action that follows the ticks.
+    pclose "$_pn" "$_sl" coding "$_w" d
+    run_in_pane "$DS2:0.0" "ipt-rs-$_w" "( cd $PR_ && $PENV FORGE_INITIATIVE_MODE=enforce $BRIDGE initiative resume --slug $_sl )"
+    run_in_pane "$DS2:0.0" "ipt-l2-$_w" "( cd $PR_ && $PENV FORGE_INITIATIVE_MODE=enforce $BRIDGE log --slug $_sl --stage coding --from claude --to $_w --prompt p >/dev/null 2>&1 )"
+    [ "$(rc_of "ipt-rs-$_w")" = 0 ] && [ "$(rc_of "ipt-l2-$_w")" = 0 ] || _ipt="$_ipt $_w-resume(rc=$(rc_of "ipt-rs-$_w")/$(rc_of "ipt-l2-$_w"): $(out_of "ipt-rs-$_w" | tr '\n' ' '))"
+    [ "$(pfield "$_sl" 'd["run"]["owners"][-1]["session"]')" = "$DS2" ] || _ipt="$_ipt $_w-not-taken-over"
+    wrun "ipt-s2-$_w" "$WORK/ipt-$_w.set"; wrun "ipt-d2-$_w" "$WORK/ipt-$_w.done-g2"
+    [ ! -s "$WORK/ipt-s2-$_w.err" ] && [ ! -s "$WORK/ipt-d2-$_w.err" ] || _ipt="$_ipt $_w-resumed-command-warned"
+    run_in_pane "$DS2:0.$_pn" "ipt-cb-$_w" "( cd $PR_ && FORGE_WATCH_TRIGGER=0 $BRIDGE callback --slug $_sl --stage coding --status DONE --worker $_w --message d --quiet )"
+    [ "$(rc_of "ipt-cb-$_w")" = 0 ] || _ipt="$_ipt $_w-stage-action-after-ticks(rc=$(rc_of "ipt-cb-$_w"))"
+    [ "$(pfield "$_sl" '[(t["id"], t.get("done_at") is not None) for s in d["steps"] if s["id"] == "coding" for t in s.get("tasks", [])]')" = "[('g1', True), ('g2', True)]" ] \
+      || _ipt="$_ipt $_w-ticks($(pfield "$_sl" '[s.get("tasks") for s in d["steps"] if s["id"] == "coding"]'))"
+  done
+  # fix-code cannot be previewed without fix-route provenance; its commands come from the shipped prompt.
+  sed 's/{slug}/pt-fix/g' "$ROOT/prompts/fix-code.txt" > "$WORK/ipt-fix.prompt"
+  grep -q 'safe to ignore: continue the stage' "$WORK/ipt-fix.prompt" || _ipt="$_ipt fix-code-no-continue-instruction"
+  grep '^ *~/bin/forge-bridge initiative task ' "$WORK/ipt-fix.prompt" | sed -E "s#^ *~/bin/forge-bridge#$BRIDGE#; s#<group ([0-9]) title>#Group \1#g; s#g<n>#g1#" > "$WORK/ipt-fix.cmds"
+  [ "$(wc -l < "$WORK/ipt-fix.cmds" | tr -d ' ')" = 2 ] || _ipt="$_ipt fix-code-rendered-commands"
+  _pn=4; wrun ipt-fx-run "$WORK/ipt-fix.cmds"
+  grep -q '^WARN' "$WORK/ipt-fx-run.err" || _ipt="$_ipt fix-code-missing-no-warn"
+  # Round 5 B8: a FAILED tick from the rendered fix-code command — a real fix record, an undeclared group
+  # id, from a worker pane — is exit 0 with exactly one WARN (a fix-code row needs fix-route provenance,
+  # so the succeeding tick is the coding lane's above).
+  run_in_pane "$DS:0.0" ipt-fx-rec "( cd $PR_ && $PENV FORGE_INITIATIVE_MODE=enforce $BRIDGE initiative start --slug pt-fix --kind fix --title Fix >/dev/null 2>&1 )"
+  sed -n 2p "$WORK/ipt-fix.cmds" | sed 's/--task g1/--task g9/' > "$WORK/ipt-fix.bad"
+  _pn=4; wrun ipt-fx-bad "$WORK/ipt-fix.bad"
+  [ "$(grep -c '^WARN' "$WORK/ipt-fx-bad.err")" = 1 ] || _ipt="$_ipt fix-code-failed-tick($(tr '\n' ' ' < "$WORK/ipt-fx-bad.err"))"
+  [ -z "$_ipt" ] \
+    && ok "T-INIT-PROVIDER-TICKS both lanes' rendered coding prompt ticks never block (missing record, invalid id: exit 0 + WARN), succeed silently on a real record and after a real resume, and the worker's stage callback follows; fix-code's declared tick succeeds and its failed tick is one WARN" \
+    || bad "T-INIT-PROVIDER-TICKS:$_ipt"
+  unset -f wrun _done
+
+  unset -f pb pbs pclose pfield norm
+  tmux kill-session -t "$DS" 2>/dev/null; tmux kill-session -t "$DS2" 2>/dev/null
+else
+  echo "  (skip: tmux unavailable — cc-initiative-progress-bar CG4)"
 fi
 
 echo
