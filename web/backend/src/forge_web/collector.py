@@ -54,6 +54,7 @@ from .models import (
     ProjectsView,
 )
 from . import directories as directories_lib
+from . import initiative as initiative_lib
 from . import ephemeral as ephemeral_lib
 from . import orchestrator
 from . import projects as projects_lib
@@ -764,6 +765,20 @@ class Collector:
             now=projection_now,
         )
 
+        # cc-initiative-progress-bar S7: the session's explicit selection, its record and the
+        # selected slug's own log, read directly every tick (no rotation lag). Never a fallback to
+        # another slug; any failure is None plus the reason on the most specific source row (C6).
+        try:
+            initiative_read = initiative_lib.collect(session.root, session, facts)
+        except Exception as exc:                          # noqa: BLE001 - fail closed, never take the card down
+            failed = readers.ReadResult("", "malformed", "initiative projection failed: %s" % str(exc)[:160])
+            initiative_read = initiative_lib.InitiativeRead(failed, failed, failed)
+        init_slug = initiative_read.slug or "(none selected)"
+        note("initiative-selection", ".dev/initiatives/selection.%s.yml" % session.name, initiative_read.selection)
+        note("initiative", ".dev/initiatives/%s.yml" % init_slug, initiative_read.record)
+        note("initiative-log", ".dev/proposals/%s/forge-log.yml (initiative)" % init_slug, initiative_read.log)
+        initiative = initiative_read.progress
+
         objective, objective_source = (None, None)
         if active_slug:
             objective, objective_source = readers.objective_excerpt(session.root, active_slug)
@@ -841,7 +856,7 @@ class Collector:
             identity=identity, objective_excerpt=objective, objective_source=objective_source,
             stage=facts, attention_count=sum(1 for r in rows if not r.acked and r.row_class == "hot"), open_ask_count=sum(1 for a in asks if a.actionable),
             board_items=rows, sources=statuses,
-            partial_startup=not session.has_dev,
+            partial_startup=not session.has_dev, initiative=initiative,
         )
         # Orchestrator view (plan Step 7): built AFTER asks, rows, stage facts and the feed so it
         # can only cite what this tick already validated. Fail-closed to an "unavailable" view:
@@ -887,7 +902,7 @@ class Collector:
             feed_backlog=state.cursor.backlog, feed_backlog_detail=state.cursor.backlog_detail,
             responses=responses, sources=statuses,
             callbacks=facts.parked, ack_scope=scope, ack_scopes=scopes,
-            orchestrator=orch_view,
+            orchestrator=orch_view, initiative=initiative,
         )
         return identity, card, detail, scope, source_map
 

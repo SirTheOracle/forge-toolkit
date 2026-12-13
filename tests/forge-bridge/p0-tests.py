@@ -1522,8 +1522,18 @@ probe(){ return 1; }
         (prompts/'adhoc.txt').write_text('Fixture {{slug}} {{stage}} {{worker}}\n')
         # The deliberately refusing broker stops NEW delivery after supersede has
         # done its durable work. No external provider is started by this test.
+        # S18 (cc-initiative-progress-bar, Round 4 F9): the fixture writes the plan its ad hoc row needs,
+        # as Hard Rule 25 does, and the dispatch runs under the bridge default (enforce), never observe.
+        # Both run as the orchestrator does, from pane 0 of the session, so the row carries the host
+        # incarnation the plan's owner pair names (a host-less caller writes an unowned row; S15 req. 5).
+        pane=self.assert_ok(self.run_cmd(['tmux','display-message','-p','-t',self.name+':0.0','#{pane_id}'])).strip()
+        host={'TMUX':self.socket+',1,0','TMUX_PANE':pane}
+        rc,out=self.cli('initiative','start','--kind','adhoc','--slug','s1','--title','T15 fixture','--end-result','T15 fixture',
+            '--step','t1=supersede the coding row:adhoc',env=host)
+        self.assertEqual(rc,0,out)
         rc,out=self.cli('dispatch','--slug','s1','--stage','adhoc','--worker','codex-b',
-            '--supersede',env={'FORGE_PROMPTS_DIR':str(prompts),'FORGE_BROKER_BIN':'/usr/bin/false'})
+            '--supersede',env={'FORGE_PROMPTS_DIR':str(prompts),'FORGE_BROKER_BIN':'/usr/bin/false',**host})
+        self.assertNotIn('INITIATIVE_PLAN_MISSING',out)
         self.assertNotEqual(rc,0,out)
         self.assertNotRegex(out,'unknown option|unexpected operand|requires a value')
         self.assertIn('FORGE_SUPERSEDED',log.read_text())

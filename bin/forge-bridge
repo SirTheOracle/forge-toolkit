@@ -3907,6 +3907,15 @@ cmd_log() {
     session="$(_resolve_session)"
     [ -z "$session" ] && session="unknown"
 
+    # cc-initiative-progress-bar S15: an ad hoc row (stage neither registered nor operational) needs
+    # a current, applicable plan for the row's OWN (session, incarnation). Before the first write;
+    # DIRECT rows only — the in-process call from cmd_dispatch was already checked there, after its
+    # --dry-run return.
+    if [ "$_inproc" != 1 ]; then
+        _initiative_plan_check "$slug" "$stage" "$(_resolve_project_root "" 2>/dev/null || pwd -P)" \
+            "$session" "${ID_host_incarnation:-}" || return $?
+    fi
+
     _orchestrator_admission || return 1
     if [ "${FORGE_ASSETS_REQUIRED:-0}" = 1 ] && [ "$(canonical_pane_name "$to")" = claude ]; then
         case "$stage" in
@@ -3968,6 +3977,11 @@ EOF
     incarnation: $incarnation
     response: null
 EOF
+
+    # cc-initiative-progress-bar S4: scaffold the initiative record at row birth. AFTER both appends,
+    # best-effort, stderr only, bounded 1 s lock inside the library: this command's exit code and
+    # its one stdout line below are unchanged whatever happens there.
+    _initiative_scaffold "$slug" "$stage" "$session" "$incarnation" "$ts" "$from" "$to" "$delivery_id"
 
     echo "Logged: $from → $to | $slug/$stage | $ts (session=$session)"
 }
@@ -5028,6 +5042,13 @@ PYEOF
         _emit_event ERROR "$slug" "stage=$target_stage_resolved reason=log-response-patch-failed rc=$_patch_rc to=$target_to"
         return 1
     fi
+    # cc-initiative-progress-bar S17 (round 5 B1): the exact row just closed — its log index and
+    # anchor fingerprint, read NOW, at close — for the verdict capture below. fix-qa stages only.
+    local _init_row="" _init_why=""
+    case "$target_stage_resolved" in
+        fix-qa|fix-qa-retry) _initiative_identify _init_row _init_why "$(_resolve_project_root "" 2>/dev/null)" \
+            "$slug" "$target_stage_resolved" "$target_ts" "" "" "" ;;
+    esac
 
     # D2 (orphan-log-entries): >1 pending matched the filter; we closed the most
     # recent (candidates[-1]) and left the older duplicate(s) OPEN. Emit a loud
@@ -5092,9 +5113,15 @@ PY
     fi
 
     # Hook 2: auto-update forge-context.yml using the resolved entry.
+    local _ctx_rc=0
     if [ -n "$target_stage_resolved" ] && [ -n "$status" ]; then
         update_context "$slug" "$target_stage_resolved" "$status" "$target_to"
+        _ctx_rc=$?
     fi
+    # cc-initiative-progress-bar S17: best-effort trailing hook (verdict capture, ad hoc nudge).
+    # stderr only; it can never change this command's stdout or its return status.
+    _initiative_after_response "$slug" "$target_stage_resolved" "$target_ts" "${_init_row:-}" "${_init_why:-}" || true
+    return $_ctx_rc
 }
 
 cmd_history() {
@@ -6413,6 +6440,11 @@ PY
         return 0
     fi
 
+    # cc-initiative-progress-bar S15: ad hoc work needs a plan step. AFTER the --dry-run return (a
+    # preview never fails or emits) and BEFORE the infra-lock guard and every mutation.
+    # The identity is the pair the in-process cmd_log will write into the row (the host session).
+    _initiative_plan_check "$slug" "$stage" "$project_root" "$(_resolve_session)" "${ID_host_incarnation:-}" || return $?
+
     # --- Infra-lock ownership guard (SKILL Hard Rule 23, enforcement half) ---
     # Every stage whose stage_capabilities class is `commit` or `live-qa` touches the
     # ONE shared infra stack (fixed-port services AND one shared Postgres test
@@ -7313,6 +7345,11 @@ EOF
     # Best-effort worker lock (fail-OPEN): a timeout must not fail DONE/ERROR/BLOCKED.
     trap _hygiene_release_all RETURN
     local _cb_worker_locked=0 _cb_invalidated=0
+    # cc-initiative-progress-bar S17 (round 5 B5): on the fix-QA DONE path ONLY, keep the caller's real
+    # stderr on fd 19 before the worker-lock helpers' redirects (which leave fd 2 closed after the
+    # release, pre-existing); the verdict capture alone writes its one WARN there.
+    local _cb_init=0 _init_row="" _init_why=""
+    case "$status:$stage" in DONE:fix-qa|DONE:fix-qa-retry) _cb_init=1; exec 19>&2 ;; esac
     if _hygiene_worker_ok "$worker_canonical" && _worker_lock "$worker_canonical" 2>/dev/null; then
         _cb_worker_locked=1
         _hygiene_write "$project_root" observe-pending "$worker_canonical" \
@@ -7418,6 +7455,10 @@ EOF
                 _lifecycle_unlock
                 return 1
             fi
+            # cc-initiative-progress-bar S17 (round 5 B1): the exact row just closed, read at close
+            # under the lifecycle lock (bounded 2 s, fix-QA DONE only): index + fingerprint.
+            [ "$_cb_init" = 1 ] && _initiative_identify _init_row _init_why "$project_root" "$slug" "$stage" \
+                "$selected_pending_timestamp" "$cb_session" "$cb_incarnation" "${pending_delivery_id:-}" 2>/dev/null
             # Close succeeded → publish the terminal callback atomically.
             if ! { printf '%s\n' "$cb_body" > "$cb_tmp" && mv -f "$cb_tmp" "$cb_file"; }; then
                 rm -f "$cb_tmp"
@@ -7533,6 +7574,17 @@ PY
     fi
 
     _render_status_file
+
+    # cc-initiative-progress-bar S17 (R3, F8): workers close fix-qa / fix-qa-retry rows HERE, never
+    # through cmd_log_response, so the verdict capture runs here too — on this successful DONE path
+    # only, after the close, broker terminalization, notification, usage and worker-lock release.
+    # The `case` decides before any process starts; every other status and stage starts nothing.
+    # Time-boxed and stderr-only inside the helper; `|| true`: stdout and status are unchanged.
+    if [ "$_cb_init" = 1 ]; then
+        _initiative_capture "$project_root" "$slug" "$stage" "$selected_pending_timestamp" "$_init_row" \
+            "${pending_delivery_id:-}" "$_init_why" 1>&19 2>&19 || true
+        exec 19>&-
+    fi
     echo "CALLBACK $status stage=$stage slug=$slug worker=$worker_canonical → $cb_file$cb_suffix"
 }
 
@@ -8623,6 +8675,220 @@ with open(tmp, "w") as f:
 os.replace(tmp, out)
 print(out)
 PY
+}
+
+# ---- Initiative records: the plan behind the Command Center progress bar ----
+# (cc-initiative-progress-bar S2-S4, S15, S17.) Every record rule lives in lib/forge_initiative.py;
+# these wrappers only resolve identity, the caller pane and the project root. The root is resolved
+# as cmd_constraints resolves it (walk-up) — deliberately NOT through the cwd guard, whose call
+# sites T-CWD-REFUSE counts. No log-row field is read here: row reading is the library's.
+# FORGE_INITIATIVE_LIB overrides the library path (tests force a failing hook with it).
+_initiative_lib() {
+    printf '%s' "${FORGE_INITIATIVE_LIB:-$(dirname "$(_forge_sibling_bin)")/../lib/forge_initiative.py}"
+}
+
+# "host" for the orchestrator pane or a caller with no pane; otherwise the canonical worker name
+# of the caller's pane (resolved exactly as cmd_callback resolves --worker); "unknown" if the pane
+# is not in the host session's window.
+_initiative_caller() {
+    local pane_id="${TMUX_PANE:-}" idx
+    if [ -z "$pane_id" ] || [ -z "${ID_host_session:-}" ]; then printf 'host'; return 0; fi
+    idx=$(tmux list-panes -t "$ID_host_session:$WINDOW" -F '#{pane_index} #{pane_id}' 2>/dev/null \
+        | awk -v pid="$pane_id" '$2==pid {print $1}')
+    if [ -z "$idx" ]; then printf 'unknown'
+    elif [ "$idx" = "$ORCH_IDX" ]; then printf 'host'
+    else pane_name "$idx"
+    fi
+}
+
+cmd_initiative() {
+    local sub="${1:-}"
+    case "$sub" in
+        start|resume|step|task|pr|pr-refresh|close|show|check) ;;
+        *) echo "Usage: forge-bridge initiative start|resume|step|task|pr|pr-refresh|close|show|check --slug <s> ... (see help)" >&2
+           return 1 ;;
+    esac
+    # `task set|done` is called by workers: it must never block a stage, so every refusal there is
+    # one WARN and exit 0 (S3).
+    if ! require_identity "initiative" host-session; then
+        [ "$sub" = task ] && { echo "WARN: initiative task: no session identity here; not recorded" >&2; return 0; }
+        return 1
+    fi
+    local pr; pr="$(_resolve_project_root "")"
+    if [ -z "$pr" ]; then
+        [ "$sub" = task ] && { echo "WARN: initiative task: no forge-project.yml above the current directory; not recorded" >&2; return 0; }
+        echo "ERROR: initiative requires a forge-project.yml. Walk-up from cwd failed." >&2
+        return 1
+    fi
+    local lib; lib="$(_initiative_lib)"
+    local -a base=(--root "$pr" --session "${ID_target_session:-}" --incarnation "${ID_target_incarnation:-}"
+                   --caller "$(_initiative_caller)")
+    if [ "$sub" = pr-refresh ]; then
+        _initiative_pr_refresh "$lib" "$@" "${base[@]}"
+        return $?
+    fi
+    if [ "$sub" = task ]; then
+        # Round 5 B8: a missing library, a crash or unwritable state on the worker path is ONE WARN and
+        # exit 0 (S3: a tick never blocks a stage). The library's own refusals are already one WARN.
+        [ -f "$lib" ] || { echo "WARN: initiative task: the initiative library is unavailable ($lib); not recorded" >&2; return 0; }
+        local _t_err _t_rc=0
+        _t_err="$(python3 "$lib" "${base[@]}" "$@" 2>&1 1>&3)" || _t_rc=$?
+        if [ "$_t_rc" -eq 0 ]; then
+            [ -n "$_t_err" ] && printf '%s\n' "$_t_err" >&2
+        else
+            echo "WARN: initiative task: not recorded (rc=$_t_rc: $(printf '%s' "$_t_err" | grep -v '^ *$' | tail -1 | cut -c1-200))" >&2
+        fi
+        return 0
+    fi 3>&1
+    python3 "$lib" "${base[@]}" "$@"
+}
+
+# S3 pr-refresh: one time-boxed `gh pr view` per RECORDED (repo, number); never discovery (no
+# `gh pr list`, no branch or title search). A failure or timeout is a WARN; the PR stays as recorded.
+_initiative_pr_refresh() {   # <lib> pr-refresh [--slug S] -- then the --root/--session/... base args
+    local lib="$1"; shift; shift
+    local slug=""
+    local -a base=()
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --slug) slug="$2"; shift 2 ;;
+            --root|--session|--incarnation|--caller) base+=("$1" "$2"); shift 2 ;;
+            *) shift ;;
+        esac
+    done
+    [ -n "$slug" ] || { echo "Usage: forge-bridge initiative pr-refresh --slug <s>" >&2; return 1; }
+    local pairs repo number json state run_id
+    # The first line is `run<TAB><run id>`: the run this refresh is for. Each result is written with
+    # --run-id, so the library discards it if a new run started while gh was being queried (R3).
+    pairs="$(python3 "$lib" "${base[@]}" pr-list --slug "$slug")" || return $?
+    run_id="$(printf '%s\n' "$pairs" | awk -F'\t' '$1=="run" {print $2; exit}')"
+    pairs="$(printf '%s\n' "$pairs" | awk -F'\t' '$1!="run"')"
+    [ -n "$pairs" ] || { echo "pr-refresh: no PR is recorded on $slug"; return 0; }
+    while IFS=$'\t' read -r repo number; do
+        [ -n "$repo" ] && [ -n "$number" ] || continue
+        json="$(_ev_timed 5 gh pr view "$number" --repo "$repo" --json state,url 2>/dev/null)" || {
+            echo "WARN: pr-refresh: gh pr view $number --repo $repo failed or timed out; $repo#$number left as recorded" >&2
+            continue
+        }
+        state="$(printf '%s' "$json" | python3 -c 'import json,sys
+try: print({"OPEN": "open", "MERGED": "merged", "CLOSED": "closed"}.get(str(json.load(sys.stdin).get("state", "")).upper(), ""))
+except Exception: print("")')"
+        [ -n "$state" ] || { echo "WARN: pr-refresh: no readable state for $repo#$number; left as recorded" >&2; continue; }
+        python3 "$lib" "${base[@]}" pr --slug "$slug" --repo "$repo" --number "$number" --state "$state" --run-id "$run_id"
+    done <<< "$pairs"
+    return 0
+}
+
+# S15: rc 0 = pass (or observe), 6 = enforce refusal, 1 = invalid FORGE_INITIATIVE_MODE (a typo is a
+# hard error, as for FORGE_CONSTRAINTS_MODE). Registered stages (config/orchestrator-assets.json) and
+# the operational list in the library always pass. A check that cannot run is a WARN, never a refusal.
+# S18: the default is ENFORCE (C5: ad hoc work has a plan); FORGE_INITIATIVE_MODE=observe is the
+# audited kill switch.
+_initiative_plan_check() {   # <slug> <stage> <project root> <row session> <row incarnation>
+    local mode="${FORGE_INITIATIVE_MODE:-enforce}" lib out rc req
+    case "$mode" in
+        observe|enforce) ;;
+        *) _emit_event ERROR "$1" "stage=$2 reason=initiative-mode-invalid mode=$(_sanitize_event_value "$mode")"
+           echo "ERROR: FORGE_INITIATIVE_MODE must be enforce|observe (got '$mode')." >&2
+           return 1 ;;
+    esac
+    lib="$(_initiative_lib)"
+    [ -f "$lib" ] || { echo "WARN: initiative plan check unavailable ($lib missing); not checked" >&2; return 0; }
+    out="$(python3 "$lib" --root "$3" --session "${4:-}" --incarnation "${5:-}" plan-check --slug "$1" --stage "$2" 2>&1)"; rc=$?
+    [ "$rc" -eq 0 ] && return 0
+    if [ "$rc" -ne 3 ]; then
+        { echo "WARN: initiative plan check could not run (rc=$rc); not checked"; printf '%s\n' "$out"; } >&2
+        return 0
+    fi
+    req="$(printf '%s\n' "$out" | awk '$1=="REQUIREMENT" {print $2; exit}')"
+    out="$(printf '%s\n' "$out" | awk '$1!="REQUIREMENT"')"
+    if [ "$mode" = observe ]; then
+        _emit_event GUARD_WARN "$1" "stage=$2 reason=initiative-plan-missing requirement=${req:-0} mode=observe"
+        { echo "WARN: INITIATIVE_PLAN_MISSING (observe mode, requirement ${req:-0}) — '$2' on '$1' is ad hoc work without a current plan step claiming it."
+          printf '%s\n' "$out"; } >&2
+        return 0
+    fi
+    _emit_event GUARD_BLOCK "$1" "stage=$2 reason=initiative-plan-missing requirement=${req:-0} mode=enforce"
+    { echo "INITIATIVE_PLAN_MISSING (requirement ${req:-0}): '$2' on '$1' is ad hoc work, and ad hoc work needs a current plan (its end result and tasks) before it runs."
+      printf '%s\n' "$out"
+      echo "  Kill switch (audited, not a normal setting): FORGE_INITIATIVE_MODE=observe downgrades this refusal to a warning."
+    } >&2
+    return 6
+}
+
+# S17 (round 5 B1): the identity of the row a close path JUST closed — "<log index><TAB><fingerprint>"
+# into the variable named by $1, or the reason into the one named by $2. Bounded (2 s), stderr-quiet,
+# never fails. fix-qa / fix-qa-retry closes only (the callers' `case`).
+_initiative_identify() {   # <out var> <why var> <root> <slug> <stage> <row ts> <session> <incarnation> <delivery id>
+    local _iv="$1" _iw="$2" lib out rc=0
+    lib="$(_initiative_lib)"
+    [ -f "$lib" ] || { printf -v "$_iw" '%s' "the initiative library is unavailable ($lib)"; return 0; }
+    [ -n "$3" ] || { printf -v "$_iw" '%s' "no project root"; return 0; }
+    out="$(_ev_timed 2 python3 "$lib" --root "$3" --session "$7" --incarnation "$8" identify --slug "$4" \
+        --stage "$5" --row-ts "$6" --delivery-id "$9" 2>&1)" || rc=$?
+    if [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -qE '^[0-9]+	sha256:[0-9a-f]{64}$'; then
+        printf -v "$_iv" '%s' "$out"
+    else
+        printf -v "$_iw" '%s' "closed row not identified (rc=$rc: $(printf '%s' "$out" | tail -1 | cut -c1-160))"
+    fi
+    return 0
+}
+
+# S17 (R3, round 5 B1/B5): verdict capture for one closed row, named exactly (index + fingerprint read
+# at close, its delivery id when it has one). The caller's `case` has already limited it to fix-qa /
+# fix-qa-retry; this is the shared, bounded part: library present, 3 s time box around the whole
+# capture (the writer lock's 1 s bound sits inside it), stderr only, never fails. Every failure is
+# exactly ONE stderr WARN naming its cause, plus a supplementary durable WARN event.
+_initiative_capture() {   # <project root> <slug> <stage> <row ts> <identity> <delivery id> <identify failure>
+    local lib rc=0 out why="" idx fp
+    lib="$(_initiative_lib)"
+    if [ ! -f "$lib" ]; then
+        why="the initiative library is unavailable ($lib)"
+    elif [ -z "$1" ] || [ -z "$4" ]; then
+        return 0
+    elif [ -z "${5:-}" ]; then
+        why="${7:-closed row not identified}"
+    else
+        idx="${5%%	*}"; fp="${5#*	}"
+        out="$(_ev_timed 3 python3 "$lib" --root "$1" capture --slug "$2" --stage "$3" --row-ts "$4" \
+            --row-index "$idx" --row-fp "$fp" --delivery-id "${6:-}" 2>&1)" || rc=$?
+        if [ "$rc" -eq 0 ]; then
+            [ -n "$out" ] && printf '%s\n' "$out" >&2
+            return 0
+        fi
+        case "$rc" in
+            124|137|142|143) why="timed out after 3 s" ;;
+            *) why="$(printf '%s\n' "$out" | sed -n 's/^NOT CAPTURED: //p' | tail -1)"
+               [ -n "$why" ] || why="exited $rc: $(printf '%s' "$out" | tail -1 | cut -c1-160)" ;;
+        esac
+    fi
+    echo "WARN: initiative verdict for $2/$3 attempt $4 not captured: $why" >&2
+    _emit_event WARN "$2" "stage=$3 reason=initiative-capture-failed rc=$rc" 2>/dev/null || true
+    return 0
+}
+
+# S17: called last in cmd_log_response. Never fails, never writes stdout.
+_initiative_after_response() {   # <slug> <resolved stage> <resolved row timestamp> <identity> <identify failure>
+    local lib root
+    lib="$(_initiative_lib)"; [ -f "$lib" ] || return 0
+    [ -n "$2" ] && [ -n "$3" ] || return 0
+    root="$(_resolve_project_root "" 2>/dev/null)" || return 0
+    case "$2" in
+        fix-qa|fix-qa-retry) _initiative_capture "$root" "$1" "$2" "$3" "${4:-}" "" "${5:-}" 1>&2 || true ;;
+    esac
+    python3 "$lib" --root "$root" nudge --slug "$1" 1>&2 || true
+    return 0
+}
+
+# S4: called from cmd_log after both appends. Never fails, never writes stdout. The row's own anchor
+# fields are passed so the library finds THAT row by its fingerprint (round 5 B1), never by search.
+_initiative_scaffold() {   # <slug> <stage> <session> <incarnation> <row ts> <from> <to> <delivery id>
+    local lib root
+    lib="$(_initiative_lib)"; [ -f "$lib" ] || return 0
+    root="$(_resolve_project_root "" 2>/dev/null)" || return 0
+    python3 "$lib" --root "$root" --session "$3" --incarnation "$4" scaffold --slug "$1" --stage "$2" --ts "$5" \
+        --from "${6:-}" --to "${7:-}" --delivery-id "${8:-}" 1>&2 || true
+    return 0
 }
 
 # ---- Operator-constraint ledger: check (#77b Step 6) ----
@@ -12310,6 +12576,7 @@ case "${1:-help}" in
     health)              cmd_health ;;
     constraint-check)    shift; cmd_constraint_check "$@" ;;
     constraints)         shift; cmd_constraints "$@" ;;
+    initiative)          shift; cmd_initiative "$@" ;;
     verify-decision)     shift; cmd_verify_decision "$@" ;;
     finalize)            shift; cmd_finalize "$@" ;;
     hygiene-status)      shift; cmd_hygiene_status "$@" ;;
@@ -12397,6 +12664,20 @@ case "${1:-help}" in
         echo "                                template asks for <<<INCLUDE _operator_constraints>>>."
         echo "                                Rollback lever (audited, not a normal setting): FORGE_CONSTRAINTS_MODE=observe"
         echo "                                downgrades the refusal to a warning at BOTH the render and the guard."
+        echo "  initiative start --slug <s> --kind build|fix|adhoc --title <t> [--end-result <r>] [--task id=title]..."
+        echo "                   [--step id=title:stage]... [--reproduce] [--tier quick] [--select] [--new-run]"
+        echo "                                Write the initiative plan behind the Command Center progress bar"
+        echo "                                (.dev/initiatives/<s>.yml). Selects it for this session only when no live"
+        echo "                                initiative is selected, or with --select. Never touches the context file."
+        echo "  initiative resume --slug <s> [--reopen] | close --slug <s> --reason <r> | show --slug <s> | check --slug <s>"
+        echo "  initiative step add|done|skip|unskip|remove --slug <s> [--id <i> --title <t> --stages a,b] [--step <i>] [--reason <r>]"
+        echo "  initiative task set|done --slug <s> --step <i> --task id=title... [--noun <n>] [--replace]"
+        echo "                                Worker-callable: every refusal is one WARN and exit 0."
+        echo "  initiative pr --slug <s> --url https://github.com/<o>/<r>/pull/<n> --state open|merged|closed"
+        echo "  initiative pr-refresh --slug <s>   Re-read each RECORDED PR's state (gh pr view, 5 s each; never discovery)"
+        echo "                                log and dispatch check ad hoc work (a stage neither registered nor operational)"
+        echo "                                for a plan step: INITIATIVE_PLAN_MISSING refuses with exit 6 (enforce, the default);"
+        echo "                                FORGE_INITIATIVE_MODE=observe downgrades it to a warning. --dry-run is never checked."
         echo "  verify-decision --slug <s> --callback-id <id> --pending-timestamp <ts>"
         echo "                                Bind verify/DONE to .dev/qa/<slug>/verification-report.yaml, hash it, transition terminal state; prints FINALIZE_READY"
         echo "  finalize --slug <s> [--dry-run]  Clear all four workers (proven) + publish the single bare COMPLETE via a durable outbox"

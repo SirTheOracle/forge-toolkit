@@ -3,7 +3,8 @@ import * as api from "../../api";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
 import SessionDetail, { ContextDisclosure, ContextMeters } from "../SessionDetail";
-import { makeAsk, makeDetail, makeMessage, orchestrator, stageFacts } from "../../test-fixtures";
+import EndSession from "../EndSession";
+import { awaiting, makeAsk, makeDetail, makeInitiative, makeMessage, orchestrator, stageFacts } from "../../test-fixtures";
 import type { PaneContext, SessionDetailView } from "../../types";
 
 vi.mock("../../api", async () => {
@@ -295,5 +296,108 @@ describe("Details keeps what the summary strip used to show", () => {
     render(pane(makeDetail("a", { stage: stageFacts({ active_pipeline: "alpha" }) })));
     fireEvent.click(screen.getByRole("button", { name: "Details" }));
     expect(screen.getByText("No reply captured yet.")).toBeInTheDocument();
+  });
+});
+
+describe("Initiative strip in the pane (cc-initiative-progress-bar S11)", () => {
+  const UNREADABLE: PaneContext[] = [{ pane: 0, label: "orchestrator", used_pct: 31, tokens: null },
+    { pane: 4, label: "codex-b", used_pct: null, tokens: null }];
+
+  it("names the initiative in the header (title attribute) and leaves a plan-less header as it was", () => {
+    const { container, unmount } = render(pane(makeDetail("a", { initiative: makeInitiative(), stage: stageFacts({ active_pipeline: "alpha" }) })));
+    const head = container.querySelector(".session-pipeline")!;
+    expect(head).toHaveTextContent(/^qf$/);
+    expect(head).toHaveAttribute("title", "Quick fix");
+    unmount();
+    const plain = render(pane(makeDetail("a", { stage: stageFacts({ active_pipeline: "alpha" }) })));
+    const plainHead = plain.container.querySelector(".session-pipeline")!;
+    expect(plainHead).toHaveTextContent(/^alpha$/);
+    expect(plainHead.hasAttribute("title")).toBe(false);
+  });
+
+  it("sits inside the summary block after the End panel and before the activity banner, in no new grid row", () => {
+    const { container } = render(pane(makeDetail("a", { initiative: makeInitiative() }), undefined,
+      { endPanel: <div className="end-panel-probe">end</div> }));
+    const summary = container.querySelector(".session-summary")!;
+    const kids = Array.from(summary.children).map((el) => el.className.split(" ")[0]);
+    expect(kids.slice(0, 3)).toEqual(["end-panel-probe", "initiative-strip", "activity-banner"]);
+    expect(container.querySelector(".session-view")!.children[1]).toBe(summary);       // still the second grid row
+  });
+
+  it("keeps the question tray, the composer, Context and the banner working with a strip present", () => {
+    const onAction = vi.fn();
+    const detail = makeDetail("a", { initiative: makeInitiative(), pane_context: UNREADABLE,
+      stage: stageFacts({ session_pending_stage: "coding" }),
+      orchestrator: orchestrator({ state: "waiting_terminal", awaiting_owner: [awaiting("terminal", { question_count: 2 })] }) });
+    const { container } = render(pane(detail, undefined, { onAction, draft: "a reply" }));
+    expect(screen.getByText("Question 1 of 2")).toBeInTheDocument();
+    expect(container.querySelector(".initiative-meta")).toHaveTextContent("1 of 3 steps");
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(onAction).toHaveBeenCalledWith("message", { text: "a reply" });
+    const disclosure = container.querySelector(".context-disclosure") as HTMLDetailsElement;
+    fireEvent.click(disclosure.querySelector("summary")!);
+    expect(container.querySelector(".context-meters")).not.toBeNull();
+    expect(container.querySelector(".activity-pending")).toHaveTextContent("coding");
+  });
+
+  it("leaves the context meters exactly as they were with, without and with an unreadable initiative (outside C6)", () => {
+    const meters = (initiative: SessionDetailView["initiative"] | "absent") => {
+      const over: Partial<SessionDetailView> = { pane_context: UNREADABLE };
+      if (initiative !== "absent") over.initiative = initiative;
+      const { container, unmount } = render(<ContextMeters panes={UNREADABLE} />);
+      const isolated = container.innerHTML;
+      unmount();
+      const full = render(pane(makeDetail("a", over), undefined, { contextOpen: true }));
+      const html = full.container.querySelector(".context-meters")!.outerHTML;
+      expect(screen.getByTitle("codex-b: context usage could not be read from this pane")).toHaveTextContent("–");
+      full.unmount();
+      return [isolated, html];
+    };
+    const baseline = meters("absent");
+    expect(meters(null)).toEqual(baseline);
+    expect(meters(makeInitiative())).toEqual(baseline);
+    expect(meters(makeInitiative({ total: 0, done: 0 }))).toEqual(baseline);
+  });
+
+  it("renders a plan-less pane byte-identically whether the field is absent, null or an empty plan (C6)", () => {
+    const html = (over: Partial<SessionDetailView>) => {
+      const { container, unmount } = render(pane(makeDetail("a", { stage: stageFacts({ active_pipeline: "alpha" }), ...over })));
+      const out = container.innerHTML.replace(/_r_[a-z0-9]+_/g, "_id_");   // React useId differs per mount
+      unmount();
+      return out;
+    };
+    const absent = html({});
+    expect(html({ initiative: null })).toBe(absent);
+    expect(html({ initiative: makeInitiative({ total: 0, done: 0 }) })).toBe(absent);
+    expect(absent).not.toMatch(/progressbar|initiative/);
+  });
+
+  it("renders a plan-less pane with the REAL End panel open byte-identically, and the panel exactly as alone (Round 4, F11)", () => {
+    const end = () => <EndSession name="a" root="/r" preview={null} loading={false} message="" disabled={false}
+      onConfirm={() => undefined} onCancel={() => undefined} />;
+    const norm = (h: string) => h.replace(/_r_[a-z0-9]+_/g, "_id_");
+    const html = (over: Partial<SessionDetailView>) => {
+      const { container, unmount } = render(pane(makeDetail("a", { stage: stageFacts({ active_pipeline: "alpha" }), ...over }),
+        undefined, { endPanel: end(), endOpen: true }));
+      const out = norm(container.innerHTML);
+      unmount();
+      return out;
+    };
+    const absent = html({});
+    expect(html({ initiative: null })).toBe(absent);
+    expect(html({ initiative: makeInitiative({ total: 0, done: 0 }) })).toBe(absent);
+    expect(absent).not.toMatch(/progressbar|initiative/);
+    const alone = render(end()); const panel = norm(alone.container.innerHTML); alone.unmount();
+    expect(absent).toContain(panel);                                   // the End panel itself is unchanged
+  });
+
+  it("fits a long title on a small window with the End panel open: one ellipsised title line", () => {
+    const long = "A very long initiative title that would never fit on one line of a small Command Center window";
+    const { container } = render(pane(makeDetail("a", { initiative: makeInitiative({ title: long }) }), undefined,
+      { endPanel: <div className="end-panel-probe">end</div>, endOpen: true }));
+    const title = container.querySelector(".initiative-title")!;
+    expect(title).toHaveTextContent(long);
+    expect(title).toHaveAttribute("title", long);
+    expect(container.querySelectorAll(".initiative-strip p")).toHaveLength(2);            // title line + one text line
   });
 });

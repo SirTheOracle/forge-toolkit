@@ -5,6 +5,7 @@ import ActionCards, { ReadOnlyAsks } from "./ActionCards";
 import type { ActionDrafts } from "./ActionCards";
 import Feed from "./Feed";
 import SourceDrawer from "./SourceDrawer";
+import { InitiativeMini, hasInitiative } from "./InitiativeProgress";
 import { latestReply } from "../session";
 
 interface Props {
@@ -28,6 +29,7 @@ interface Props {
 export default function SessionDetailsPanel({ detail, drafts, onInsertResume, outcome, ...props }: Props) {
   const stage = detail.stage;
   const latest = latestReply(detail);
+  const initiative = hasInitiative(detail.initiative) ? detail.initiative : null;
   return (
     <div className="details-panel" role="region" aria-label="Details">
       <div className="details-col">
@@ -92,6 +94,19 @@ export default function SessionDetailsPanel({ detail, drafts, onInsertResume, ou
         <div className="card">
           <h3>Stage facts</h3>
           <dl className="fact">
+            {initiative && (
+              <>
+                <dt>Initiative</dt>
+                <dd className="initiative-detail">
+                  <InitiativeMini initiative={initiative} />{" "}
+                  {initiative.title} · {initiative.done} of {initiative.total} steps
+                  {initiative.skipped > 0 ? ` · ${initiative.skipped} skipped` : ""} · {initiative.text}
+                  {initiative.prs.length > 0 && (
+                    <span className="provenance"> PR state is as recorded{initiative.shown_pr ? ` (${initiative.shown_pr.recorded_at})` : ""}: a PR merged on GitHub while the session is idle still reads open until the orchestrator's next turn refreshes it.</span>
+                  )}
+                </dd>
+              </>
+            )}
             <dt>Active slug</dt><dd>{stage.active_pipeline ?? "—"}</dd>
             <dt>Session pending stage</dt>
             <dd>

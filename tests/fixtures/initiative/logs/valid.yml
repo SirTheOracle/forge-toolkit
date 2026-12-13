@@ -1,0 +1,3 @@
+pipeline: fixture
+entries:
+  - {timestamp: "2026-12-12T03:00:00Z", stage: adhoc, session: forgetoolkit, incarnation: "1795283534", response: null}

@@ -240,12 +240,25 @@ describe("ActivityBanner (the StageLine rules)", () => {
     expect(q(container, ".activity-needs")).toHaveTextContent("Unconfirmed");
   });
 
-  it("always shows Last completed and Needs you, and builds no stage bar", () => {
+  // cc-initiative-progress-bar: a COMPANION, not an inversion. A plan-less session still shows no
+  // bar and no count (C6); the initiative bar is asserted where it lives (InitiativeProgress.test).
+  it("always shows Last completed and Needs you; no plan: no bar and no count (C6)", () => {
     const { container } = banner(detail());
     expect(q(container, ".activity-completed")).toHaveTextContent("Last completedNo completed stage recorded");
     expect(q(container, ".activity-needs")).toHaveTextContent("Needs youNo action needed");
     expect(container.querySelector('[role="img"]')).toBeNull();
     expect(container.textContent).not.toMatch(/\d+ of \d+/);
+    expect(container.querySelectorAll('[role="progressbar"]')).toHaveLength(0);
+  });
+
+  it("is the same banner, with no bar of its own, when the session has an initiative", () => {
+    const initiative = { slug: "x", title: "X", kind: "adhoc" as const, end_result: "e",
+      steps: [{ id: "t1", title: "T1", state: "current" as const, skip_reason: null, units_done: 0, units_total: 0, task_noun: null },
+        { id: "pr", title: "Pull request", state: "todo" as const, skip_reason: null, units_done: 0, units_total: 0, task_noun: null }],
+      done: 0, total: 2, skipped: 0, current_step: "t1", condition: "waiting", text: "T1", attention: false,
+      closed: false, closed_reason: null, shown_pr: null, prs: [], source_at: null };
+    const html = (d: SessionDetailView) => banner(d).container.innerHTML.replace(/_r_[a-z0-9]+_/g, "_id_");
+    expect(html(detail({ initiative }))).toBe(html(detail()));
   });
 
   it("says when the orchestrator view is absent, and still reads the recorded completion", () => {

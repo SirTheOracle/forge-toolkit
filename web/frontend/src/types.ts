@@ -171,6 +171,49 @@ export interface PaneContext {
   tokens: string | null;
 }
 
+// ── initiative progress (mirror of models.py InitiativeStep / InitiativePR / InitiativeProgress;
+// test_models.py::test_initiative_schema_matches_ts keeps the two in step) ──
+export interface InitiativeStep {
+  id: string;
+  title: string;
+  state: "done" | "current" | "unrecorded" | "skipped" | "todo";
+  skip_reason: string | null;
+  /** Tasks inside the step: words and a non-fill progress mark only, never the fill. */
+  units_done: number;
+  units_total: number;
+  task_noun: string | null;
+}
+
+export interface InitiativePR {
+  repo: string;
+  number: number;
+  url: string | null;
+  state: "open" | "merged" | "closed";
+  recorded_at: string;
+}
+
+/** The selected initiative's progress. `done`/`total` are the only numbers behind the fill, the
+ * "n of N" text and the ARIA value; `skipped` is words only. Null means nothing is drawn (C6). */
+export interface InitiativeProgress {
+  slug: string;
+  title: string;
+  kind: "build" | "fix" | "adhoc";
+  end_result: string;
+  steps: InitiativeStep[];
+  done: number;
+  total: number;
+  skipped: number;
+  current_step: string | null;
+  condition: string;
+  text: string;
+  attention: boolean;
+  closed: boolean;
+  closed_reason: string | null;
+  shown_pr: InitiativePR | null;
+  prs: InitiativePR[];
+  source_at: string | null;
+}
+
 export interface SessionCard {
   identity: SessionIdentity;
   objective_excerpt: string | null;
@@ -191,6 +234,9 @@ export interface SessionCard {
   awaiting_count?: number;
   last_update_age?: string | null;
   pane_context?: PaneContext[];
+  /** cc-initiative-progress-bar. Optional so older fixtures still type-check; the backend always
+   * sends it (null when there is no readable selected initiative). */
+  initiative?: InitiativeProgress | null;
 }
 
 /** A live session in a project's repository (its directory or a linked worktree). */
@@ -306,6 +352,8 @@ export interface SessionDetailView {
   /** command-center-orchestrator-view. Optional like ack_scopes so older fixtures still type-check;
    * the backend always sends it (null only when the projection failed). */
   orchestrator?: OrchestratorView | null;
+  /** cc-initiative-progress-bar: same value as the card's. */
+  initiative?: InitiativeProgress | null;
 }
 
 // ── orchestrator view (mirror of web/backend/src/forge_web/models.py) ─────────

@@ -1,7 +1,7 @@
 // Shared, fully typed factories for unit tests. Not imported by application code.
 import type {
-  AskCard, AwaitingOwner, FleetSnapshot, OperationReceipt, OrchestratorView, SessionCard, SessionDetailView,
-  StageFacts, TranscriptMessage,
+  AskCard, AwaitingOwner, FleetSnapshot, InitiativeProgress, InitiativeStep, OperationReceipt, OrchestratorView,
+  SessionCard, SessionDetailView, StageFacts, TranscriptMessage,
 } from "./types";
 
 export const NOW = "2026-12-04T12:00:00Z";
@@ -11,6 +11,22 @@ export function stageFacts(over: Partial<StageFacts> = {}): StageFacts {
     parked: [], running: false, running_evidence: "", active_pipeline: null, last_stage_completed: null,
     last_stage_status: null, last_worker: null, next_stage_intent: null, context_updated_at: null, board_stages: [],
     ambiguous: false, ambiguity_detail: "", status_excerpt: null, ...over };
+}
+
+export function initiativeStep(id: string, state: InitiativeStep["state"], over: Partial<InitiativeStep> = {}): InitiativeStep {
+  return { id, title: id.charAt(0).toUpperCase() + id.slice(1), state, skip_reason: state === "skipped" ? "started at fix-code" : null,
+    units_done: 0, units_total: 0, task_noun: null, ...over };
+}
+
+/** cc-initiative-progress-bar: by default a quick fix scaffolded at fix-code — four skipped template
+ * steps that take no width, three counted (fix done, fix-qa current, pr todo): 1 of 3. */
+export function makeInitiative(over: Partial<InitiativeProgress> = {}): InitiativeProgress {
+  return { slug: "qf", title: "Quick fix", kind: "fix", end_result: "",
+    steps: [initiativeStep("reproduce", "skipped"), initiativeStep("investigate", "skipped"), initiativeStep("plan", "skipped"),
+      initiativeStep("plan-review", "skipped"), initiativeStep("fix", "done"), initiativeStep("fix-qa", "current"),
+      initiativeStep("pr", "todo", { title: "Pull request" })],
+    done: 1, total: 3, skipped: 4, current_step: "fix-qa", condition: "running", text: "Fix-qa", attention: false,
+    closed: false, closed_reason: null, shown_pr: null, prs: [], source_at: null, ...over };
 }
 
 export function makeCard(key: string, over: Partial<SessionCard> = {}): SessionCard {

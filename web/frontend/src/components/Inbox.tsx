@@ -4,6 +4,7 @@ import { STATE_WORD, needCount, statusOf } from "../inbox";
 import type { Membership } from "../scope";
 import { accentFor } from "../projects";
 import Icon from "./Icon";
+import { InitiativeMini, hasInitiative } from "./InitiativeProgress";
 
 export type InboxFilter = "all" | "needs";
 
@@ -33,7 +34,14 @@ export function InboxRow({ row, selected, onSelect, membership, accent, onStop, 
   const status = statusOf(card);
   const project = membership?.project.name;
   const named = card.identity.label !== card.identity.name;
-  const slug = card.stage.active_pipeline ?? "no pipeline";
+  // cc-initiative-progress-bar S12 (R3): a row with a readable initiative carries, in both groups, one
+  // visible group: the initiative's name, then its mini bar and count. A row attributed to an ask
+  // keeps the ask's own attribution; only an unattributed row takes the initiative as its slug.
+  // A plan-less row is byte-identical to before.
+  const initiative = hasInitiative(card.initiative) ? card.initiative : null;
+  const slug = (initiative && !row.attributed ? initiative.slug : null) ?? card.stage.active_pipeline ?? "no pipeline";
+  const progress = initiative
+    ? ` · initiative ${initiative.slug} (${initiative.title}): ${initiative.done} of ${initiative.total} steps` : "";
   const lead = row.group === "needs" ? row.reason : STATE_WORD[status];
   const title = [
     `${card.identity.root} · tmux session ${card.identity.session_id}`,
@@ -50,7 +58,7 @@ export function InboxRow({ row, selected, onSelect, membership, accent, onStop, 
         type="button"
         className={`fi-session session row-${row.group}`}
         aria-pressed={selected}
-        aria-label={`${card.identity.name} · ${slug} · ${lead}: ${row.main}`}
+        aria-label={`${card.identity.name} · ${slug} · ${lead}: ${row.main}${progress}`}
         title={title}
         onClick={() => onSelect(row.key)}
       >
@@ -62,6 +70,12 @@ export function InboxRow({ row, selected, onSelect, membership, accent, onStop, 
           ) : (
             <span className="fi-status" data-tone={TONE[status] ?? ""}>
               {[card.stage.session_pending_stage, capital(STATE_WORD[status])].filter(Boolean).join(" · ")}
+            </span>
+          )}
+          {initiative && (
+            <span className="fi-initiative">
+              <span className="fi-initiative-name" title={initiative.title}>{initiative.slug}</span>
+              <InitiativeMini initiative={initiative} />
             </span>
           )}
           {card.identity.ephemeral && <span className="fi-meta row-test">Test</span>}

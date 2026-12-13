@@ -796,4 +796,124 @@ assert 'move, edit, or delete `ask-*.json` by hand' in orch
 assert 'Dismiss closes a question card' in cc and 'does not consume a worker' in cc
 assert 'Always `--answers` for an ask' in cc
 PY
+
+# ---- T-SKILL-INITIATIVE · cc-initiative-progress-bar S14/S16/S19 and §9.2 ----------------------
+# The PR authorization and no-PR passages are unchanged WORD FOR WORD; the Codex provider skill is a
+# pointer that reads this same canonical file (so "both provider skills" carry them by
+# construction); the initiative rules exist where the plan puts them; both stage prompts (one file
+# per stage, rendered for the Claude and the Codex lane alike) tell the worker to tick, never block.
+python3 - "$ROOT/skills/forge-orchestrator/SKILL.md" "$ROOT/codex-skills/forge-orchestrator/SKILL.md" \
+  "$ROOT/prompts/coding.txt" "$ROOT/prompts/fix-code.txt" "$ROOT/config/orchestrator-assets.json" <<'PY' \
+  && ok "T-SKILL-INITIATIVE PR passages verbatim in the canonical skill both providers read; initiative rules and prompt ticks present" \
+  || bad "T-SKILL-INITIATIVE"
+import json,pathlib,sys
+orch, codex, coding, fixcode = (pathlib.Path(p).read_text() for p in sys.argv[1:5])
+assets = json.loads(pathlib.Path(sys.argv[5]).read_text())
+for passage in (
+    'Stop after `verify` and\nwait for PR instructions. **Never open the PR autonomously.** Tell the\n'
+    'user: "Pipeline complete for {slug}. Ready for PR — let me know when to\nopen it."',
+    "operator's call — **never open the PR autonomously.** Tell the user: \"Fix\npipeline complete for {slug}. "
+    "Ready for verification and PR — let me know\nwhen.\"",
+    '**Never open the PR autonomously.** PR creation is an explicit user\ninstruction outside pipeline mode.',
+):
+    assert passage in orch, passage[:60]
+assert '../../skills/forge-orchestrator/SKILL.md' in codex, 'the Codex skill no longer points at the canonical protocol'
+assert 'initiative' not in codex, 'the Codex pointer must not restate (and so fork) the canonical rules'
+assert orch.count('**Record the PR on the initiative (Hard Rule 25)') == 2
+assert '25. **Every initiative has a written plan' in orch
+for needle in ('initiative start --slug <s> --kind\n      adhoc', 'initiative resume --slug {slug}', 'pass `start\n      --select`',
+               'initiative pr-refresh --slug {slug}', 'understates, never overstates', 'initiative step add\n--slug <parent>',
+               'initiative step skip --slug {slug}', 'is not one and needs no plan', '# Initiative: the plan behind'):
+    assert needle in orch, needle
+for prompt, step in ((coding, 'coding'), (fixcode, 'fix')):
+    assert '~/bin/forge-bridge initiative task set --slug {slug} --step %s --noun "commit group"' % step in prompt
+    assert '~/bin/forge-bridge initiative task done --slug {slug} --step %s --task g<n>' % step in prompt
+    assert 'never pass --replace' in prompt and 'safe to ignore: continue the stage' in prompt
+for stage in ('coding', 'fix-code'):
+    assert set(assets['stages'][stage]['providers']) == {'claude', 'codex'}, stage   # one prompt, both lanes
+PY
+# ---- T-INSTALL-INITIATIVE · cc-initiative-progress-bar S20, Round 4 F10 (U5) -------------------------
+# The deployed Claude skill and the default stage prompts are install.sh COPIES (only ~/bin/forge-bridge
+# is a link), so the enforce default reaches the orchestrator before the new rules do unless rollout
+# refreshes the copies. install.sh NEVER refreshes an existing path (lib/forge_install.py: "Preserved
+# existing"), and --uninstall refuses while native clients are live. So rollout moves the three copies
+# aside, then installs. Pinned here in a scratch HOME (resolved: install refuses a symlinked parent):
+#   (1) a pre-feature install (the repo with the new lines removed) is reported DIFFERS by --check-drift;
+#   (2) a plain re-install from the repo leaves them stale ("Preserved existing") and still DIFFERS;
+#   (3) after moving the three aside, install deploys regular files identical to the repo that carry
+#       the S14/S16/S19 lines, and --check-drift reports the skill identical.
+_ih="$(cd "$(mktemp -d)" && pwd -P)"; _ie=""
+_ienv(){ HOME="$_ih/home" FORGE_CONFIG_DIR="$_ih/home/.config/forge" "$@"; }
+# Round 5 B7: `.codex` exists in the scratch HOME, so install deploys the Codex skills too.
+mkdir -p "$_ih/home/.codex" "$_ih/stale"
+git -C "$ROOT" archive HEAD | tar -x -C "$_ih/stale"
+for _f in skills/forge-orchestrator/SKILL.md prompts/coding.txt prompts/fix-code.txt; do
+  grep -v 'Every initiative has a written plan\|initiative task' "$ROOT/$_f" > "$_ih/stale/$_f"
+done
+_isk="$_ih/home/.claude/skills/forge-orchestrator/SKILL.md"; _ipr="$_ih/home/.config/forge/prompts"
+_icx="$_ih/home/.codex/skills/forge-orchestrator/SKILL.md"
+_idrift(){ (cd "$ROOT" && _ienv ./install.sh --check-drift 2>&1 || true); }
+_iconverged(){
+  cmp -s "$_isk" "$ROOT/skills/forge-orchestrator/SKILL.md" && cmp -s "$_ipr/coding.txt" "$ROOT/prompts/coding.txt" \
+    && cmp -s "$_ipr/fix-code.txt" "$ROOT/prompts/fix-code.txt" && [ ! -L "$_isk" ] && [ ! -L "$_ipr/coding.txt" ] \
+    && grep -q '25. \*\*Every initiative has a written plan' "$_isk" \
+    && grep -q 'initiative task set --slug {slug} --step coding' "$_ipr/coding.txt" \
+    && grep -q 'initiative task set --slug {slug} --step fix' "$_ipr/fix-code.txt" \
+    && grep -q 'initiative task done --slug {slug} --step coding' "$_ipr/coding.txt" \
+    && grep -q 'initiative task done --slug {slug} --step fix' "$_ipr/fix-code.txt" \
+    && [ ! -L "$_ipr/fix-code.txt" ] && [ -f "$_ipr/coding.txt" ] && [ -f "$_ipr/fix-code.txt" ] \
+    && grep -q 'initiative start --kind adhoc' "$_isk" && grep -q 'initiative pr --slug' "$_isk" \
+    && [ -f "$_icx" ] && [ ! -L "$_icx" ] && [ ! -L "$(dirname "$_icx")" ] \
+    && diff -rq --exclude=.DS_Store "$ROOT/codex-skills/forge-orchestrator" "$(dirname "$_icx")" >/dev/null; }
+( cd "$_ih/stale" && _ienv ./install.sh >/dev/null 2>&1 ) || _ie="$_ie stale-install-failed"
+_istale="$(_idrift)"
+for _n in 'skills/forge-orchestrator' 'prompts/coding.txt' 'prompts/fix-code.txt'; do
+  printf '%s' "$_istale" | grep -q "$_n — DIFFERS" || _ie="$_ie (1)$_n-not-reported"
+done
+_iout="$(cd "$ROOT" && _ienv ./install.sh 2>&1)"
+printf '%s' "$_iout" | grep -q 'Preserved existing: .*/.claude/skills/forge-orchestrator$' || _ie="$_ie (2)plain-install-refreshed-or-silent"
+_idrift | grep -q 'skills/forge-orchestrator — DIFFERS' || _ie="$_ie (2)stale-after-plain-install-not-reported"
+mkdir -p "$_ih/aside"
+mkdir -p "$_ih/aside/codex"
+mv "$_ih/home/.claude/skills/forge-orchestrator" "$_ipr/coding.txt" "$_ipr/fix-code.txt" "$_ih/aside/"
+mv "$_ih/home/.codex/skills/forge-orchestrator" "$_ih/aside/codex/"
+( cd "$ROOT" && _ienv ./install.sh >/dev/null 2>&1 ) || _ie="$_ie (3)install-failed"
+_iconverged || _ie="$_ie (3)not-converged-after-move-aside"
+_ifinal="$(_idrift)"
+for _n in 'skills/forge-orchestrator — identical' 'codex-skills/forge-orchestrator — identical (codex)' 'prompts/coding.txt — identical' 'prompts/fix-code.txt — identical'; do
+  printf '%s' "$_ifinal" | grep -qF "$_n" || _ie="$_ie (3)drift-not:$_n"
+done
+# (4) a re-staged qualified Codex candidate's entry pins the CANONICAL skill of this tree, which
+#     carries the S14 and S16 lines (staged with /bin/echo as the provider, as tests/forge-orchestrator
+#     does: no model runs, nothing is qualified or registered).
+_iq="$(cd "$ROOT" && python3 - "$ROOT" <<'PYQ' 2>&1
+import importlib.machinery, importlib.util, subprocess, sys, tempfile
+from pathlib import Path
+tree = Path(sys.argv[1])
+loader = importlib.machinery.SourceFileLoader("package", str(tree / "bin/forge-orchestrator-package"))
+spec = importlib.util.spec_from_loader(loader.name, loader); package = importlib.util.module_from_spec(spec)
+loader.exec_module(package)
+(tree / ".dev/forge-p3").mkdir(parents=True, exist_ok=True)
+with tempfile.TemporaryDirectory(prefix="install-initiative-", dir=tree / ".dev/forge-p3") as temp:
+    root = Path(temp).resolve()
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    staged = package.stage(package.host.Context(str(root)), "codex", "/bin/echo", "fixture-no-native-qualification")
+    entry = Path(staged["entry"]).read_text()
+    canonical = Path(staged["package"]) / "skills/forge-orchestrator/SKILL.md"
+    problems = []
+    if str(canonical) not in entry:
+        problems.append("entry does not pin the canonical skill")
+    text = canonical.read_text()
+    for needle in ("25. **Every initiative has a written plan", "initiative start --kind adhoc", "initiative pr --slug"):
+        if needle not in text:
+            problems.append("canonical skill lacks %r" % needle)
+    print("QUALIFIED-ENTRY " + ("OK" if not problems else "; ".join(problems)))
+PYQ
+)"
+printf '%s' "$_iq" | grep -q '^QUALIFIED-ENTRY OK' || _ie="$_ie (4)qualified-entry[$(printf '%s' "$_iq" | tail -3 | tr '\n' ' ')]"
+rm -rf "$_ih"
+[ -z "$_ie" ] \
+  && ok "T-INSTALL-INITIATIVE stale deployed copies are DIFFERS, a plain re-install preserves them; after moving the Claude skill, the Codex pointer and both prompts aside, install deploys identical regular copies with the S14/S16/S19 lines, drift reports all four identical, and a re-staged qualified Codex entry pins a canonical skill carrying S14/S16" \
+  || bad "T-INSTALL-INITIATIVE:$_ie"
+
 printf '\nPASS: %d\nFAIL: %d\n' "$PASS" "$FAIL"; [ "$FAIL" = 0 ]

@@ -346,3 +346,98 @@ def test_two_lane_publish_preserves_snapshot_side_channels_and_departure_cleanup
     assert not (lhandles & ({k[0] for k in c._last_reads} | set(c._log_cache) | set(c._ask_cache)))
     assert {x.identity.name for x in c.snapshot().fleet.sessions} <= {s.name for s in staying}
     assert {s.root + s.identity_version for s in staying} <= set(c._projected)
+
+
+# ── cc-initiative-progress-bar S7: the selected initiative on the card and the detail ───────────
+
+import importlib.util as _ilu                                            # noqa: E402
+import sys as _sys                                                       # noqa: E402
+
+import yaml as _yaml                                                     # noqa: E402
+
+_wspec = _ilu.spec_from_file_location("forge_initiative_writer_grid",
+                                      Path(__file__).resolve().parents[3] / "lib/forge_initiative.py")
+_writer = _ilu.module_from_spec(_wspec)
+_sys.modules[_wspec.name] = _writer
+_wspec.loader.exec_module(_writer)
+_INIT_KEYS = ("initiative-selection", "initiative", "initiative-log")
+
+
+def _plan(root, s, slug="init-x"):
+    rc = _writer.main(["--root", str(root), "--session", s.name, "--incarnation", s.created, "start",
+                       "--slug", slug, "--kind", "adhoc", "--title", "Initiative X", "--end-result", "shipped",
+                       "--step", "s1=Step one:adhoc", "--task", "t2=Step two"])
+    assert rc == 0
+    return slug
+
+
+def _append_row(root, slug, s, response):
+    log = Path(root) / ".dev/proposals" / slug / "forge-log.yml"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    doc = _yaml.safe_load(log.read_text()) if log.exists() else {"entries": []}
+    doc["entries"].append({"timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 60)),
+                           "stage": "adhoc", "to": "codex-a", "session": s.name, "incarnation": s.created,
+                           "response": response})
+    log.write_text(_yaml.safe_dump(doc))
+
+
+def _one(c):
+    (card,) = c.snapshot().fleet.sessions
+    return card, c.snapshot().details[card.identity.key]
+
+
+def test_initiative_is_on_the_card_and_the_detail_with_three_source_rows(checkout, root):
+    s = sess(root)
+    c = collector(checkout)
+    c._publish(Inventory(sessions=[s]))
+    card, detail = _one(c)
+    assert card.initiative is None and detail.initiative is None                  # C6: nothing selected
+    rows = {x.key.split(":", 1)[1]: x for x in card.sources if x.key.split(":", 1)[1] in _INIT_KEYS}
+    assert set(rows) == set(_INIT_KEYS) and rows["initiative-selection"].state.value == "absent"
+    slug = _plan(root, s)
+    c._publish(Inventory(sessions=[s]))
+    card, detail = _one(c)
+    assert card.initiative is not None and card.initiative == detail.initiative
+    assert (card.initiative.slug, card.initiative.done, card.initiative.total) == (slug, 0, 3)
+    assert card.initiative.condition == "planned"
+
+
+def test_the_selected_slug_log_is_read_every_tick_without_rotation(checkout, root):
+    s = sess(root)
+    for n in range(20):                                                   # far more than 8 rotating names
+        (Path(root) / (".dev/proposals/aaa-%02d" % n)).mkdir(parents=True)
+        (Path(root) / (".dev/proposals/aaa-%02d/forge-log.yml" % n)).write_text("entries: []\n")
+    slug = _plan(root, s)
+    c = collector(checkout)
+    c._publish(Inventory(sessions=[s]))
+    assert _one(c)[0].initiative.done == 0
+    _append_row(root, slug, s, None)
+    c._publish(Inventory(sessions=[s]))
+    assert _one(c)[0].initiative.condition == "running"
+    log = Path(root) / (".dev/proposals/%s/forge-log.yml" % slug)
+    doc = _yaml.safe_load(log.read_text())
+    doc["entries"][0]["response"] = "FORGE_DONE: adhoc — step one shipped"   # the row closes
+    log.write_text(_yaml.safe_dump(doc))
+    c._publish(Inventory(sessions=[s]))                                   # the very next tick
+    assert _one(c)[0].initiative.done == 1
+
+
+def test_a_budget_deferred_tick_keeps_the_initiative_with_stale_source_rows(checkout, root, monkeypatch):
+    s = sess(root)
+    slug = _plan(root, s)
+    c = collector(checkout)
+    c._publish(Inventory(sessions=[s]))
+    before = _one(c)[0].initiative
+    assert before is not None
+    assert _writer.main(["--root", str(root), "--session", s.name, "--incarnation", s.created,
+                         "step", "done", "--slug", slug, "--step", "t2"]) == 0
+    _budgets(monkeypatch, regular_cap=0)
+    c._publish(Inventory(sessions=[s]))
+    card, detail = _one(c)
+    assert card.initiative == before and detail.initiative == before       # kept as last read
+    for x in card.sources:
+        if x.key.split(":", 1)[1] in _INIT_KEYS:
+            assert x.state.value == "stale"
+    _budgets(monkeypatch, regular_cap=8)
+    c._publish(Inventory(sessions=[s]))
+    assert _one(c)[0].initiative.done == 1

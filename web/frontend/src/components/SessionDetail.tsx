@@ -1,11 +1,14 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import type { OperationReceipt, PaneContext, SessionDetailView } from "../types";
+import { useQueryClient } from "@tanstack/react-query";
+import type { FleetSnapshot, OperationReceipt, PaneContext, SessionDetailView } from "../types";
+import { sessionLinks } from "../links";
 import type { ActionBody } from "../api";
 import { Receipt, useActionDrafts } from "./ActionCards";
 import Composer from "./Composer";
 import Icon from "./Icon";
 import SessionDetailsPanel from "./SessionDetailsPanel";
+import { InitiativeStrip, hasInitiative } from "./InitiativeProgress";
 import { ActivityBanner, QuestionTray, TranscriptPanel } from "./OrchestratorView";
 import { useReplyTarget } from "../hooks/useReplyTarget";
 
@@ -139,6 +142,16 @@ export default function SessionDetail(props: Props) {
   const input = useRef<HTMLTextAreaElement | null>(null);
   const noop = useRef((_key: string | undefined) => undefined).current;
   const reply = useReplyTarget(detail, props.chosenAsk, props.onChooseAsk ?? noop);
+  // cc-initiative-progress-bar: the PR chip links through the same backend-open rule as the
+  // orchestrator's messages (cc-clickable-links), never page navigation.
+  const queryClient = useQueryClient();
+  const shownRevision = useRef(detail.revision);
+  shownRevision.current = detail.revision;
+  const initiativeLinks = useMemo(() => sessionLinks(detail.identity.key, () => ({
+    revision: shownRevision.current,
+    serverInstance: queryClient.getQueryData<FleetSnapshot>(["fleet"])?.server_instance || null,
+  })), [detail.identity.key, queryClient]);
+  const initiative = hasInitiative(detail.initiative) ? detail.initiative : null;
   const toggle = (next: boolean) => {
     setOpen(next);
     if (next) props.onDetailsOpen?.();
@@ -167,8 +180,10 @@ export default function SessionDetail(props: Props) {
       <header className="session-head">
         <div className="session-title">
           <h3 className="session-heading">{detail.identity.name}</h3>
-          {(detail.stage.active_pipeline || props.projectName) && (
-            <span className="session-pipeline">{detail.stage.active_pipeline ?? props.projectName}</span>
+          {(initiative || detail.stage.active_pipeline || props.projectName) && (
+            <span className="session-pipeline" title={initiative?.title}>
+              {initiative?.slug ?? detail.stage.active_pipeline ?? props.projectName}
+            </span>
           )}
           {detail.identity.parent_session && (
             <span className="session-parent">Test session started by {detail.identity.parent_session}</span>
@@ -201,6 +216,7 @@ export default function SessionDetail(props: Props) {
           overlap the activity card and Context used while the dialog was open. */}
       <div className="session-summary">
         {props.endPanel}
+        <InitiativeStrip initiative={initiative} status={detail.orchestrator?.summary.state} links={initiativeLinks} />
         <ActivityBanner detail={detail} now={props.now} />
         <ContextDisclosure panes={detail.pane_context ?? []} open={contextOpen} onOpenChange={setContextOpen} />
       </div>

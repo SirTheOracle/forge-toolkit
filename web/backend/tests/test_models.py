@@ -81,3 +81,35 @@ def test_awaiting_owner_bounds_its_options():
     from forge_web.models import AwaitingOwner
     with pytest.raises(ValidationError):
         AwaitingOwner(kind="terminal", text="t", options=["o"] * 9)
+
+def test_initiative_schema_matches_ts():
+    """cc-initiative-progress-bar S9: the TypeScript mirror carries exactly the Pydantic fields and
+    literals of the three initiative types, and both views carry `initiative`."""
+    import re
+    from pathlib import Path
+
+    from forge_web.models import InitiativePR, InitiativeProgress, InitiativeStep, SessionCard
+
+    ts_src = (Path(__file__).resolve().parents[2] / "frontend/src/types.ts").read_text()
+
+    def interface(name):
+        match = re.search(r"export interface %s \{\n(.*?)\n\}" % name, ts_src, re.S)
+        assert match, name
+        fields = {}
+        for line in match.group(1).splitlines():
+            found = re.match(r"\s+(\w+)\??:\s*(.+?);", line)
+            if found:
+                fields[found.group(1)] = found.group(2)
+        return fields
+
+    for model in (InitiativeStep, InitiativePR, InitiativeProgress):
+        schema = model.model_json_schema()
+        fields = interface(model.__name__)
+        assert set(fields) == set(schema["properties"]), model.__name__
+        for name, prop in schema["properties"].items():
+            if "enum" in prop:
+                assert set(re.findall(r'"([^"]+)"', fields[name])) == set(prop["enum"]), (model.__name__, name)
+    for view in ("SessionCard", "SessionDetailView"):
+        assert interface(view).get("initiative") == "InitiativeProgress | null", view
+    assert "initiative" in SessionCard.model_json_schema()["properties"]
+    assert "initiative" in SessionDetailView.model_json_schema()["properties"]

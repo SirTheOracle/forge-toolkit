@@ -35,6 +35,9 @@ export interface InboxRow {
   more: number;
   alerts: BoardItem[];
   covered: boolean;
+  /** cc-initiative-progress-bar S12 (R3): the row names an ask's own slug/stage; the initiative
+   * then appears only beside its bar, never as the row's own slug. */
+  attributed?: boolean;
 }
 
 export const STATE_WORD: Record<Status, string> = {
@@ -138,9 +141,11 @@ function buildRow(card: SessionCard, fleet: FleetSnapshot, raw: SessionDetailVie
   const ask = headline && detail ? askFor(detail, headline) : undefined;
   const context = (ask && (ask.slug || ask.stage)
     ? [ask.slug, ask.stage]
-    : [card.stage.active_pipeline, card.stage.session_pending_stage]).filter(Boolean).join(" · ") || "No pipeline running";
+    : [(card.initiative && card.initiative.total > 0 ? card.initiative.slug : null) ?? card.stage.active_pipeline,
+      card.stage.session_pending_stage]).filter(Boolean).join(" · ") || "No pipeline running";
   const row: InboxRow = {
     ...base, since, waitBasis: basis, wait: formatWait(since, fleet.generated_at), context, warning: false,
+    attributed: Boolean(ask && (ask.slug || ask.stage)),
     main: (headline && detail ? itemLine(headline, detail) : "") || card.status_text || "Waiting for you",
     covered: false,
   };

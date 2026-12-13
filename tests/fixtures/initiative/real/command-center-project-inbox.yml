@@ -1,0 +1,40 @@
+# Reduced copy of the real .dev/proposals/command-center-project-inbox/forge-log.yml (git-ignored), kept for
+# web/backend/tests/test_initiative.py. Every row, with its real timestamp, stage, from, to, session,
+# incarnation and response; prompt/files/provenance fields dropped (the projection reads none of them).
+pipeline: command-center-project-inbox
+entries:
+- timestamp: '2026-12-09T00:43:26Z'
+  stage: qa
+  from: claude
+  to: claude-sonnet
+  session: forgetoolkit
+  incarnation: '1795283534'
+  response: 'FORGE_DONE: qa — see .dev/qa/command-center-project-inbox/issues.md'
+- timestamp: '2026-12-09T01:03:47Z'
+  stage: qa-fix
+  from: claude
+  to: claude-sonnet
+  session: forgetoolkit
+  incarnation: '1795283534'
+  response: 'FORGE_DONE: qa-fix — commit c8284cb verified by orchestrator (App.tsx/scope.ts/styles.css match qa-fix-report.md); worker callback failed DELIVERY_RESULT_CARDINALITY (known broker defect, closed per standing ruling)'
+- timestamp: '2026-12-09T02:15:15Z'
+  stage: qa-retry
+  from: claude
+  to: claude-sonnet
+  session: forgetoolkit
+  incarnation: '1795283534'
+  response: 'FORGE_DONE: qa-retry — see .dev/qa/command-center-project-inbox/issues.md'
+- timestamp: '2026-12-09T02:37:23Z'
+  stage: native-app-qa
+  from: orchestrator
+  to: claude-opus
+  session: forgetoolkit
+  incarnation: '1795283534'
+  response: 'FORGE_DONE: native-app-qa — 4/8 screens matched; remaining 3 checks stopped by operator; :58730 back on local main cdf3e51 (PR #114)'
+- timestamp: '2026-12-09T02:40:49Z'
+  stage: sessionless-evidence
+  from: orchestrator
+  to: claude-sonnet
+  session: forgetoolkit
+  incarnation: '1795283534'
+  response: 'FORGE_DONE: sessionless-evidence — dfb4319 committed, merged in PR #114; cleanup sent separately'
