@@ -297,6 +297,57 @@ def unknown_activity(line: str = "No exact orchestrator activity recorded yet.")
     return OrchestratorActivity(state="unknown", line=line, unknown_reason="not_recorded")
 
 
+# ── initiative progress (cc-initiative-progress-bar S8) ─────────────────────
+
+
+class InitiativeStep(Strict):
+    """One plan item. `units_*` describe tasks inside the step: words and a non-fill progress mark
+    only, never part of done/total, the fill or the ARIA numbers (S6 rule 6)."""
+
+    id: str
+    title: str = Field(max_length=120)
+    state: Literal["done", "current", "unrecorded", "skipped", "todo"]
+    skip_reason: str | None = None
+    units_done: int
+    units_total: int
+    task_noun: str | None = None
+
+
+class InitiativePR(Strict):
+    repo: str
+    number: int
+    url: str | None = None
+    state: Literal["open", "merged", "closed"]
+    recorded_at: str
+
+
+class InitiativeProgress(Strict):
+    """The selected initiative's progress, derived at read time (initiative.py). Absent (None) on
+    every surface when it cannot be backed by a readable plan and log (C6)."""
+
+    slug: str
+    title: str = Field(max_length=120)
+    kind: Literal["build", "fix", "adhoc"]
+    end_result: str = Field(default="", max_length=300)
+    steps: list[InitiativeStep]
+    done: int
+    total: int
+    #: Words only ("· k skipped"); never in the track or the ARIA numbers.
+    skipped: int = 0
+    current_step: str | None = None
+    #: An S6 rule 9 value, or "closed".
+    condition: str
+    text: str = Field(max_length=300)
+    #: parked, blocked, issues, pr_closed.
+    attention: bool = False
+    closed: bool = False
+    closed_reason: str | None = None
+    shown_pr: InitiativePR | None = None
+    prs: list[InitiativePR] = Field(default_factory=list)
+    #: The record's updated_at.
+    source_at: str | None = None
+
+
 class SessionCard(Strict):
     identity: SessionIdentity
     objective_excerpt: str | None = None
@@ -317,6 +368,8 @@ class SessionCard(Strict):
     awaiting_count: int = 0
     last_update_age: str | None = Field(default=None, max_length=64)
     pane_context: list[PaneContext] = Field(default_factory=list)
+    #: cc-initiative-progress-bar: the selected initiative, or None (C6).
+    initiative: InitiativeProgress | None = None
 
 
 # ── projects (command-center-project-sessions) ─────────────────────────────────
@@ -570,6 +623,8 @@ class SessionDetailView(Strict):
     #: obligations only); it is paged through GET /api/sessions/{key}/transcript. None only when
     #: the projection itself failed for this session.
     orchestrator: OrchestratorView | None = None
+    #: cc-initiative-progress-bar: the selected initiative, or None (C6).
+    initiative: InitiativeProgress | None = None
 
 
 # ── requests ─────────────────────────────────────────────────────────────────
