@@ -2825,8 +2825,11 @@ if [ -s "$WORK/usage-skill.txt" ] && _agent_loads_protocol \
 else
   bad "T-USAGE-DOC-LOCKSTEP canonical Usage Awareness or agent loader contract missing"
 fi
-sed -n '/^24\. \*\*Evidence is bridge-owned/,/^---$/p' "$ROOT/skills/forge-orchestrator/SKILL.md" > "$WORK/ev-skill.txt"
-sed -n '/^24\. \*\*Evidence is bridge-owned/,/^---$/p' "$ROOT/agents/forge-orchestrator.md"        > "$WORK/ev-agent.txt"
+# Rule 24's text ends at the `---` that closes the Hard Rules OR at the next numbered rule: Hard Rule 25
+# (cc-initiative-progress-bar) lives in the skill only; the agent stub restates Rule 24 alone. BSD sed
+# has no alternation, hence awk. Output = Rule 24's lines without the terminator, in both copies.
+awk '/^24\. \*\*Evidence is bridge-owned/{p=1} p&&(/^---$/||/^25\. \*\*/){exit} p' "$ROOT/skills/forge-orchestrator/SKILL.md" > "$WORK/ev-skill.txt"
+awk '/^24\. \*\*Evidence is bridge-owned/{p=1} p&&(/^---$/||/^25\. \*\*/){exit} p' "$ROOT/agents/forge-orchestrator.md"        > "$WORK/ev-agent.txt"
 if [ -s "$WORK/ev-skill.txt" ] && diff -q "$WORK/ev-skill.txt" "$WORK/ev-agent.txt" >/dev/null; then
   ok "T-EV-DOC-LOCKSTEP Hard Rule 24 agrees across the skill and agent copies"
 else

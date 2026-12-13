@@ -21,6 +21,15 @@ test each group → full validation → report.
 
 Write coder-report.md to .dev/proposals/{slug}/
 
+Progress ticks for the Command Center bar (best-effort; they never block this stage):
+- Before the first commit group, declare one task per commit group in implementation.md, ids g<n>
+  by the group's ordinal there (one task, g1, when it defines no groups):
+    ~/bin/forge-bridge initiative task set --slug {slug} --step coding --noun "commit group" --task "g1=<group 1 title>" --task "g2=<group 2 title>"
+- After each group's commit:
+    ~/bin/forge-bridge initiative task done --slug {slug} --step coding --task g<n>
+- A WARN from either command is safe to ignore: continue the stage. On a resumed run, re-declare the
+  same ids (an identical declaration is a no-op); never pass --replace.
+
 Report in .dev/proposals/{slug}/coder-report.md:
 - Commit groups applied (N of M)
 - Tests: pass/fail per group

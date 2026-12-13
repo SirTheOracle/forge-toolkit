@@ -159,6 +159,11 @@ wait for PR instructions. **Never open the PR autonomously.** Tell the
 user: "Pipeline complete for {slug}. Ready for PR — let me know when to
 open it."
 
+**Record the PR on the initiative (Hard Rule 25).** Only after you open the PR
+on the operator's instruction: `~/bin/forge-bridge initiative pr --slug {slug}
+--url <PR URL> --state open`; only after you merge it on instruction: the same
+with `--state merged`. Recording a PR never authorizes opening or merging one.
+
 **Between-stage protocol** — after each stage:
 
 1. Spawn the digest agent (per Dispatch Protocol step 3)
@@ -350,6 +355,10 @@ operator's call — **never open the PR autonomously.** Tell the user: "Fix
 pipeline complete for {slug}. Ready for verification and PR — let me know
 when."
 
+**Record the PR on the initiative (Hard Rule 25)** exactly as in build
+Pipeline Mode: `initiative pr --slug {slug} --url <PR URL> --state open` after
+opening it on instruction, `--state merged` after merging it on instruction.
+
 If the operator authorizes correction after `fix-qa`, dispatch HIGH-tier
 `fix-code` against an updated authorized plan before `fix-qa-retry`. Never use
 the build `qa-fix` throughput route for fix work. The retry must read the bridge's
@@ -515,6 +524,15 @@ All coordination goes through `~/bin/forge-bridge`:
 ~/bin/forge-bridge context                       # show current pipeline state
 ~/bin/forge-bridge set-context --slug <s>        # set active pipeline
 ~/bin/forge-bridge add-note <text>               # annotate context
+
+# Initiative: the plan behind the Command Center progress bar (Hard Rule 25)
+~/bin/forge-bridge initiative start --slug <s> --kind build|fix|adhoc --title <t> [--end-result <r>] \
+    [--task "id=title"]... [--step "id=title:stage"]... [--reproduce] [--tier quick] [--select] [--new-run]
+~/bin/forge-bridge initiative resume --slug <s>  # after a restart, recovery or switching back
+~/bin/forge-bridge initiative step add|done|skip|unskip|remove --slug <s> ...
+~/bin/forge-bridge initiative pr --slug <s> --url <PR URL> --state open|merged|closed
+~/bin/forge-bridge initiative pr-refresh --slug <s>   # re-reads each RECORDED PR; never discovers one
+~/bin/forge-bridge initiative close --slug <s> --reason <r> | show --slug <s> | check --slug <s>
 ```
 
 ### Bridge Hooks
@@ -595,6 +613,13 @@ The user might say any of these:
 
 When the request is ambiguous, ask. Don't guess.
 
+**Ad hoc feature items need a plan first (Hard Rule 25).** A row above that
+changes code, config or docs — "Fix the test failure and tell codex to
+continue", a dispatched fix or change — is an ad hoc **feature** item: run
+`initiative start --kind adhoc` with its end result and tasks before any work or
+dispatch. A one-line answer ("What's codex doing?", "Where did we leave off?")
+is not one and needs no plan.
+
 **None of the rows above authorize local execution of a pipeline stage.** They
 cover ad-hoc requests. Build stages route per Hard Rule 22; fix stages route
 per **Fix Pipeline Mode** — every one of them to a worker pane. If a request
@@ -611,6 +636,14 @@ Every task gets a slug. Every slug gets a directory at `.dev/proposals/{slug}/`.
 - **Ad-hoc task**: Generate a descriptive slug. Example: `review-abc123`, `debug-auth-tests`
 
 You pick the slug. Don't ask the user unless it matters.
+
+**Follow-ups keep their own slug.** A follow-up on a sibling slug (`<slug>-review`,
+`<slug>-fix`) keeps its own slug, log, constraints and artifacts. Record it on the
+parent initiative as a stage-less step — `~/bin/forge-bridge initiative step add
+--slug <parent> --id <sibling> --title "..."` — and tick it with `initiative step
+done --slug <parent> --step <sibling>` when the sibling's result is accepted. The
+sibling's own `initiative start` (without `--select`) and its dispatches leave the
+parent selected.
 
 ---
 
@@ -1146,6 +1179,12 @@ In pipeline mode, advancement is automatic. After each stage:
      Heuristic from Pipeline Mode section
 6. **Begin the next stage** by following its dispatch protocol from the
    stage details above
+7. **Keep the initiative's plan true (Hard Rule 25).** When a looping step has
+   passed and no later stage will be dispatched, or a stage's closed row lacks
+   `FORGE_DONE`, run `~/bin/forge-bridge initiative step done --slug {slug}
+   --step <id>`. For a stage you deliberately do not run (e.g. `forge-skip qa`),
+   run `initiative step skip --slug {slug} --step <id> --reason "<why>"`. The
+   same applies in Fix Pipeline Mode.
 
 **Sequence reference:**
 
@@ -1203,6 +1242,9 @@ let me know when to open it.` and STOP.
 
 **Never open the PR autonomously.** PR creation is an explicit user
 instruction outside pipeline mode.
+
+The initiative bar reads "Ready for PR" here and is full only once a merged
+PR is recorded (`initiative pr ... --state merged`, after an instructed merge).
 
 ---
 
@@ -1313,7 +1355,11 @@ Start with the context file, then drill into logs only if needed:
 6. **If a background (digest) agent failed**, check the stage's output
    artifact on disk. If it exists and is complete, the digest can be
    re-spawned via `forge-bridge digest`. If not, re-dispatch the stage.
-7. Tell the user what you found.
+7. **Re-select the initiative** you are working: `~/bin/forge-bridge initiative
+   resume --slug {slug}` (a new session incarnation shows no bar until you do).
+   If it has a recorded `open` PR, run `~/bin/forge-bridge initiative pr-refresh
+   --slug {slug}`.
+8. Tell the user what you found.
 
 ---
 
@@ -1757,6 +1803,37 @@ Background agent failures follow this protocol:
     - **`UNKNOWN` is not a failure.** An unprobeable repo, a stale report, or a
       re-dispatched stage still in flight all grade `UNKNOWN`, which never refuses
       and never contradicts. Do not treat it as a blocker or a green light.
+
+25. **Every initiative has a written plan: the Command Center's progress bar.**
+    `.dev/initiatives/<slug>.yml` is the plan; the bar is computed from it and the
+    slug's log. A plan that is not written means no bar (never a wrong one).
+
+    - **Ad hoc feature items** (a code, config or docs change — not a one-line
+      answer): before any work or dispatch, `initiative start --slug <s> --kind
+      adhoc --title "..." --end-result "..." --task "id=title"...`. A task you will
+      dispatch is a stage step: `--step "id=title:adhoc"` (a stage is claimed by
+      at most one step). Run `initiative step done --slug <s> --step <id>` as each
+      task is verified. End with `initiative pr` or `initiative close --slug <s>
+      --reason "..."`. With `FORGE_INITIATIVE_MODE=enforce` the bridge refuses an
+      unplanned ad hoc row (`INITIATIVE_PLAN_MISSING`, exit 6) and prints the
+      exact command.
+    - **Build and fix pipelines** start with `initiative start --slug {slug} --kind
+      build|fix --title "..."` (`--tier quick` / `--reproduce` as dispatched); the
+      bridge scaffolds a record at the first row if you forget. After a restart,
+      recovery or switching back: `initiative resume --slug {slug}`.
+    - **Starting a new initiative while the current one is still live** (not
+      closed, PR not merged): either close the current one, or pass `start
+      --select`. Never pass `--select` for a sibling follow-up (see **Slugs**).
+    - **PRs** (see the Completion conditions): record `--state open` after an
+      instructed open and `--state merged` after an instructed merge. **Freshness:**
+      at the start of every orchestrator turn while the selected initiative has a
+      recorded `open` PR, run `initiative pr-refresh --slug {slug}` (one
+      time-boxed `gh pr view` per recorded PR). The bar shows a PR's state as of
+      its `recorded_at`: a PR merged on GitHub while you are idle reads "PR #n open
+      · recorded <date>" until the next turn or recovery refreshes it — it
+      understates, never overstates.
+    - Workers tick commit groups themselves (`initiative task set|done`, in the
+      `coding` and `fix-code` prompts); a WARN there never blocks a stage.
 
 ---
 
