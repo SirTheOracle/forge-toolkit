@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -118,6 +118,14 @@ export function fixtureCli(...args: string[]) {
 export async function fixtureCliAsync(...args: string[]) {
   const { spawn } = await import("node:child_process");
   spawn(resolve(FIXTURE, "venv/bin/python3"), [resolve(FIXTURE, "bin/cli.py"), ...args], { stdio: "ignore", env: FIXTURE_ENV });
+}
+/** cc-initiative-progress-bar: write one fixture file under fixture/ exactly as the bridge would leave
+ * it (records, selections and log rows are YAML; JSON is YAML). Additive: nothing else uses it, and
+ * resetFixture() already removes fixture/.dev, so no spec's setup or teardown changes. */
+export function writeFixtureFile(rel: string, data: unknown) {
+  const path = resolve(FIXTURE, "fixture", rel);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, typeof data === "string" ? data : JSON.stringify(data, null, 1));
 }
 /** Merge keys into the fixture state (same as acceptance.spec's alter()). */
 export function alterFixture(change: Record<string, unknown>) {

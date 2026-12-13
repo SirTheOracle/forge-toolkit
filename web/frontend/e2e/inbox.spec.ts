@@ -98,12 +98,15 @@ test("a terminal-only session offers no answer target, and its dialog has no but
   await expect(page.getByText(/Plain message/)).toHaveCount(0);
 });
 
-test("there is no stage bar and no position count (C6)", async ({ page }) => {
+// cc-initiative-progress-bar: a companion, not an inversion — this fixture session has no plan, so it
+// still shows no bar and no count (C6). The bar itself is e2e/initiative.spec.ts.
+test("no plan: no bar and no count (C6)", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: /^forge-e2e/ }).click();
   await expect(page.getByLabel("message")).toBeVisible();
   await expect(page.getByRole("img")).toHaveCount(0);
   await expect(page.getByText(/\d+ of \d+/)).toHaveCount(0);
+  await expect(page.getByRole("progressbar")).toHaveCount(0);
 });
 
 test("with an ask open and nothing chosen, Send is a plain message and the ask stays open (C13)", async ({ page }) => {

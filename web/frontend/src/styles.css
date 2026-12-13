@@ -289,6 +289,32 @@ svg.lucide.fi-project-icon { color: var(--project, var(--muted)); }
 .context-high .context-fill { background: var(--warn); }
 .context-high .context-value { color: var(--warn); font-weight: 600; }
 .context-unknown .context-value { color: var(--muted); }
+/* cc-initiative-progress-bar: the initiative strip (pane) and mini bar (inbox rows, Details). ONE
+   geometry: a flex:1 segment per COUNTED step; the only fill is a whole done segment (--accent).
+   Progress inside a step is a tick mark in the outline colour (--accentLine), never the fill. */
+.initiative-strip { display: grid; gap: 3px; min-width: 0; font-size: var(--fs-12); }
+.initiative-title { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: var(--text); }
+.initiative-bar { display: flex; gap: 2px; min-width: 0; height: 4px; }
+.initiative-seg { position: relative; flex: 1 1 0; min-width: 0; box-sizing: border-box; border-radius: 2px; background: var(--track); }
+.initiative-seg[data-state="done"] { background: var(--accent); }
+/* Outlines are inset shadows / negative-offset outlines, never borders: a border would widen the
+   segment under flex:1 1 0 and break filled share = done/total (C3/C4). */
+.initiative-seg[data-state="unrecorded"] { outline: 1px dotted var(--muted); outline-offset: -1px; background: transparent; }
+.initiative-seg[data-current] { box-shadow: inset 0 0 0 1px var(--accentLine); background: transparent; }
+.initiative-seg[data-current][data-tone="warn"] { box-shadow: inset 0 0 0 1px var(--warn); }
+.initiative-seg[data-current][data-tone="danger"] { box-shadow: inset 0 0 0 1px var(--danger); }
+.initiative-ticks { position: absolute; inset: 0; display: flex; gap: 1px; padding: 0 1px; }
+.initiative-tick { flex: 1 1 0; min-width: 0; border-radius: 1px; box-shadow: inset 0 0 0 1px var(--accentLine); background: transparent; }
+.initiative-tick[data-done] { background: var(--accentLine); }
+.initiative-tick-line { position: absolute; left: 0; bottom: -2px; height: 1px; border: 0; background: var(--accentLine); }
+.initiative-meta { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-variant-numeric: tabular-nums; }
+.initiative-pr { min-width: 0; color: var(--muted); overflow-wrap: anywhere; }
+.initiative-pr .rich p { margin: 0; }
+.initiative-mini { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.initiative-mini .initiative-bar { width: 48px; height: 3px; }
+/* R3 (S12/S13): the inbox bar's visible identity — name, then bar and count, never wrapped apart. */
+.fi-initiative { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; min-width: 0; }
+.fi-initiative-name { max-width: 16ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
 .latest-reply { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .conversation, .details-panel { min-height: 0; overflow-y: auto; padding: 15px 16px; }

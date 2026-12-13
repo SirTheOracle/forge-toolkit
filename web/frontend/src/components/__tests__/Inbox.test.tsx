@@ -5,7 +5,7 @@ import type { InboxFilter } from "../Inbox";
 import { buildInbox } from "../../inbox";
 import type { CoverIntent } from "../../inbox";
 import { memberships } from "../../scope";
-import { awaiting, makeAsk, makeCard, makeDetail, makeFleet, orchestrator, stageFacts } from "../../test-fixtures";
+import { awaiting, makeAsk, makeCard, makeDetail, makeFleet, makeInitiative, orchestrator, stageFacts } from "../../test-fixtures";
 import type { BoardItem, FleetSnapshot, SessionDetailView } from "../../types";
 
 const hot: BoardItem = { condition: "NEEDS-ASK", row_class: "hot", state: "needs-input", msg: "m",
@@ -149,5 +149,55 @@ describe("Inbox", () => {
     expect(within(row).getByText("forge-toolkit")).toHaveClass("row-project", "fi-blue");
     expect(screen.getByRole("button", { name: /^b · / }).getAttribute("title")).not.toContain("project:");
     expect(within(screen.getByRole("button", { name: /^b · / })).getByText("No project")).toBeInTheDocument();
+  });
+});
+
+describe("Inbox: the initiative on its row (cc-initiative-progress-bar S12)", () => {
+  it("names the initiative VISIBLY beside each bar in BOTH groups; an ask row keeps the ask's attribution (R3, U1)", () => {
+    const initiative = makeInitiative();
+    const fleet = makeFleet([
+      makeCard("a", { open_ask_count: 1, awaiting_count: 1, initiative, stage: stageFacts({ active_pipeline: "alpha" }) }),
+      makeCard("b", { initiative, stage: stageFacts({ active_pipeline: "beta" }) }),
+      makeCard("c", { open_ask_count: 1, awaiting_count: 1, initiative, stage: stageFacts({ active_pipeline: "gamma" }) })]);
+    const asked = makeDetail("a", { asks: [makeAsk("k", { slug: "alpha", stage: "coding" })],
+      orchestrator: orchestrator({ awaiting_owner: [awaiting("ask", { ask_key: "k" })] }) });
+    const unattributed = makeDetail("c", { asks: [makeAsk("m", { slug: null, stage: null })],
+      orchestrator: orchestrator({ awaiting_owner: [awaiting("ask", { ask_key: "m" })] }) });
+    show(fleet, { a: asked, c: unattributed });
+    for (const [name, group, own] of [["a", "needs", "alpha"], ["b", "running", "qf"], ["c", "needs", "qf"]] as const) {
+      const row = screen.getByRole("button", {
+        name: new RegExp(`^${name} · ${own} · .* · initiative qf \\(Quick fix\\): 1 of 3 steps$`) });
+      expect(row.closest("li")).toHaveAttribute("data-group", group);
+      // The bar's and count's only enclosing group is .fi-initiative, whose FIRST child is the visible name.
+      const groupEl = row.querySelector(".fi-row-meta > .fi-initiative") as HTMLElement;
+      expect(groupEl).not.toBeNull();
+      expect(Array.from(groupEl.children).map((c) => c.className)).toEqual(["fi-initiative-name", "initiative-mini"]);
+      expect(groupEl.children[0]).toHaveTextContent(/^qf$/);
+      expect(groupEl.children[0]).toHaveAttribute("title", "Quick fix");
+      expect(groupEl.textContent).toBe("qf1 of 3");                       // name, then count: visible text
+      const mini = groupEl.children[1] as HTMLElement;
+      expect(mini.querySelectorAll(".initiative-seg")).toHaveLength(3);
+      expect(mini.querySelectorAll('.initiative-seg[data-state="done"]')).toHaveLength(1);
+      expect(groupEl.previousElementSibling).toHaveClass("fi-status");
+      expect(row.querySelectorAll(".initiative-mini")).toHaveLength(1);
+    }
+    // The ask row's own visible slug and stage are still the ask's; the unattributed row shows the initiative.
+    const askStatus = screen.getByRole("button", { name: /^a · / }).querySelector(".fi-status")!;
+    expect(askStatus).toHaveTextContent("alpha · coding");
+    expect(askStatus).not.toHaveTextContent("qf");
+    expect(screen.getByRole("button", { name: /^c · / }).querySelector(".fi-status")).toHaveTextContent("qf");
+  });
+
+  it("renders a plan-less row byte-identically: field absent, null, or an empty plan", () => {
+    const html = (over: Partial<Parameters<typeof makeCard>[1]>) => {
+      const { container, unmount } = show(makeFleet([makeCard("a", { stage: stageFacts({ active_pipeline: "alpha" }), ...over })]));
+      const out = container.innerHTML;
+      unmount();
+      return out;
+    };
+    const absent = html({});
+    expect(html({ initiative: null })).toBe(absent);
+    expect(html({ initiative: makeInitiative({ total: 0, done: 0 }) })).toBe(absent);
+    expect(absent).not.toMatch(/initiative|\d+ of \d+/);
   });
 });
