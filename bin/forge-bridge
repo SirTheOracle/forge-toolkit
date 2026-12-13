@@ -8782,8 +8782,10 @@ except Exception: print("")')"
 # S15: rc 0 = pass (or observe), 6 = enforce refusal, 1 = invalid FORGE_INITIATIVE_MODE (a typo is a
 # hard error, as for FORGE_CONSTRAINTS_MODE). Registered stages (config/orchestrator-assets.json) and
 # the operational list in the library always pass. A check that cannot run is a WARN, never a refusal.
+# S18: the default is ENFORCE (C5: ad hoc work has a plan); FORGE_INITIATIVE_MODE=observe is the
+# audited kill switch.
 _initiative_plan_check() {   # <slug> <stage> <project root> <row session> <row incarnation>
-    local mode="${FORGE_INITIATIVE_MODE:-observe}" lib out rc req
+    local mode="${FORGE_INITIATIVE_MODE:-enforce}" lib out rc req
     case "$mode" in
         observe|enforce) ;;
         *) _emit_event ERROR "$1" "stage=$2 reason=initiative-mode-invalid mode=$(_sanitize_event_value "$mode")"
@@ -12674,8 +12676,8 @@ case "${1:-help}" in
         echo "  initiative pr --slug <s> --url https://github.com/<o>/<r>/pull/<n> --state open|merged|closed"
         echo "  initiative pr-refresh --slug <s>   Re-read each RECORDED PR's state (gh pr view, 5 s each; never discovery)"
         echo "                                log and dispatch check ad hoc work (a stage neither registered nor operational)"
-        echo "                                for a plan step: INITIATIVE_PLAN_MISSING warns under FORGE_INITIATIVE_MODE=observe"
-        echo "                                (the default) and refuses with exit 6 under enforce. --dry-run is never checked."
+        echo "                                for a plan step: INITIATIVE_PLAN_MISSING refuses with exit 6 (enforce, the default);"
+        echo "                                FORGE_INITIATIVE_MODE=observe downgrades it to a warning. --dry-run is never checked."
         echo "  verify-decision --slug <s> --callback-id <id> --pending-timestamp <ts>"
         echo "                                Bind verify/DONE to .dev/qa/<slug>/verification-report.yaml, hash it, transition terminal state; prints FINALIZE_READY"
         echo "  finalize --slug <s> [--dry-run]  Clear all four workers (proven) + publish the single bare COMPLETE via a durable outbox"
