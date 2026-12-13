@@ -1,0 +1,3 @@
+pipeline: fixture
+entries:
+  - {stage: adhoc, response: null}

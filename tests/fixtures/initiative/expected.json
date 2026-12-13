@@ -1,0 +1,497 @@
+{
+ "files": {
+  "invalid/adhoc-no-end-result.yml": {
+   "reason": "requires end_result",
+   "valid": false
+  },
+  "invalid/anchor-at-zero.yml": {
+   "reason": "run.log_anchor must be null",
+   "valid": false
+  },
+  "invalid/anchor-missing.yml": {
+   "reason": "run.log_anchor must be sha256",
+   "valid": false
+  },
+  "invalid/attempt-no-fingerprint.yml": {
+   "reason": "row_fingerprint must be sha256",
+   "valid": false
+  },
+  "invalid/attempt-no-index.yml": {
+   "reason": ".run_id is not a run id",
+   "valid": false
+  },
+  "invalid/bad-schema.yml": {
+   "reason": "schema must be",
+   "valid": false
+  },
+  "invalid/bad-step-id.yml": {
+   "reason": "is not a step id",
+   "valid": false
+  },
+  "invalid/closed-no-reason.yml": {
+   "reason": "closed_reason must be",
+   "valid": false
+  },
+  "invalid/confirmed-no-fingerprint.yml": {
+   "reason": "confirmed_fingerprint must be sha256",
+   "valid": false
+  },
+  "invalid/confirmed-no-index.yml": {
+   "reason": "confirmed_index must be an integer",
+   "valid": false
+  },
+  "invalid/confirmed-on-marker.yml": {
+   "reason": "confirmed_at is only for stage steps without done_markers",
+   "valid": false
+  },
+  "invalid/done-on-stage-step.yml": {
+   "reason": "done_at is only for stage-less steps",
+   "valid": false
+  },
+  "invalid/dup-stage.yml": {
+   "reason": "claimed by more than one step",
+   "valid": false
+  },
+  "invalid/dup-step-id.yml": {
+   "reason": "duplicate step id",
+   "valid": false
+  },
+  "invalid/floor-missing.yml": {
+   "reason": "run.log_floor must be an integer",
+   "valid": false
+  },
+  "invalid/floor-negative.yml": {
+   "reason": "run.log_floor must be an integer",
+   "valid": false
+  },
+  "invalid/id-mismatch.yml": {
+   "reason": "id must equal the slug",
+   "valid": false
+  },
+  "invalid/kind-unknown.yml": {
+   "reason": "kind must be",
+   "valid": false
+  },
+  "invalid/malformed.yml": {
+   "reason": "YAML parse failed",
+   "valid": false
+  },
+  "invalid/not-mapping.yml": {
+   "reason": "not a mapping",
+   "valid": false
+  },
+  "invalid/one-step.yml": {
+   "reason": "steps must hold 2..24",
+   "valid": false
+  },
+  "invalid/owner-inc-letters.yml": {
+   "reason": "incarnation must be a digit string",
+   "valid": false
+  },
+  "invalid/owners-empty.yml": {
+   "reason": "run.owners must hold 1..16",
+   "valid": false
+  },
+  "invalid/pr-bad-repo.yml": {
+   "reason": "repo must be owner/name",
+   "valid": false
+  },
+  "invalid/pr-duplicate.yml": {
+   "reason": "recorded twice",
+   "valid": false
+  },
+  "invalid/pr-not-last.yml": {
+   "reason": "must be last",
+   "valid": false
+  },
+  "invalid/pr-url-mismatch.yml": {
+   "reason": "url must be",
+   "valid": false
+  },
+  "invalid/pr-with-stages.yml": {
+   "reason": "may not carry stages",
+   "valid": false
+  },
+  "invalid/selection.bad-inc.yml": {
+   "reason": "incarnation must be a digit string",
+   "valid": false
+  },
+  "invalid/selection.bad-slug.yml": {
+   "reason": "slug is not valid",
+   "valid": false
+  },
+  "invalid/selection.wrong-session.yml": {
+   "reason": "session must equal",
+   "valid": false
+  },
+  "invalid/skip-and-done.yml": {
+   "reason": "both skipped and done",
+   "valid": false
+  },
+  "invalid/skip-no-reason.yml": {
+   "reason": "skip_reason must be",
+   "valid": false
+  },
+  "invalid/too-many-tasks.yml": {
+   "reason": "tasks must hold at most 24",
+   "valid": false
+  },
+  "invalid/ts-offset.yml": {
+   "reason": "run.started_at",
+   "valid": false
+  },
+  "invalid/ts-space.yml": {
+   "reason": "created_at",
+   "valid": false
+  },
+  "invalid/ts-unquoted.yml": {
+   "reason": "updated_at",
+   "valid": false
+  },
+  "invalid/two-pr.yml": {
+   "reason": "exactly one kind: pr",
+   "valid": false
+  },
+  "invalid/unknown-key.yml": {
+   "reason": "unknown keys",
+   "valid": false
+  },
+  "logs/empty-list.yml": {
+   "reason": "",
+   "valid": true
+  },
+  "logs/empty-other-slug.yml": {
+   "reason": "entries is not a list",
+   "valid": false
+  },
+  "logs/empty-stage.yml": {
+   "reason": "stage",
+   "valid": false
+  },
+  "logs/empty.yml": {
+   "reason": "",
+   "valid": true
+  },
+  "logs/entries-missing.yml": {
+   "reason": "entries is not a list",
+   "valid": false
+  },
+  "logs/entries-not-list.yml": {
+   "reason": "entries is not a list",
+   "valid": false
+  },
+  "logs/entries-null.yml": {
+   "reason": "entries is not a list",
+   "valid": false
+  },
+  "logs/impossible-timestamp.yml": {
+   "reason": "timestamp",
+   "valid": false
+  },
+  "logs/malformed.yml": {
+   "reason": "YAML parse failed",
+   "valid": false
+  },
+  "logs/missing-stage.yml": {
+   "reason": "stage",
+   "valid": false
+  },
+  "logs/missing-timestamp.yml": {
+   "reason": "timestamp",
+   "valid": false
+  },
+  "logs/non-mapping.yml": {
+   "reason": "is not a mapping",
+   "valid": false
+  },
+  "logs/non-z-timestamp.yml": {
+   "reason": "timestamp",
+   "valid": false
+  },
+  "logs/row-not-mapping.yml": {
+   "reason": "is not a mapping",
+   "valid": false
+  },
+  "logs/stage-not-string.yml": {
+   "reason": "stage",
+   "valid": false
+  },
+  "logs/unquoted-timestamp.yml": {
+   "reason": "timestamp",
+   "valid": false
+  },
+  "logs/valid.yml": {
+   "reason": "",
+   "valid": true
+  },
+  "valid/adhoc-base.yml": {
+   "reason": "",
+   "valid": true
+  },
+  "valid/build-full.yml": {
+   "reason": "",
+   "valid": true
+  },
+  "valid/closed-merged.yml": {
+   "reason": "",
+   "valid": true
+  },
+  "valid/fix-quick.yml": {
+   "reason": "",
+   "valid": true
+  },
+  "valid/selection.forgetoolkit.yml": {
+   "reason": "",
+   "valid": true
+  }
+ },
+ "plan_current": [
+  {
+   "current": true,
+   "file": "valid/adhoc-base.yml",
+   "incarnation": "1795283534",
+   "name": "active owned",
+   "session": "forgetoolkit"
+  },
+  {
+   "current": false,
+   "file": "valid/adhoc-base.yml",
+   "incarnation": "1",
+   "name": "another incarnation",
+   "session": "forgetoolkit"
+  },
+  {
+   "current": false,
+   "file": "valid/adhoc-base.yml",
+   "incarnation": "1795283534",
+   "name": "another session",
+   "session": "sibling"
+  },
+  {
+   "current": false,
+   "file": "valid/closed-merged.yml",
+   "incarnation": "1795283534",
+   "name": "closed with merged PR",
+   "session": "forgetoolkit"
+  },
+  {
+   "current": false,
+   "file": "invalid/two-pr.yml",
+   "incarnation": "1795283534",
+   "name": "invalid record",
+   "session": "forgetoolkit"
+  }
+ ],
+ "pr_step_done": [
+  {
+   "done": false,
+   "name": "none",
+   "prs": []
+  },
+  {
+   "done": false,
+   "name": "open",
+   "prs": [
+    {
+     "state": "open"
+    }
+   ]
+  },
+  {
+   "done": false,
+   "name": "closed",
+   "prs": [
+    {
+     "state": "closed"
+    }
+   ]
+  },
+  {
+   "done": false,
+   "name": "merged+open",
+   "prs": [
+    {
+     "state": "merged"
+    },
+    {
+     "state": "open"
+    }
+   ]
+  },
+  {
+   "done": true,
+   "name": "merged",
+   "prs": [
+    {
+     "state": "merged"
+    }
+   ]
+  },
+  {
+   "done": true,
+   "name": "merged+closed",
+   "prs": [
+    {
+     "state": "merged"
+    },
+    {
+     "state": "closed"
+    }
+   ]
+  }
+ ],
+ "shown_pr": [
+  {
+   "name": "none",
+   "prs": [],
+   "shown": null
+  },
+  {
+   "name": "open#1 then merged#2",
+   "prs": [
+    {
+     "number": 1,
+     "recorded_at": "2030-01-01T00:00:00Z",
+     "repo": "o/r",
+     "state": "open"
+    },
+    {
+     "number": 2,
+     "recorded_at": "2030-01-02T00:00:00Z",
+     "repo": "o/r",
+     "state": "merged"
+    }
+   ],
+   "shown": [
+    "o/r",
+    1
+   ]
+  },
+  {
+   "name": "merged#2 then open#1",
+   "prs": [
+    {
+     "number": 2,
+     "recorded_at": "2030-01-02T00:00:00Z",
+     "repo": "o/r",
+     "state": "merged"
+    },
+    {
+     "number": 1,
+     "recorded_at": "2030-01-01T00:00:00Z",
+     "repo": "o/r",
+     "state": "open"
+    }
+   ],
+   "shown": [
+    "o/r",
+    1
+   ]
+  },
+  {
+   "name": "two open: the newer",
+   "prs": [
+    {
+     "number": 1,
+     "recorded_at": "2030-01-01T00:00:00Z",
+     "repo": "o/r",
+     "state": "open"
+    },
+    {
+     "number": 2,
+     "recorded_at": "2030-01-03T00:00:00Z",
+     "repo": "o/r",
+     "state": "open"
+    }
+   ],
+   "shown": [
+    "o/r",
+    2
+   ]
+  },
+  {
+   "name": "same second: the later position",
+   "prs": [
+    {
+     "number": 1,
+     "recorded_at": "2030-01-01T00:00:00Z",
+     "repo": "o/r",
+     "state": "open"
+    },
+    {
+     "number": 2,
+     "recorded_at": "2030-01-01T00:00:00Z",
+     "repo": "o/r",
+     "state": "open"
+    }
+   ],
+   "shown": [
+    "o/r",
+    2
+   ]
+  },
+  {
+   "name": "merged + closed",
+   "prs": [
+    {
+     "number": 2,
+     "recorded_at": "2030-01-01T00:00:00Z",
+     "repo": "o/r",
+     "state": "merged"
+    },
+    {
+     "number": 1,
+     "recorded_at": "2030-01-05T00:00:00Z",
+     "repo": "o/r",
+     "state": "closed"
+    }
+   ],
+   "shown": [
+    "o/r",
+    2
+   ]
+  },
+  {
+   "name": "all closed: newest",
+   "prs": [
+    {
+     "number": 1,
+     "recorded_at": "2030-01-02T00:00:00Z",
+     "repo": "o/r",
+     "state": "closed"
+    },
+    {
+     "number": 2,
+     "recorded_at": "2030-01-01T00:00:00Z",
+     "repo": "o/r",
+     "state": "closed"
+    }
+   ],
+   "shown": [
+    "o/r",
+    1
+   ]
+  },
+  {
+   "name": "same number, two repos",
+   "prs": [
+    {
+     "number": 5,
+     "recorded_at": "2030-01-02T00:00:00Z",
+     "repo": "b/y",
+     "state": "merged"
+    },
+    {
+     "number": 5,
+     "recorded_at": "2030-01-01T00:00:00Z",
+     "repo": "a/x",
+     "state": "open"
+    }
+   ],
+   "shown": [
+    "a/x",
+    5
+   ]
+  }
+ ]
+}

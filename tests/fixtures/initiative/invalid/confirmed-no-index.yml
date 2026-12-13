@@ -1,0 +1,29 @@
+schema: forge-initiative/2
+id: confirmed-no-index
+title: "Fixture confirmed-no-index"
+kind: build
+end_result: ""
+status: active
+closed_reason: null
+created_at: "2026-12-12T02:00:00Z"
+updated_at: "2026-12-12T02:00:00Z"
+run: {id: r-20261212T020000Z-0001, started_at: "2026-12-12T02:00:00Z", log_floor: 0, log_anchor: null, owners: [{session: forgetoolkit, incarnation: "1795283534", since: "2026-12-12T02:00:00Z"}]}
+steps:
+  - {id: proposal, title: Proposal, stages: [proposal, proposal-lite], skipped_at: "2026-12-12T02:00:00Z", skip_reason: "started at review"}
+  - {id: review, title: Review, stages: [review]}
+  - {id: incorporate, title: Incorporate, stages: [incorporate], confirmed_at: "2026-12-12T03:00:00Z"}
+  - {id: implementation, title: Implementation plan, stages: [implementation], rework: [impl-revise]}
+  - {id: impl-review, title: Implementation review, stages: [impl-review]}
+  - id: coding
+    title: Coding
+    stages: [coding]
+    task_noun: commit group
+    tasks_declared_by: claude-sonnet
+    tasks:
+      - {id: g1, title: "Token model", done_at: "2026-12-12T05:10:00Z"}
+      - {id: g2, title: "Rotation endpoint", done_at: null}
+  - {id: qa, title: QA, stages: [qa], rework: [qa-fix, qa-retry, coding-fix]}
+  - {id: verify, title: Verify, stages: [verify], done_markers: [CLEAR]}
+  - {id: pr, title: Pull request, kind: pr}
+attempts: []
+prs: [{repo: "owner/name", number: 131, url: "https://github.com/owner/name/pull/131", state: open, recorded_at: "2026-12-12T09:00:00Z"}]

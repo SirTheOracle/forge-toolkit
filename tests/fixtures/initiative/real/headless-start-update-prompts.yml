@@ -1,0 +1,103 @@
+# Reduced copy of the real .dev/proposals/headless-start-update-prompts/forge-log.yml (git-ignored), kept for
+# web/backend/tests/test_initiative.py. Every row, with its real timestamp, stage, from, to, session,
+# incarnation and response; prompt/files/provenance fields dropped (the projection reads none of them).
+pipeline: headless-start-update-prompts
+entries:
+- timestamp: '2026-12-11T03:05:41Z'
+  stage: proposal
+  from: claude
+  to: claude
+  session: forgetoolkit
+  incarnation: '1795283534'
+  response: 'FORGE_DONE: proposal — final-plan.md'
+- timestamp: '2026-12-11T03:28:30Z'
+  stage: review
+  from: claude
+  to: claude-opus
+  session: forgetoolkit
+  incarnation: '1795283534'
+  response: 'FORGE_DONE: review — see .dev/proposals/headless-start-update-prompts/review-feedback.md'
+- timestamp: '2026-12-11T03:33:44Z'
+  stage: incorporate
+  from: claude
+  to: claude-opus
+  session: forgetoolkit
+  incarnation: '1795283534'
+  response: 'FORGE_DONE: incorporate — see .dev/proposals/headless-start-update-prompts/incorporate-report.md'
+- timestamp: '2026-12-11T03:38:12Z'
+  stage: implementation
+  from: claude
+  to: claude-opus
+  session: forgetoolkit
+  incarnation: '1795283534'
+  response: 'FORGE_DONE: implementation — implementation.md (logged by orchestrator: stage ran ~3h7m, past the broker''s 2h delivery window, so the worker''s callback did not land)'
+- timestamp: '2026-12-11T07:07:11Z'
+  stage: impl-review
+  from: claude
+  to: claude-opus
+  session: forgetoolkit
+  incarnation: '1795283534'
+  response: 'FORGE_DONE: impl-review — see .dev/proposals/headless-start-update-prompts/impl-review.md'
+- timestamp: '2026-12-11T14:38:03Z'
+  stage: impl-revise
+  from: claude
+  to: claude-opus
+  session: forgetoolkit
+  incarnation: '1795283534'
+  response: 'FORGE_DONE: impl-revise — implementation.md revised for ruling 9; see implementation-revision-r9.md (bridge suite 583/0 on scratch clone)'
+- timestamp: '2026-12-11T15:20:25Z'
+  stage: coding
+  from: claude
+  to: claude-sonnet
+  session: forgetoolkit
+  incarnation: '1795283534'
+  response: 'FORGE_SUPERSEDED: re-dispatched coding (orphan-log-entries guard); auto-closed 2026-12-11T15:31:01Z'
+- timestamp: '2026-12-11T15:31:03Z'
+  stage: coding
+  from: claude
+  to: claude-sonnet
+  session: forgetoolkit
+  incarnation: '1795283534'
+  response: 'FORGE_SUPERSEDED: re-dispatched coding (orphan-log-entries guard); auto-closed 2026-12-11T15:56:05Z'
+- timestamp: '2026-12-11T15:56:07Z'
+  stage: coding
+  from: claude
+  to: claude-sonnet
+  session: forgetoolkit
+  incarnation: '1795283534'
+  response: 'FORGE_DONE: coding — see .dev/proposals/headless-start-update-prompts/coder-report.md'
+- timestamp: '2026-12-11T17:04:50Z'
+  stage: qa
+  from: claude
+  to: claude-sonnet
+  session: forgetoolkit
+  incarnation: '1795283534'
+  response: 'FORGE_DONE: qa — see .dev/qa/headless-start-update-prompts/issues.md — recommendation: fix-and-retest (1 MAJOR: lib/forge_panes.py list_panes() misreports live panes as dead on a multi-window session)'
+- timestamp: '2026-12-11T17:50:57Z'
+  stage: qa-fix
+  from: claude
+  to: claude-sonnet
+  session: forgetoolkit
+  incarnation: '1795283534'
+  response: 'FORGE_DONE: qa-fix — 56a4150 committed; see .dev/qa/headless-start-update-prompts/qa-fix-report.md (logged by orchestrator: worker''s DONE callback refused DELIVERY_RESULT_CARDINALITY after a plain git commit)'
+- timestamp: '2026-12-11T18:21:16Z'
+  stage: qa-retry
+  from: claude
+  to: claude-sonnet
+  session: forgetoolkit
+  incarnation: '1795283534'
+  response: 'FORGE_DONE: qa-retry — see .dev/qa/headless-start-update-prompts/issues.md'
+- timestamp: '2026-12-11T18:43:45Z'
+  stage: sync-main
+  from: claude
+  to: claude-sonnet
+  session: forgetoolkit
+  incarnation: '1795283534'
+  response: 'FORGE_DONE: sync-main — merge commit 47034a5 (origin/main 7e0f04e); see sync-main-report.md'
+- timestamp: '2026-12-11T19:20:27Z'
+  stage: verify
+  from: claude
+  to: claude-opus
+  session: forgetoolkit
+  incarnation: '1795283534'
+  response: 'FORGE_DONE: verify — CLEAR'

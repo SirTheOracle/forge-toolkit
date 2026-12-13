@@ -1,0 +1,15 @@
+schema: forge-initiative/2
+id: pr-url-mismatch
+title: "Fixture pr-url-mismatch"
+kind: adhoc
+end_result: "A fixture end result"
+status: active
+closed_reason: null
+created_at: "2026-12-12T02:00:00Z"
+updated_at: "2026-12-12T02:00:00Z"
+run: {id: r-20261212T020000Z-0001, started_at: "2026-12-12T02:00:00Z", log_floor: 0, log_anchor: null, owners: [{session: forgetoolkit, incarnation: "1795283534", since: "2026-12-12T02:00:00Z"}]}
+steps:
+  - {id: t1, title: "Task one"}
+  - {id: pr, title: Pull request, kind: pr}
+attempts: []
+prs: [{repo: "owner/name", number: 1, url: "https://github.com/owner/name/pull/2", state: open, recorded_at: "2026-12-12T09:00:00Z"}]

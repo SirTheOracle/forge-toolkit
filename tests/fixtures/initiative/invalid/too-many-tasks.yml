@@ -1,0 +1,17 @@
+schema: forge-initiative/2
+id: too-many-tasks
+title: "Fixture too-many-tasks"
+kind: adhoc
+end_result: "A fixture end result"
+status: active
+closed_reason: null
+created_at: "2026-12-12T02:00:00Z"
+updated_at: "2026-12-12T02:00:00Z"
+run: {id: r-20261212T020000Z-0001, started_at: "2026-12-12T02:00:00Z", log_floor: 0, log_anchor: null, owners: [{session: forgetoolkit, incarnation: "1795283534", since: "2026-12-12T02:00:00Z"}]}
+steps:
+  - id: t1
+    title: "Task one"
+    tasks: [{id: k0, title: "K0", done_at: null}, {id: k1, title: "K1", done_at: null}, {id: k2, title: "K2", done_at: null}, {id: k3, title: "K3", done_at: null}, {id: k4, title: "K4", done_at: null}, {id: k5, title: "K5", done_at: null}, {id: k6, title: "K6", done_at: null}, {id: k7, title: "K7", done_at: null}, {id: k8, title: "K8", done_at: null}, {id: k9, title: "K9", done_at: null}, {id: k10, title: "K10", done_at: null}, {id: k11, title: "K11", done_at: null}, {id: k12, title: "K12", done_at: null}, {id: k13, title: "K13", done_at: null}, {id: k14, title: "K14", done_at: null}, {id: k15, title: "K15", done_at: null}, {id: k16, title: "K16", done_at: null}, {id: k17, title: "K17", done_at: null}, {id: k18, title: "K18", done_at: null}, {id: k19, title: "K19", done_at: null}, {id: k20, title: "K20", done_at: null}, {id: k21, title: "K21", done_at: null}, {id: k22, title: "K22", done_at: null}, {id: k23, title: "K23", done_at: null}, {id: k24, title: "K24", done_at: null}]
+  - {id: pr, title: Pull request, kind: pr}
+attempts: []
+prs: []

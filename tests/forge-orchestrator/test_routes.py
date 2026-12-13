@@ -227,6 +227,7 @@ ensure_pipeline_log() { touch "$ROOT/MUTATED"; return 1; }
 _resolve_session() { printf 'fixture'; }
 timestamp() { printf '2026-09-23T12:00:00Z'; }
 yaml_escape() { printf '%s' "$1"; }
+_initiative_scaffold() { :; }
 '''
         env = {**os.environ, "ROOT": str(self.root), "FORGE_FORGE_BIN": str(TREE / "bin/forge"),
                "FORGE_PROMPTS_DIR": str(TREE / "prompts"), "FORGE_CODEX_ROLLOUT": "contain",

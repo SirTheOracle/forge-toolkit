@@ -1,0 +1,4 @@
+pipeline: fixture
+entries:
+  - {timestamp: "2026-12-12T03:00:00Z", stage: adhoc, response: null}
+  - {timestamp: "2026-12-12T03:00:01Z", stage: "", response: null}

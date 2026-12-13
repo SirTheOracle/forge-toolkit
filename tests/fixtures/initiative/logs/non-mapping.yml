@@ -1,0 +1,4 @@
+pipeline: fixture
+entries:
+  - 1
+  - "row"

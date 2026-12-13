@@ -28,6 +28,9 @@ python3 "$ROOT/tests/forge-bridge/p0-tests.py" WebBridgeContractTests WebInvento
 python3 "$ROOT/tests/forge-bridge/test_pane_probe.py" \
   && ok "T-PANE-PROBE lib/forge_pane_probe.py + forge cli-drift (headless-start-update-prompts steps 15, 20)" \
   || bad "T-PANE-PROBE lib/forge_pane_probe.py + forge cli-drift"
+python3 "$ROOT/tests/forge-bridge/test_initiative.py" \
+  && ok "T-INIT-LIB lib/forge_initiative.py: shared corpus, predicates, templates, commands, lock, scaffold (cc-initiative-progress-bar CG1)" \
+  || bad "T-INIT-LIB lib/forge_initiative.py unit tests"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/fbid.XXXXXX")"; WORK="$(cd "$WORK" && pwd -P)"
 P0_HELPER="$ROOT/tests/forge-bridge/p0-harness.py"
 P0_EVIDENCE="${FORGE_BRIDGE_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/forge-bridge-evidence.XXXXXX")}"
@@ -6619,6 +6622,329 @@ if command -v tmux >/dev/null 2>&1; then
   tmux kill-session -t "$DS" 2>/dev/null
 else
   echo "  (skip: tmux unavailable — #40 fix-route policy)"
+fi
+
+echo "── cc-initiative-progress-bar CG1: initiative records, selection, scaffold (real tmux) ──"
+if command -v tmux >/dev/null 2>&1; then
+  # BLOCK-LOCAL SESSION (the #40 idiom); the EXIT trap covers "${DS:-none}".
+  DS="fbinit-$$"; IR="$(mkR initroot)"
+  mk_session "$DS" 220 50 "$IR"
+  sleep 1
+  IP="$WORK/init-prompts"; mkdir -p "$IP"
+  for _s in adhoc fix-code fix-investigate fix-reproduce implementation review; do
+    printf 'initiative prompt for {{slug}} at {{stage}} to {{worker}}\n' > "$IP/$_s.txt"
+  done
+  ILOCKS="$IR/.dev/forge-tmp/init-infra-locks"; mkdir -p "$ILOCKS"
+  IENV="FORGE_WATCH_TRIGGER=0 FORGE_PROMPTS_DIR=$IP FORGE_INFRA_LOCK_DIR=$ILOCKS FORGE_WORKER_HYGIENE_MODE=observe"
+  IDIR="$IR/.dev/initiatives"
+  # ib <tag> <bridge args>: pane 0 (the orchestrator), both streams in out.<tag>.
+  ib(){ local tag="$1"; shift; run_in_pane "$DS:0.0" "$tag" "( cd $IR && $IENV $BRIDGE $* )"; }
+  # ibs <tag> <bridge args>: stdout and stderr SEPARATED into $WORK/<tag>.out / .err (rc in the marker).
+  ibs(){ local tag="$1"; shift; run_in_pane "$DS:0.0" "$tag" "( cd $IR && $IENV $BRIDGE $* >$WORK/$tag.out 2>$WORK/$tag.err )"; }
+  # iw <pane> <tag> <bridge args>: run from a WORKER pane (1 claude-opus .. 4 codex-b).
+  iw(){ local pane="$1" tag="$2"; shift 2; run_in_pane "$DS:0.$pane" "$tag" "( cd $IR && $IENV $BRIDGE $* )"; }
+  # ifield <slug> <python expression over d>: read a record field.
+  ifield(){ python3 -c 'import sys,yaml; d=yaml.safe_load(open(sys.argv[1])); print(eval(sys.argv[2]))' "$IDIR/$1.yml" "$2" 2>/dev/null; }
+  isel(){ python3 -c 'import sys,yaml; d=yaml.safe_load(open(sys.argv[1])); print(d["slug"], d["run_id"])' "$IDIR/selection.$DS.yml" 2>/dev/null; }
+  # iclose <pane> <slug> <stage> <worker>: the worker's real DONE callback closes the dispatched row.
+  iclose(){ run_in_pane "$DS:0.$1" "close-$2-$3" "( cd $IR && FORGE_WATCH_TRIGGER=0 $BRIDGE callback --slug $2 --stage $3 --status DONE --worker $4 --message d --quiet )"; }
+  # ihold <slug> <seconds>: hold the slug's initiative writer lock from outside the bridge.
+  ihold(){ mkdir -p "$IDIR/.lock"; python3 -c 'import fcntl,sys,time; f=open(sys.argv[1],"a"); fcntl.flock(f,fcntl.LOCK_EX); open(sys.argv[1]+".held","w").close(); time.sleep(float(sys.argv[2]))' "$IDIR/.lock/$1.lock" "$2" & _ih_pid=$!; while [ ! -f "$IDIR/.lock/$1.lock.held" ]; do sleep 0.05; done; }
+
+  # ── T-INIT-START: kinds, templates, selection on a session with none ──────────────────────────
+  ib is-p initiative start --slug ip --kind build --title Parent
+  { [ "$(rc_of is-p)" = 0 ] && out_of is-p | grep -q 'INITIATIVE STARTED slug=ip kind=build' \
+    && out_of is-p | grep -q 'SELECTED ip' && [ "$(isel | cut -d' ' -f1)" = ip ] \
+    && [ "$(ifield ip 'len(d["steps"])')" = 9 ] && [ "$(ifield ip 'd["steps"][-1]["kind"]')" = pr ] \
+    && [ "$(ifield ip 'd["run"]["owners"][0]["session"]')" = "$DS" ]; } \
+    && ok "T-INIT-START build: template record, owner = this session, selected (no live selection before)" \
+    || bad "T-INIT-START build rc=$(rc_of is-p) $(out_of is-p | tr '\n' ' ')"
+  ib is-dup initiative start --slug ip --kind build --title Again
+  { [ "$(rc_of is-dup)" = 2 ] && out_of is-dup | grep -q 'initiative resume --slug ip' \
+    && out_of is-dup | grep -q 'start --new-run --slug ip'; } \
+    && ok "T-INIT-START refuses an existing record and prints the resume and --new-run commands" \
+    || bad "T-INIT-START existing rc=$(rc_of is-dup) $(out_of is-dup | tr '\n' ' ')"
+  ib is-shared initiative start --slug adhoc --kind adhoc --title X --end-result Y --task t1=One
+  ib is-noend initiative start --slug ia0 --kind adhoc --title X --task t1=One
+  ib is-notask initiative start --slug ia1 --kind adhoc --title X --end-result Y
+  { [ "$(rc_of is-shared)" = 2 ] && [ "$(rc_of is-noend)" = 2 ] && [ "$(rc_of is-notask)" = 2 ] \
+    && out_of is-noend | grep -q 'requires --end-result' && out_of is-notask | grep -q 'at least one --task or --step' \
+    && [ ! -e "$IDIR/adhoc.yml" ] && [ ! -e "$IDIR/ia0.yml" ] && [ ! -e "$IDIR/ia1.yml" ]; } \
+    && ok "T-INIT-START refusals: the shared 'adhoc' slug, adhoc without --end-result, adhoc without a task" \
+    || bad "T-INIT-START refusals $(rc_of is-shared)/$(rc_of is-noend)/$(rc_of is-notask)"
+
+  # ── T-INIT-SIBLING (R2, C2): preparing and dispatching a follow-up never moves the selection ──
+  ib isb-add initiative step add --slug ip --id ip-fix --title Follow-up
+  cp "$IDIR/selection.$DS.yml" "$WORK/init-sel.before"
+  ibs isb-start initiative start --slug ip-fix --kind fix --title FollowUp
+  _isb=""
+  [ "$(rc_of isb-start)" = 0 ] || _isb="$_isb start-rc"
+  grep -q 'INFO: selection stays on ip (pass --select' "$WORK/isb-start.out" || _isb="$_isb no-INFO"
+  grep -q 'WARN: follow-up on ip? add a step to ip' "$WORK/isb-start.err" || _isb="$_isb no-sibling-WARN"
+  cmp -s "$WORK/init-sel.before" "$IDIR/selection.$DS.yml" || _isb="$_isb selection-moved-by-start"
+  ib isb-disp dispatch --slug ip-fix --stage fix-investigate --worker claude-opus
+  [ "$(rc_of isb-disp)" = 0 ] || _isb="$_isb dispatch-rc=$(rc_of isb-disp)"
+  cmp -s "$WORK/init-sel.before" "$IDIR/selection.$DS.yml" || _isb="$_isb selection-moved-by-dispatch"
+  iclose 1 ip-fix fix-investigate claude-opus
+  ib isb-log log --slug ip-fix --stage adhoc --from claude --to codex-b --prompt side
+  ib isb-logc log-response --slug ip-fix --to codex-b --stage adhoc --response done
+  cmp -s "$WORK/init-sel.before" "$IDIR/selection.$DS.yml" || _isb="$_isb selection-moved-by-log"
+  [ -z "$_isb" ] \
+    && ok "T-INIT-SIBLING start P-fix (INFO + WARN), dispatch P-fix and log on P-fix leave P selected, byte-identical" \
+    || bad "T-INIT-SIBLING:$_isb"
+  # Mixed PRs: one merged and one open is still LIVE (pr_step_done is false).
+  ib isb-pr1 initiative pr --slug ip --url https://github.com/o/r/pull/1 --state merged
+  ib isb-pr2 initiative pr --slug ip --url https://github.com/o/r/pull/2 --state open
+  ib isb-start2 initiative start --slug ip-fix2 --kind fix --title FollowUp2
+  { [ "$(rc_of isb-pr1)" = 0 ] && [ "$(rc_of isb-pr2)" = 0 ] && [ "$(isel | cut -d' ' -f1)" = ip ] \
+    && out_of isb-start2 | grep -q 'INFO: selection stays on ip'; } \
+    && ok "T-INIT-SIBLING with a merged AND an open PR the parent is still live and keeps the selection" \
+    || bad "T-INIT-SIBLING mixed PRs sel=$(isel) $(out_of isb-start2 | tr '\n' ' ')"
+  # Only merged (the open one closes): the PR step is done, the selection is no longer live.
+  ib isb-pr3 initiative pr --slug ip --url https://github.com/o/r/pull/2 --state closed
+  ib isb-new initiative start --slug inew --kind build --title NewWork
+  { [ "$(isel | cut -d' ' -f1)" = inew ] && out_of isb-new | grep -q 'SELECTED inew'; } \
+    && ok "T-INIT-SELECT a parent whose PR step is done no longer holds the selection: a new start selects itself" \
+    || bad "T-INIT-SELECT not-live sel=$(isel) $(out_of isb-new | tr '\n' ' ')"
+  ib isel-q initiative start --slug iq --kind fix --title Quick --tier quick --select
+  { [ "$(isel | cut -d' ' -f1)" = iq ] \
+    && [ "$(ifield iq '[s.get("skip_reason") for s in d["steps"]]')" = "['not requested', 'quick tier', 'quick tier', 'quick tier', None, None, None]" ]; } \
+    && ok "T-INIT-SELECT --select moves a live selection; --tier quick skips investigate/plan/plan-review, reproduce 'not requested'" \
+    || bad "T-INIT-SELECT --select sel=$(isel) steps=$(ifield iq '[s.get("skip_reason") for s in d["steps"]]')"
+  ib isel-sib initiative start --slug iq-fix --kind fix --title QuickSibling --select
+  { [ "$(isel | cut -d' ' -f1)" = iq-fix ] && out_of isel-sib | grep -q 'WARN: follow-up on iq?'; } \
+    && ok "T-INIT-SELECT --select of a sibling of the selected slug is allowed and prints the follow-up WARN" \
+    || bad "T-INIT-SELECT sibling --select sel=$(isel) $(out_of isel-sib | tr '\n' ' ')"
+  _ioldrun="$(ifield iq-fix 'd["run"]["id"]')"
+  ib isel-nr initiative start --new-run --slug iq-fix --kind fix --title QuickSibling
+  _inewrun="$(ifield iq-fix 'd["run"]["id"]')"
+  { [ "$(rc_of isel-nr)" = 0 ] && [ "$_inewrun" != "$_ioldrun" ] && [ "$(isel)" = "iq-fix $_inewrun" ] \
+    && [ -f "$IDIR/archive/iq-fix.$_ioldrun.yml" ]; } \
+    && ok "T-INIT-NEWRUN --new-run archives the old record and rewrites the selection's run_id" \
+    || bad "T-INIT-NEWRUN old=$_ioldrun new=$_inewrun sel=$(isel) $(out_of isel-nr | tr '\n' ' ')"
+
+  # ── T-INIT-RESUME and the context file (B9) ──────────────────────────────────────────────────
+  # Baseline: an unrelated active pipeline recorded in the context file. Only initiative commands
+  # run between the snapshot and the comparison (log-response DOES update the context, by design).
+  mkdir -p "$IR/.dev/proposals/unrelated-pipeline"
+  ib ictx0 set-context --slug unrelated-pipeline
+  ICTX="$IR/.dev/forge-context.$DS.yml"
+  cp "$ICTX" "$WORK/init-ctx.before" 2>/dev/null
+  ib ictx1 initiative start --slug ictx --kind build --title ContextProbe
+  ib ires initiative resume --slug ip
+  { [ "$(rc_of ires)" = 0 ] && [ "$(isel | cut -d' ' -f1)" = ip ] \
+    && [ "$(ifield ip 'len(d["run"]["owners"])')" = 1 ]; } \
+    && ok "T-INIT-RESUME selects the record and keeps one owner entry for the same incarnation" \
+    || bad "T-INIT-RESUME rc=$(rc_of ires) sel=$(isel) $(out_of ires | tr '\n' ' ')"
+  ib iside initiative start --slug iside --kind adhoc --title Side --end-result Done --task t1=One
+  ib iside2 initiative step done --slug iside --step t1
+  { [ -f "$WORK/init-ctx.before" ] && cmp -s "$WORK/init-ctx.before" "$ICTX" \
+    && grep -q 'active_pipeline: unrelated-pipeline' "$ICTX"; } \
+    && ok "T-INIT-CONTEXT start, resume and a local side item leave forge-context.<session>.yml byte-identical" \
+    || bad "T-INIT-CONTEXT the context file changed: $(diff "$WORK/init-ctx.before" "$ICTX" | tr '\n' ' ')"
+
+  # ── T-INIT-SCAFFOLD (S4) ─────────────────────────────────────────────────────────────────────
+  cp "$IDIR/selection.$DS.yml" "$WORK/init-sel.live"
+  ib isc0 log --slug isc0 --stage proposal --from claude --to claude --prompt p
+  ib isc1 log --slug isc1 --stage review --from claude --to claude-opus --prompt p
+  { [ "$(ifield isc0 '[s.get("skip_reason") for s in d["steps"]].count(None)')" = 9 ] \
+    && [ "$(ifield isc1 'd["steps"][0].get("skip_reason")')" = "started at review" ] \
+    && [ "$(ifield isc1 'd["kind"]')" = build ] \
+    && cmp -s "$WORK/init-sel.live" "$IDIR/selection.$DS.yml" \
+    && out_of isc1 | grep -q 'WARN: isc1 planned; selection stays on '; } \
+    && ok "T-INIT-SCAFFOLD log --stage proposal/review scaffolds the build template (earlier steps skipped) and never moves a live selection" \
+    || bad "T-INIT-SCAFFOLD log $(out_of isc1 | tr '\n' ' ')"
+  fx_lock(){ ib "lk-$1-$2" infra-lock "$3" --slug "$1" --stage "$2" ${4:-}; }
+  fx_lock isc2 fix-code acquire
+  ib isc2 dispatch --slug isc2 --stage fix-code --worker claude-opus
+  { [ "$(rc_of isc2)" = 0 ] && [ "$(ifield isc2 'd["kind"]')" = fix ] \
+    && [ "$(ifield isc2 '[s["id"] for s in d["steps"] if s.get("skip_reason") == "started at fix-code"]')" = "['reproduce', 'investigate', 'plan', 'plan-review']" ]; } \
+    && ok "T-INIT-SCAFFOLD the in-process row of a real fix-code dispatch scaffolds the fix template" \
+    || bad "T-INIT-SCAFFOLD dispatch rc=$(rc_of isc2) $(out_of isc2 | tr '\n' ' ')"
+  iclose 1 isc2 fix-code claude-opus
+  fx_lock isc2 fix-code release --force
+  ib isc3 initiative start --slug isc3 --kind fix --title Repro
+  ib isc3d dispatch --slug isc3 --stage fix-reproduce --worker claude-opus
+  { [ "$(ifield isc3 'd["steps"][0].get("skipped_at")')" = None ] \
+    && [ "$(ifield isc3 'd["steps"][0]["id"]')" = reproduce ]; } \
+    && ok "T-INIT-SCAFFOLD a fix-reproduce row unskips the 'not requested' reproduce step" \
+    || bad "T-INIT-SCAFFOLD fix-reproduce $(ifield isc3 'd["steps"][0]')"
+  iclose 1 isc3 fix-reproduce claude-opus
+
+  # ── T-INIT-LOCK: a held lock never changes row birth (log and in-process dispatch) ─────────────
+  ihold isc4 5
+  ibs isc4 log --slug isc4 --stage proposal --from claude --to claude --prompt p
+  _ilk=""
+  [ "$(rc_of isc4)" = 0 ] || _ilk="$_ilk rc=$(rc_of isc4)"
+  [ "$(wc -l < "$WORK/isc4.out" | tr -d ' ')" = 1 ] && grep -q '^Logged: claude → claude | isc4/proposal | ' "$WORK/isc4.out" || _ilk="$_ilk stdout"
+  grep -q 'WARN: initiative scaffold for isc4 not written' "$WORK/isc4.err" || _ilk="$_ilk no-WARN"
+  grep -q 'stage: proposal' "$IR/.dev/proposals/isc4/forge-log.yml" || _ilk="$_ilk no-row"
+  [ ! -e "$IDIR/isc4.yml" ] || _ilk="$_ilk wrote-under-held-lock"
+  wait "$_ih_pid" 2>/dev/null; rm -f "$IDIR/.lock/isc4.lock.held"
+  ib isc4b log --slug isc4 --stage review --from claude --to claude-opus --prompt p
+  [ -f "$IDIR/isc4.yml" ] || _ilk="$_ilk next-row-did-not-retry"
+  ihold isc5 5
+  ibs isc5 dispatch --slug isc5 --stage review --worker claude-opus
+  [ "$(rc_of isc5)" = 0 ] || _ilk="$_ilk dispatch-rc=$(rc_of isc5)"
+  grep -q '^DISPATCHED stage=review worker=claude-opus slug=isc5 ' "$WORK/isc5.out" || _ilk="$_ilk dispatch-stdout"
+  grep -q 'WARN: initiative scaffold for isc5 not written' "$WORK/isc5.err" || _ilk="$_ilk dispatch-no-WARN"
+  grep -q 'stage: review' "$IR/.dev/proposals/isc5/forge-log.yml" || _ilk="$_ilk dispatch-no-row"
+  wait "$_ih_pid" 2>/dev/null; rm -f "$IDIR/.lock/isc5.lock.held"
+  iclose 1 isc5 review claude-opus
+  chmod 555 "$IDIR"
+  ibs isc6 log --slug isc6 --stage proposal --from claude --to claude --prompt p
+  chmod 755 "$IDIR"
+  [ "$(rc_of isc6)" = 0 ] && grep -q '^Logged: ' "$WORK/isc6.out" && grep -q 'WARN: initiative scaffold for isc6 not written' "$WORK/isc6.err" \
+    && grep -q 'stage: proposal' "$IR/.dev/proposals/isc6/forge-log.yml" || _ilk="$_ilk unwritable-dir"
+  [ -z "$_ilk" ] \
+    && ok "T-INIT-LOCK held lock / unwritable dir: log and dispatch exit 0, stdout unchanged, row written, one WARN; the next row retries" \
+    || bad "T-INIT-LOCK:$_ilk $(cat "$WORK/isc4.err" "$WORK/isc5.err" "$WORK/isc6.err" 2>/dev/null | tr '\n' ' ')"
+
+  # ── T-INIT-STEP ──────────────────────────────────────────────────────────────────────────────
+  ib ist-v initiative step done --slug ip --step verify
+  ib ist-p initiative step done --slug ip --step pr
+  ib ist-s initiative step skip --slug ip --step review --reason not-needed
+  _iskip="$(ifield ip '[s.get("skip_reason") for s in d["steps"] if s["id"] == "review"][0]')"
+  ib ist-u initiative step unskip --slug ip --step review
+  # R3 (S3): a confirmation binds to the step's closed attempt in this run, so with no incorporate row
+  # it is refused; after a closed incorporate row it records that row's log index.
+  ib ist-c0 initiative step done --slug ip --step incorporate
+  ib ist-cl log --slug ip --stage incorporate --from claude --to claude-opus --prompt p
+  ib ist-cr log-response --slug ip --to claude-opus --stage incorporate --response FORGE_DONE:_incorporate
+  ib ist-c initiative step done --slug ip --step incorporate
+  _icidx="$(python3 -c 'import sys,yaml; e=(yaml.safe_load(open(sys.argv[1])) or {}).get("entries") or []; print([i for i, r in enumerate(e) if r.get("stage") == "incorporate"][-1])' "$IR/.dev/proposals/ip/forge-log.yml" 2>/dev/null)"
+  { [ "$(rc_of ist-v)" = 2 ] && out_of ist-v | grep -q 'CLEAR' && [ "$(rc_of ist-p)" = 2 ] \
+    && [ "$_iskip" = not-needed ] \
+    && [ "$(ifield ip '[s.get("skipped_at") for s in d["steps"] if s["id"] == "review"][0]')" = None ] \
+    && [ "$(rc_of ist-c0)" = 2 ] && out_of ist-c0 | grep -q 'no closed attempt in this run' \
+    && [ "$(rc_of ist-c)" = 0 ] && [ -n "$_icidx" ] \
+    && [ "$(ifield ip '[s.get("confirmed_index") for s in d["steps"] if s["id"] == "incorporate"][0]')" = "$_icidx" ] \
+    && [ "$(ifield ip '[bool(s.get("confirmed_at")) for s in d["steps"] if s["id"] == "incorporate"][0]')" = True ]; } \
+    && ok "T-INIT-STEP done is refused on verify (CLEAR only) and on the PR step; skip/unskip; done confirms a stage step" \
+    || bad "T-INIT-STEP v=$(rc_of ist-v) p=$(rc_of ist-p) skip=$_iskip c0=$(rc_of ist-c0) c=$(rc_of ist-c) idx=$_icidx $(out_of ist-c0 | tr '\n' ' ') | $(out_of ist-c | tr '\n' ' ')"
+
+  # ── T-INIT-TASK: declare, no-op, refuse-without-replace, worker identity ─────────────────────
+  ib itk1 initiative task set --slug ip --step coding --noun commit-group --task g1=One --task g2=Two
+  ib itk2 initiative task set --slug ip --step coding --noun commit-group --task g1=One --task g2=Two
+  ib itk3 initiative task done --slug ip --step coding --task g1
+  cp "$IDIR/ip.yml" "$WORK/init-ip.ticked"
+  ib itk4 initiative task set --slug ip --step coding --task g1=One --task g3=Three
+  { out_of itk1 | grep -q 'DECLARED 2 task' && out_of itk2 | grep -q 'UNCHANGED' && out_of itk3 | grep -q 'TICKED ip/coding/g1' \
+    && [ "$(rc_of itk4)" = 0 ] && out_of itk4 | grep -q 'refused without --replace' && cmp -s "$WORK/init-ip.ticked" "$IDIR/ip.yml"; } \
+    && ok "T-INIT-TASK identical re-declaration is a no-op; a different set after a tick is refused without --replace (exit 0, WARN)" \
+    || bad "T-INIT-TASK $(out_of itk1 | tr '\n' ' ') | $(out_of itk2 | tr '\n' ' ') | $(out_of itk4 | tr '\n' ' ')"
+  ib itk-d dispatch --slug ip --stage implementation --worker codex-a
+  iw 3 itk-w1 initiative task set --slug ip --step implementation --task r1=Revise
+  iw 4 itk-w2 initiative task set --slug ip --step implementation --task r2=Other
+  iw 4 itk-w3 initiative task done --slug ip --step implementation --task r1
+  { [ "$(rc_of itk-d)" = 0 ] && out_of itk-w1 | grep -q 'DECLARED 1 task' \
+    && [ "$(ifield ip '[s.get("tasks_declared_by") for s in d["steps"] if s["id"] == "implementation"][0]')" = codex-a ] \
+    && [ "$(rc_of itk-w2)" = 0 ] && out_of itk-w2 | grep -q 'caller codex-b has no open row' \
+    && [ "$(rc_of itk-w3)" = 0 ] && out_of itk-w3 | grep -q 'WARN' \
+    && [ "$(ifield ip '[t["done_at"] for s in d["steps"] if s["id"] == "implementation" for t in s["tasks"]][0]')" = None ]; } \
+    && ok "T-INIT-TASK a worker with an open row on the step writes; a worker without one gets one WARN and exit 0" \
+    || bad "T-INIT-TASK worker $(out_of itk-w1 | tr '\n' ' ') | $(out_of itk-w2 | tr '\n' ' ') | $(out_of itk-w3 | tr '\n' ' ')"
+  iclose 3 ip implementation codex-a
+  ib itk-s1 initiative task set --slug ip --step qa --task q1=One --task q2=Two
+  run_in_pane "$DS:0.0" itk-par "( cd $IR && $IENV $BRIDGE initiative task done --slug ip --step qa --task q1 & $IENV $BRIDGE initiative task done --slug ip --step qa --task q2 & wait )"
+  { [ "$(ifield ip '[bool(t["done_at"]) for s in d["steps"] if s["id"] == "qa" for t in s["tasks"]]')" = "[True, True]" ]; } \
+    && ok "T-INIT-TASK two simultaneous task done calls on one record both land (the writer lock serialises them)" \
+    || bad "T-INIT-TASK parallel $(out_of itk-par | tr '\n' ' ') $(ifield ip '[s for s in d["steps"] if s["id"] == "qa"]')"
+  ib itk-miss initiative task done --slug no-such-record --step coding --task g1
+  { [ "$(rc_of itk-miss)" = 0 ] && out_of itk-miss | grep -q 'WARN: initiative task done: no valid record'; } \
+    && ok "T-INIT-TASK a missing record is one WARN and exit 0 (never blocks a stage)" \
+    || bad "T-INIT-TASK missing rc=$(rc_of itk-miss) $(out_of itk-miss | tr '\n' ' ')"
+  # Round 5 B8: an infrastructure failure on the worker path (no library, state not writable) is also
+  # ONE WARN and exit 0, from a Claude and a Codex worker pane; any other subcommand still fails.
+  _itk=""
+  for _p in 2 4; do
+    run_in_pane "$DS:0.$_p" "itk-nolib-$_p" "( cd $IR && FORGE_INITIATIVE_LIB=$WORK/absent/forge_initiative.py $IENV $BRIDGE initiative task done --slug ip --step coding --task g1 >$WORK/itk-nolib-$_p.out 2>$WORK/itk-nolib-$_p.err )"
+    [ "$(rc_of "itk-nolib-$_p")" = 0 ] && [ "$(grep -c '^WARN' "$WORK/itk-nolib-$_p.err")" = 1 ] && [ "$(wc -l < "$WORK/itk-nolib-$_p.err" | tr -d ' ')" = 1 ] \
+      || _itk="$_itk nolib-$_p(rc=$(rc_of "itk-nolib-$_p"): $(tr '\n' ' ' < "$WORK/itk-nolib-$_p.err"))"
+    chmod 555 "$IDIR"
+    run_in_pane "$DS:0.$_p" "itk-ro-$_p" "( cd $IR && $IENV $BRIDGE initiative task set --slug ip --step qa --task q9=Nine >$WORK/itk-ro-$_p.out 2>$WORK/itk-ro-$_p.err )"
+    chmod 755 "$IDIR"
+    [ "$(rc_of "itk-ro-$_p")" = 0 ] && [ "$(grep -c '^WARN' "$WORK/itk-ro-$_p.err")" = 1 ] && [ "$(wc -l < "$WORK/itk-ro-$_p.err" | tr -d ' ')" = 1 ] \
+      || _itk="$_itk unwritable-$_p(rc=$(rc_of "itk-ro-$_p"): $(tr '\n' ' ' < "$WORK/itk-ro-$_p.err"))"
+  done
+  run_in_pane "$DS:0.0" itk-nolib-step "( cd $IR && FORGE_INITIATIVE_LIB=$WORK/absent/forge_initiative.py $IENV $BRIDGE initiative show --slug ip )"
+  [ "$(rc_of itk-nolib-step)" != 0 ] || _itk="$_itk show-without-library-succeeded"
+  [ -z "$_itk" ] \
+    && ok "T-INIT-TASK a missing library or unwritable state on the worker task path is one WARN and exit 0 (Claude and Codex panes); other subcommands keep their status" \
+    || bad "T-INIT-TASK infrastructure:$_itk"
+
+  # ── T-INIT-PR: identity from the URL, mismatch refusal, refresh with a stubbed gh ─────────────
+  ib ipr1 initiative pr --slug ip --url https://github.com/o/r/pull/12 --state open
+  ib ipr2 initiative pr --slug ip --url https://github.com/o/r/pull/12 --repo o/r --number 13 --state open
+  ib ipr3 initiative pr --slug ip --url https://example.com/o/r/pull/12 --state open
+  { [ "$(rc_of ipr1)" = 0 ] && [ "$(ifield ip '[(p["repo"], p["number"], p["state"]) for p in d["prs"] if p["number"] == 12]')" = "[('o/r', 12, 'open')]" ] \
+    && [ "$(rc_of ipr2)" = 2 ] && out_of ipr2 | grep -q 'disagrees' && [ "$(rc_of ipr3)" = 2 ]; } \
+    && ok "T-INIT-PR (repo, number) comes from the URL; a mismatched --number and a non-GitHub URL are refused" \
+    || bad "T-INIT-PR $(out_of ipr1 | tr '\n' ' ') | $(out_of ipr2 | tr '\n' ' ')"
+  mkdir -p "$WORK/ghbin"
+  cat > "$WORK/ghbin/gh" <<GHSTUB
+#!/bin/sh
+echo "\$*" >> "$WORK/gh.calls"
+[ -n "\${GH_STUB_SLEEP:-}" ] && sleep "\$GH_STUB_SLEEP"
+printf '{"state":"MERGED","url":"https://github.com/%s/pull/%s"}' "\$5" "\$3"
+GHSTUB
+  chmod +x "$WORK/ghbin/gh"; : > "$WORK/gh.calls"
+  run_in_pane "$DS:0.0" iprr "( cd $IR && PATH=$WORK/ghbin:\$PATH $IENV $BRIDGE initiative pr-refresh --slug ip )"
+  { [ "$(rc_of iprr)" = 0 ] && grep -q '^pr view 12 --repo o/r --json state,url$' "$WORK/gh.calls" \
+    && ! grep -q 'pr list' "$WORK/gh.calls" \
+    && [ "$(ifield ip '[p["state"] for p in d["prs"] if p["number"] == 12][0]')" = merged ]; } \
+    && ok "T-INIT-PR pr-refresh asks gh only about each recorded (repo, number) with --repo, never gh pr list" \
+    || bad "T-INIT-PR refresh rc=$(rc_of iprr) calls=$(tr '\n' ';' < "$WORK/gh.calls") $(out_of iprr | tr '\n' ' ')"
+  ib ipr4 initiative start --slug iprt --kind adhoc --title Timeout --end-result E --task t1=One
+  ib ipr5 initiative pr --slug iprt --url https://github.com/o/r/pull/5 --state open
+  _ipr_t0=$(date +%s)
+  run_in_pane "$DS:0.0" iprt "( cd $IR && GH_STUB_SLEEP=9 PATH=$WORK/ghbin:\$PATH $IENV $BRIDGE initiative pr-refresh --slug iprt )"
+  _ipr_dt=$(( $(date +%s) - _ipr_t0 ))
+  { [ "$(rc_of iprt)" = 0 ] && out_of iprt | grep -q 'failed or timed out' && [ "$_ipr_dt" -lt 9 ] \
+    && [ "$(ifield iprt '[p["state"] for p in d["prs"]][0]')" = open ]; } \
+    && ok "T-INIT-PR a gh that hangs is cut at 5 s per PR: WARN, exit 0, the recorded state stands" \
+    || bad "T-INIT-PR timeout rc=$(rc_of iprt) took=${_ipr_dt}s $(out_of iprt | tr '\n' ' ')"
+  # Round 5 B1 (R3 §9.1), through the SHELL entry point: block gh mid-refresh, start a new run that
+  # records the SAME PR pair, release gh; the old run's result is discarded with its WARN and the newer
+  # record is unchanged. (The library test calls the inner `pr --run-id`; this drives pr-refresh.)
+  mkdir -p "$WORK/ghbin-block"
+  cat > "$WORK/ghbin-block/gh" <<GHBLOCK
+#!/bin/sh
+: > "$WORK/gh.blocked"
+n=0; while [ ! -f "$WORK/gh.release" ] && [ \$n -lt 40 ]; do sleep 0.1; n=\$((n+1)); done
+printf '{"state":"CLOSED","url":"https://github.com/%s/pull/%s"}' "\$5" "\$3"
+GHBLOCK
+  chmod +x "$WORK/ghbin-block/gh"; rm -f "$WORK/gh.blocked" "$WORK/gh.release"
+  ib iprn0 initiative start --slug iprn --kind adhoc --title Race --end-result E --task t1=One
+  ib iprn1 initiative pr --slug iprn --url https://github.com/o/r/pull/21 --state open
+  run_in_pane "$DS:0.0" iprn "( cd $IR && { PATH=$WORK/ghbin-block:\$PATH $IENV $BRIDGE initiative pr-refresh --slug iprn >$WORK/iprn.out 2>$WORK/iprn.err & } ; \
+    n=0; while [ ! -f $WORK/gh.blocked ] && [ \$n -lt 40 ]; do sleep 0.1; n=\$((n+1)); done; sleep 1.1; \
+    $IENV $BRIDGE initiative start --new-run --slug iprn --kind adhoc --title Race --end-result E --task t1=One >/dev/null 2>&1; \
+    $IENV $BRIDGE initiative pr --slug iprn --url https://github.com/o/r/pull/21 --state open >/dev/null 2>&1; \
+    cp $IDIR/iprn.yml $WORK/iprn.newer; : > $WORK/gh.release; wait )"
+  { [ -f "$WORK/gh.blocked" ] && grep -q 'WARN: run changed during refresh; result discarded (o/r#21)' "$WORK/iprn.err" \
+    && cmp -s "$IDIR/iprn.yml" "$WORK/iprn.newer" \
+    && [ "$(ifield iprn '[p["state"] for p in d["prs"]][0]')" = open ]; } \
+    && ok "T-INIT-PR a refresh blocked in gh while a new run records the same PR is discarded at the shell entry (WARN; newer record unchanged)" \
+    || bad "T-INIT-PR blocked refresh blocked=$([ -f "$WORK/gh.blocked" ] && echo y) err=[$(tr '\n' ' ' < "$WORK/iprn.err")] $(diff "$IDIR/iprn.yml" "$WORK/iprn.newer" | head -4 | tr '\n' ' ')"
+
+  # ── T-INIT-SHOW / T-INIT-CHECK ───────────────────────────────────────────────────────────────
+  ib ishow initiative show --slug ip
+  # Deliberately unclaimed: under the enforce default the plan check would refuse it (requirement 7).
+  run_in_pane "$DS:0.0" ichk-log "( cd $IR && $IENV FORGE_INITIATIVE_MODE=observe $BRIDGE log --slug ip --stage adhoc --from claude --to codex-b --prompt unclaimed )"
+  ib ichk initiative check --slug ip
+  ib ichk-close log-response --slug ip --to codex-b --stage adhoc --response done
+  { out_of ishow | grep -q 'stage completion is computed by the Command Center from the log' \
+    && ! out_of ishow | grep -qE '[0-9]+ of [0-9]+' \
+    && [ "$(rc_of ichk)" = 0 ] && out_of ichk | grep -q 'record ip: valid' \
+    && out_of ichk | grep -q 'UNCLAIMED run row .* stage=adhoc'; } \
+    && ok "T-INIT-SHOW/CHECK show prints stored facts and no count; check validates and lists run rows no step claims" \
+    || bad "T-INIT-SHOW/CHECK $(out_of ishow | tr '\n' ' ') | $(out_of ichk | tr '\n' ' ')"
+
+  unset -f ib ibs iw ifield isel iclose ihold fx_lock
+  tmux kill-session -t "$DS" 2>/dev/null
+else
+  echo "  (skip: tmux unavailable — cc-initiative-progress-bar CG1)"
 fi
 
 echo
