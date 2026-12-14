@@ -66,7 +66,10 @@ new_env() {
 
 mk_root() {  # mk_root <name>  -> echoes path; registers in watch-roots
     local r="$ROOTS_DIR/$1"
-    mkdir -p "$r/.dev/forge-tmp/callbacks" "$r/.dev/proposals"
+    mkdir -p "$r/.dev/forge-tmp/callbacks" "$r/.dev/proposals" "$r/.claude"
+    cat > "$r/.claude/settings.json" <<'PPV_REG'
+{"hooks":{"PermissionRequest":[{"hooks":[{"command":"forge-cc-hook permissionrequest"}]}],"Notification":[{"hooks":[{"command":"forge-cc-hook notification"}]}]}}
+PPV_REG
     echo "$r" >> "$FORGE_WATCH_CONFIG_DIR/watch-roots"
     echo "$r"
 }
@@ -3396,6 +3399,8 @@ python3 "$TOOLKIT_ROOT/tests/forge-watch/test_prompt_board.py" \
   && ok "pane prompt board reconciliation" || bad "pane prompt board reconciliation failed"
 python3 "$TOOLKIT_ROOT/tests/forge-watch/test_prompt_surfaces.py" \
   && ok "pane prompt CLI/SwiftBar surfaces" || bad "pane prompt CLI/SwiftBar surfaces failed"
+python3 "$TOOLKIT_ROOT/tests/forge-watch/test_hook_registration.py" \
+  && ok "hook registration warning" || bad "hook registration warning failed"
 
 echo "═══════════════════════════════════════"
 green "PASS: $PASS"

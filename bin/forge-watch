@@ -2886,6 +2886,56 @@ if isinstance(_st, dict) and _st.get('id') and not _st.get('confirmed'):
                 f"`forge-watch selftest --confirm {_st.get('id')}` when you see the notification",
                 policy='never', session=None)
 
+
+def hook_registration_findings(roots):
+    events = ('PermissionRequest', 'Notification')
+    for root in sorted(roots):
+        paths = (os.path.join(root, '.claude', 'settings.json'),
+                 os.path.join(root, '.claude', 'settings.local.json'),
+                 os.path.join(HOME, '.claude', 'settings.json'))
+        registered = set()
+        disabled = False
+        unreadable = None
+        for path in dict.fromkeys(paths):
+            try:
+                with open(path) as f:
+                    settings = json.load(f)
+                if not isinstance(settings, dict) or not isinstance(settings.get('hooks', {}), dict):
+                    raise ValueError('invalid settings shape')
+                hooks = settings.get('hooks', {})
+                for event in events:
+                    if not isinstance(hooks.get(event, []), list):
+                        raise ValueError('invalid event registration')
+                    for group in hooks.get(event, []):
+                        if not isinstance(group, dict) or not isinstance(group.get('hooks', []), list):
+                            raise ValueError('invalid hook group')
+                        for hook in group.get('hooks', []):
+                            if not isinstance(hook, dict):
+                                raise ValueError('invalid hook')
+                            command = hook.get('command')
+                            if isinstance(command, str) and re.search(r'(?<![\w-])forge-cc-hook(?![\w.-])', command):
+                                registered.add(event)
+                disabled |= settings.get('disableAllHooks') is True
+            except FileNotFoundError:
+                continue
+            except (OSError, ValueError):
+                unreadable = path
+                break
+        label = root_label(root)
+        missing = [event for event in events if disabled or event not in registered]
+        if unreadable:
+            msg = (f'{label} — cannot verify forge-cc-hook registration ({unreadable}: unreadable); '
+                   'prompts may surface only through the screen scan.')
+        elif missing:
+            msg = (f'{label} — forge-cc-hook not registered ({", ".join(missing)}); '
+                   f'run `forge register {shlex.quote(root)}`. Prompts here surface only through the screen scan.')
+        else:
+            continue
+        add_finding('HOOKS-UNREGISTERED', root, f'{label}\tcc-hooks', msg, policy='once')
+
+hook_registration_findings({root for sess, root in SESSIONS.items()
+                            if root in WATCH_ROOT_SET and SESSION_RAW_PATHS.get(sess)})
+
 # STATE-UNPARSEABLE (keyed by path + mtime/size so a changed file re-fires).
 for root, path in unparseable:
     try:
@@ -3119,7 +3169,7 @@ if MODE == 'check':
 
 # ── output ───────────────────────────────────────────────────────────────
 NOTIFY = ['SPAWN-POPULATE-FAILED', 'SPAWN-NEEDS-REPAIR', 'SPAWN-PANES-NOT-READY', 'DELIVERY-UNVERIFIED',
-          'CODEX-UPDATE-AVAILABLE', 'CODEX-PANE-STALE',
+          'CODEX-UPDATE-AVAILABLE', 'CODEX-PANE-STALE', 'HOOKS-UNREGISTERED',
           'NEEDS-ASK', 'NEEDS-REPLY', 'NEEDS-DECISION', 'ITEM-BLOCKED', 'NEEDS-PERMISSION',
           'PARK-INCONSISTENT', 'ITEM-BLOCKED-ABANDONED', 'TASK-STUCK', 'EPISODE-STUCK',
           'STAGE-ERROR', 'PIPELINE-ERROR', 'WORKER-STALLED', 'WORKER-STALL-EVENT',
@@ -3151,7 +3201,7 @@ findings.sort(key=lambda f: (order.get(f['condition'], 99), f['msg']))
 # `◐N` says how many panes are low, `N!` says there is something on the board you have not
 # looked at. Acking removes it from `N!` and leaves `◐N`.
 HOT = {'SPAWN-POPULATE-FAILED', 'SPAWN-NEEDS-REPAIR', 'SPAWN-FIRST-LAUNCH', 'WORKTREE-DIRTY-SOURCE',
-       'CODEX-UPDATE-AVAILABLE', 'SPAWN-PANES-NOT-READY', 'CODEX-PANE-STALE',
+       'CODEX-UPDATE-AVAILABLE', 'SPAWN-PANES-NOT-READY', 'CODEX-PANE-STALE', 'HOOKS-UNREGISTERED',
        'NEEDS-ASK', 'NEEDS-REPLY', 'NEEDS-DECISION', 'ITEM-BLOCKED', 'NEEDS-PERMISSION',
        'PARK-INCONSISTENT', 'ITEM-BLOCKED-ABANDONED', 'TASK-STUCK', 'EPISODE-STUCK', 'DELIVERY-UNVERIFIED',
        'STAGE-ERROR', 'PIPELINE-ERROR', 'WORKER-STALLED', 'WORKER-STALL-EVENT',
