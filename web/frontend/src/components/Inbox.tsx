@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import type { FleetSnapshot, ProjectView } from "../types";
 import type { InboxRow as Row } from "../inbox";
 import { STATE_WORD, needCount, statusOf } from "../inbox";
@@ -128,20 +129,36 @@ export default function Inbox({ fleet, rows, selected, onSelect, filter, onFilte
     </div>
   );
   if (!fleet) return <p className="fi-empty unknown">Loading…</p>;
+  const prompts = fleet.unattributed_prompt_rows ?? [];
+  const render = (count: number, content: ReactNode) => (
+    <>
+      {filters(count + prompts.length)}
+      {prompts.length > 0 && (
+        <ul className="fi-session-list" aria-label="Terminal prompts without a project root">
+          {prompts.map((row) => {
+            const token = row.window === "0" ? `p${row.pane}` : `w${row.window}.p${row.pane}`;
+            return (
+              <li key={`${row.session}:${row.pane_id}`} className="fi-row fi-empty" data-group="needs">
+                <strong className="fi-row-name">{row.session} · {token}</strong>
+                <div className="fi-row-meta"><span className="fi-status" title={row.source}>{row.prompt_text}</span></div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {content}
+    </>
+  );
   if (fleet.sessions.length === 0) {
-    return (
-      <>
-        {filters(0)}
-        <p className="fi-empty inbox-empty">{fleet.tmux_state === "ok" ? "No live Forge sessions." : "Fleet unknown — tmux could not be queried."}</p>
-      </>
-    );
+    return render(0, prompts.length === 0 && (
+      <p className="fi-empty inbox-empty">{fleet.tmux_state === "ok" ? "No live Forge sessions." : "Fleet unknown — tmux could not be queried."}</p>
+    ));
   }
-  if (!rows) return <>{filters(0)}<p className="fi-empty unknown">Loading sessions…</p></>;
+  if (!rows) return render(0, <p className="fi-empty unknown">Loading sessions…</p>);
   const shown = filter === "needs" ? rows.filter((row) => row.group === "needs") : rows;
   const items = projects ?? fleet.projects?.items ?? [];
-  return (
+  return render(needCount(rows), (
     <>
-      {filters(needCount(rows))}
       <ul id="forge-session-list" className="fi-session-list" aria-label="Sessions">
         {shown.map((row) => {
           const membership = members?.get(row.key);
@@ -152,9 +169,9 @@ export default function Inbox({ fleet, rows, selected, onSelect, filter, onFilte
           );
         })}
       </ul>
-      {shown.length === 0 && (
+      {shown.length === 0 && prompts.length === 0 && (
         <p className="fi-empty">{filter === "needs" ? "Nothing needs you right now." : "No live sessions in this selection."}</p>
       )}
     </>
-  );
+  ));
 }

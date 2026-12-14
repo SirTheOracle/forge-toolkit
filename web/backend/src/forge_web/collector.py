@@ -46,12 +46,14 @@ from .models import (
     EndTracking,
     FleetSnapshot,
     LabelSource,
+    PROMPT_SOURCES,
     SessionCard,
     SessionDetailView,
     SessionIdentity,
     SourceState,
     SourceStatus,
     ProjectsView,
+    UnattributedPromptRow,
 )
 from . import directories as directories_lib
 from . import initiative as initiative_lib
@@ -108,6 +110,27 @@ def _settled_idle(view: Any) -> bool:
     summary = view.summary
     return (summary.state == "idle" and summary.queued_count == 0 and not summary.awaiting_owner
             and (summary.progress is None or summary.progress.phase == "completed"))
+
+
+def _unattributed_prompt_rows(board: dict[str, Any], fresh: bool) -> list[UnattributedPromptRow]:
+    if not fresh:
+        return []
+    notices = []
+    for row in board.get("hot") or []:
+        if (not isinstance(row, dict) or row.get("condition") != "NEEDS-PERMISSION"
+                or row.get("root_path_known") is not False):
+            continue
+        session, pane, window, pane_id, source, text = (
+            row.get(key) for key in ("session", "pane", "window", "pane_id", "source", "prompt_text")
+        )
+        if not all(isinstance(value, str) and value for value in (session, pane, window, pane_id, text)):
+            continue
+        if not pane.isdecimal() or not window.isdecimal() or not (pane_id.startswith("%") and pane_id[1:].isdecimal()):
+            continue
+        if source in PROMPT_SOURCES:
+            notices.append(UnattributedPromptRow(session=session, pane=pane, window=window, pane_id=pane_id,
+                                                  source=source, prompt_text=text))
+    return notices
 
 
 @dataclass
@@ -406,7 +429,11 @@ class Collector:
     # -- projection ----------------------------------------------------------
 
     def _publish(self, inventory: Inventory) -> None:
+        board = self._board or {}
+        board_ok = self._board_fresh.collection_state == "ok" and not self._board_fresh.stale
+        unattributed_prompts = _unattributed_prompt_rows(board, board_ok)
         if inventory.state != "ok":
+            self._snapshot.fleet.unattributed_prompt_rows = unattributed_prompts
             self._snapshot.fleet.tmux_state = "unavailable"
             self._snapshot.fleet.tmux_detail = inventory.detail + "; retaining last successful inventory"
             self._snapshot.fleet.board = self._board_fresh.model_copy()
@@ -423,11 +450,12 @@ class Collector:
             except (OSError, projects_lib.ProjectError) as exc:
                 projects_lib.log.warning("command-center projects not seeded: %s", exc)
         self._refresh_parents(inventory.sessions)
-        board = self._board or {}
         rows_by_root: dict[str, list[BoardItem]] = {}
         for key in ("hot", "active", "parked"):
             for row in board.get(key) or []:
                 if not isinstance(row, dict):
+                    continue
+                if row.get("condition") == "NEEDS-PERMISSION" and row.get("root_path_known") is False:
                     continue
                 item = BoardItem(
                     condition=str(row.get("condition") or ""),
@@ -441,6 +469,11 @@ class Collector:
                     incarnation=str(row["incarnation"]) if row.get("incarnation") is not None else None,
                     root=os.path.realpath(str(row.get("root") or "")),
                     label=row.get("label"),
+                    pane=str(row["pane"]) if isinstance(row.get("pane"), (str, int)) else None,
+                    window=str(row["window"]) if isinstance(row.get("window"), (str, int)) else None,
+                    pane_id=row["pane_id"] if isinstance(row.get("pane_id"), str) else None,
+                    source=row["source"] if row.get("source") in PROMPT_SOURCES else None,
+                    prompt_text=row["prompt_text"] if isinstance(row.get("prompt_text"), str) else None,
                 )
                 rows_by_root.setdefault(item.root, []).append(item)
 
@@ -593,6 +626,7 @@ class Collector:
             tmux_detail=inventory.detail,
             board=self._board_fresh.model_copy(),
             sessions=cards,
+            unattributed_prompt_rows=unattributed_prompts,
             projects=self._projects_view(cards, inventory),
             ended=ended,
             ended_truncated=ended_truncated,
@@ -862,6 +896,8 @@ class Collector:
         # can only cite what this tick already validated. Fail-closed to an "unavailable" view:
         # a projection bug can never take down the rest of the session detail.
         board_ok = self._board_fresh.collection_state == "ok" and not self._board_fresh.stale
+        meta = board.get("meta")
+        retired = meta.get("retired_records") if isinstance(meta, dict) else None
         try:
             index = self._orch.get(feed_key)
             if index is None:
@@ -878,6 +914,7 @@ class Collector:
             orch_view = orchestrator.project_view(
                 pub, asks=asks, rows=rows, facts=facts,
                 feed=index.note_milestones(state.entries[-200:]), board_fresh=board_ok,
+                retired_records=retired if isinstance(retired, list) else None,
                 # F-038: a live record that has never recorded a pane id (empty string) is "pane
                 # not known", not "gone" — only an INVENTORY with no pane id FOR THIS live record
                 # counts as known-and-absent.

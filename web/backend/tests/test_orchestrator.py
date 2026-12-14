@@ -5,6 +5,8 @@ import datetime
 import hashlib
 import json
 import os
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -19,7 +21,7 @@ from forge_web.handles import HandleError, HandleTable
 from forge_web.models import (
     AskCard, AskTextState, BoardItem, FeedEntry, FeedSource, PendingEntry, StageFacts,
 )
-from forge_web.sampler import BoardSampler
+from forge_web.sampler import BoardOutcome, BoardSampler
 
 CREATED = int(time.time()) - 3600          # recent: the retention-window reason stays off
 SID = "$5"
@@ -561,6 +563,60 @@ def test_worker_permission_notices_are_labelled_by_pane_and_never_waiting_termin
     assert view(pub, at(20), rows=rows, board_fresh=False).summary.awaiting_owner == []
 
 
+@pytest.mark.parametrize(("source", "description"), [
+    ("screen", "Seen on screen."),
+    ("unknown-screen", "Screen not recognised."),
+    ("notification", "Reported by a notification."),
+])
+def test_pane_zero_display_only_sources_clear_with_the_next_fresh_board(root, source, description):
+    _, pub = build(root)
+    prompt = row(root, "NEEDS-PERMISSION").model_copy(update={
+        "pane": "0", "window": "0", "pane_id": "%10", "source": source,
+        "prompt_text": "Terminal gate is open.",
+    })
+    summary = view(pub, at(20), rows=[prompt]).summary
+    assert summary.state == "waiting_terminal"
+    [obligation] = summary.awaiting_owner
+    assert (obligation.pane_label, obligation.evidence, obligation.text, obligation.detail) == (
+        "pane 0", source, "Terminal gate is open.", description,
+    )
+    assert obligation.answerable is False and obligation.dialog_id is None
+    assert view(pub, at(21), rows=[prompt], board_fresh=False).summary.awaiting_owner == []
+    next_summary = view(pub, at(22)).summary
+    assert next_summary.awaiting_owner == [] and next_summary.state != "waiting_terminal"
+
+
+def test_retired_pane_zero_record_does_not_revive_an_older_dialog(root):
+    perm(root, offset=10, h="0000000a", question="Older?")
+    perm(root, offset=11, h="0000000b", question="Latest?", question_count=1)
+    _, pub = build(root)
+    path = root / ".dev/attention/perm.forge-a.0000000b.json"
+    retired = {"session": "forge-a", "pane": "0", "emitted_at": iso(11), "file": str(path)}
+    kwargs = {"asks": [], "rows": [], "facts": StageFacts(), "feed": [], "now": at(20)}
+    fresh = orch.project_view(pub, **kwargs, board_fresh=True, retired_records=[retired]).summary
+    assert fresh.awaiting_owner == [] and fresh.state != "waiting_terminal"
+    stale = orch.project_view(pub, **kwargs, board_fresh=False, retired_records=[retired]).summary
+    [obligation] = stale.awaiting_owner
+    assert obligation.question == "Latest?" and obligation.answerable
+    wrong_stamp = {**retired, "emitted_at": iso(10)}
+    fresh_again = orch.project_view(pub, **kwargs, board_fresh=True, retired_records=[wrong_stamp]).summary
+    assert [item.question for item in fresh_again.awaiting_owner] == ["Latest?"]
+
+
+def test_worker_permission_with_typed_pane_zero_in_another_window_is_notice_only(root):
+    _, pub = build(root)
+    prompt = row(root, "NEEDS-PERMISSION", acked=True).model_copy(update={
+        "pane": "0", "window": "1", "pane_id": "%14", "source": "screen",
+        "prompt_text": "Trust this folder?",
+    })
+    summary = view(pub, at(20), rows=[prompt]).summary
+    [notice] = summary.awaiting_owner
+    assert notice.pane_label == "pane w1.p0"
+    assert notice.text == "A worker (w1.p0) is waiting: Trust this folder?"
+    assert notice.evidence == "screen" and notice.dialog_id is None and not notice.answerable
+    assert summary.state != "waiting_terminal"
+
+
 def test_simultaneous_obligations_are_all_kept(root):
     perm(root, offset=10)
     _, pub = build(root)
@@ -813,6 +869,142 @@ def test_no_published_index_is_an_unavailable_view():
 def collector(checkout):
     return Collector(checkout.cfg(), handles=HandleTable(), sampler=BoardSampler(), server_instance="instance",
                      mutations_enabled=True, mutations_detail="")
+
+
+def _watch_prompt_board(tmp_path, *, checks=2, cwd=None):
+    toolkit = Path(__file__).resolve().parents[3]
+    pane_pids = tmp_path / "pane-pids.tsv"
+    pane_pids.touch()
+    env = {"PATH": str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"],
+           "HOME": str(tmp_path),
+           "FORGE_WATCH_CACHE_DIR": str(tmp_path / "cache"),
+           "FORGE_WATCH_CONFIG_DIR": str(tmp_path / "cfg"),
+           "FORGE_WATCH_TMUX_LIST": str(tmp_path / "sessions.tsv"),
+           "FORGE_WATCH_TMUX_PANE_PIDS": str(pane_pids),
+           "FORGE_WATCH_PANE_SCREEN_DIR": str(tmp_path / "pane-screens"),
+           "FORGE_WATCH_SINK_CAPTURE": str(tmp_path / "rings"),
+           "FORGE_IDLE_PROMPTS_FILE": str(toolkit / "config/idle-prompts.yml")}
+    watch = str(toolkit / "bin/forge-watch")
+    for _ in range(checks):
+        subprocess.run([watch, "check"], cwd=cwd, env=env, check=True, capture_output=True, timeout=10)
+    result = subprocess.run([watch, "status", "--board", "--json"], cwd=cwd, env=env,
+                            check=True, capture_output=True, text=True, timeout=10)
+    return json.loads(result.stdout)
+
+
+def test_watcher_prompt_rows_reach_command_center(checkout, root, tmp_path):
+    fixture = tmp_path / "pane-screens"
+    fixture.mkdir()
+    (fixture / "panes.tsv").write_text("".join(
+        f"forge-a\t0\t{pane}\t%{20 + pane}\t11\t90\t{command}\t{worker}\t{provider}\n"
+        for pane, command, worker, provider in (
+            (0, "codex", "claude", "codex"), (1, "claude", "claude-opus", ""),
+            (2, "claude", "claude-sonnet", ""), (3, "codex", "codex-a", ""),
+            (4, "claude", "claude-opus", ""),
+        )
+    ))
+    (fixture / "%20.txt").write_text("Trust this folder?\n› 1. Trust\n  2. Quit\n")
+    (fixture / "%21.txt").write_text("Run echo guarded?\n ❯ 1. Yes\n   2. No\n")
+    (fixture / "%23.txt").write_text("Unknown terminal form\nChoose a project identifier\n")
+    session_list = tmp_path / "sessions.tsv"
+    session_list.write_text(f"forge-a\t{root}\t{SID}\t{CREATED}\n")
+    now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    attention = root / ".dev/attention"
+    for pane, command in ((1, "echo guarded"), (2, "echo hook-only")):
+        digest = hashlib.sha256(command.encode()).hexdigest()
+        write_json(attention / f"wperm.forge-a.p{pane}.nodelivery.{digest[:12]}.json", {
+            "schema": "cc-attention/1", "event": "permissionrequest", "variant": "worker-permission",
+            "session": "forge-a", "root": str(root), "role": "worker", "pane_index": str(pane),
+            "emitted_at": now, "tmux_pane": f"%{20 + pane}", "source": "hook", "state": "needs-input",
+            "command": command, "command_hash": digest, "tool_name": "Bash",
+        })
+    write_json(attention / "wnotify.forge-a.p4.json", {
+        "schema": "cc-attention/1", "event": "notification", "variant": "worker-notification",
+        "session": "forge-a", "root": str(root), "role": "worker", "pane_index": "4",
+        "emitted_at": now, "tmux_pane": "%24", "notification_type": "permission_prompt",
+        "message": "Allow a background action?",
+    })
+    board = _watch_prompt_board(tmp_path)
+    c = collector(checkout)
+    c._apply_board(BoardOutcome.SUCCESS, board, 0, 1.0)
+    c._publish(Inventory(sessions=[sess(root)]))
+    [detail] = c.snapshot().details.values()
+    projected = {item.source: item for item in detail.board_items if item.condition == "NEEDS-PERMISSION"}
+    assert len([item for item in detail.board_items if item.condition == "NEEDS-PERMISSION"]) == 5
+    assert detail.orchestrator is not None
+    summary = detail.orchestrator.summary
+    assert summary.state == "waiting_terminal"
+    obligations = {item.evidence: item for item in summary.awaiting_owner}
+    expected = {
+        "screen": ("0", "pane 0", "Trust this folder?"),
+        "hook+screen": ("1", "pane p1", "Run echo guarded?"),
+        "hook": ("2", "pane p2", "echo hook-only"),
+        "unknown-screen": ("3", "pane p3", "Unknown terminal form"),
+        "notification": ("4", "pane p4", "Allow a background action?"),
+    }
+    assert projected.keys() == obligations.keys() == expected.keys()
+    for source, (pane, pane_label, text) in expected.items():
+        item = projected[source]
+        assert (item.pane, item.window, item.pane_id) == (pane, "0", f"%{20 + int(pane)}")
+        assert item.prompt_text and text in item.prompt_text
+        assert obligations[source].pane_label == pane_label and text in obligations[source].text
+        assert not obligations[source].answerable and obligations[source].dialog_id is None
+
+
+def test_blank_path_watcher_prompt_is_displayed_without_a_session_or_project_handle(checkout, tmp_path):
+    fixture = tmp_path / "pane-screens"
+    fixture.mkdir()
+    other_cwd = tmp_path / "unrelated-checkout"
+    other_cwd.mkdir()
+    (tmp_path / "sessions.tsv").write_text(f"forge-a\t\t{SID}\t{CREATED}\n")
+    (fixture / "panes.tsv").write_text("forge-a\t1\t2\t%40\t11\t90\tcodex\tcodex-b\t\n")
+    screen = fixture / "%40.txt"
+    screen.write_text("Trust this folder?\n› 1. Trust\n  2. Quit\n")
+    board = _watch_prompt_board(tmp_path, checks=1, cwd=other_cwd)
+    [row] = [entry for entry in board["hot"] if entry["condition"] == "NEEDS-PERMISSION"]
+    assert row["root_path_known"] is False and row["root"] == str(other_cwd)
+    c = collector(checkout)
+    c._apply_board(BoardOutcome.SUCCESS, board, 0, 1.0)
+    c._publish(Inventory())
+    snapshot = c.snapshot()
+    assert snapshot.fleet.sessions == [] and not snapshot.details and not snapshot.scopes
+    [notice] = snapshot.fleet.unattributed_prompt_rows
+    assert (notice.session, notice.window, notice.pane, notice.pane_id, notice.source) == (
+        "forge-a", "1", "2", "%40", "screen",
+    )
+    assert "Trust this folder?" in notice.prompt_text
+    assert "root" not in notice.model_dump()
+    # Even a card matching the watcher's guessed legacy root cannot claim this row.
+    c._publish(Inventory(sessions=[sess(other_cwd)]))
+    [detail] = c.snapshot().details.values()
+    assert not detail.board_items and c.snapshot().fleet.unattributed_prompt_rows == [notice]
+    screen.write_text("› What would you like to do?\n")
+    board = _watch_prompt_board(tmp_path, checks=0, cwd=other_cwd)
+    c._apply_board(BoardOutcome.SUCCESS, board, 0, 1.0)
+    c._publish(Inventory())
+    assert c.snapshot().fleet.unattributed_prompt_rows == []
+
+
+def test_collector_applies_pane_zero_retirement_only_on_a_fresh_board(checkout, root):
+    offset = time.time() - at() - 10
+    perm(root, offset=offset, question_count=1)
+    path = root / ".dev/attention/perm.forge-a.0000000a.json"
+    retired = {"session": "forge-a", "pane": "0", "emitted_at": iso(offset), "file": str(path)}
+    inventory = Inventory(sessions=[sess(root)])
+    c = collector(checkout)
+    board = {"schema": "cc-board/1", "hot": [], "meta": {"retired_records": [retired]}}
+    c._apply_board(BoardOutcome.SUCCESS, {**board, "stale": True}, 0, 1.0)
+    c._publish(inventory)
+    [detail] = c.snapshot().details.values()
+    assert detail.orchestrator is not None
+    assert detail.orchestrator.summary.state == "waiting_terminal"
+    assert len(detail.orchestrator.summary.awaiting_owner) == 1
+    c._apply_board(BoardOutcome.SUCCESS, {**board, "stale": False}, 0, 1.0)
+    c._publish(inventory)
+    [detail] = c.snapshot().details.values()
+    assert detail.orchestrator is not None
+    assert detail.orchestrator.summary.state != "waiting_terminal"
+    assert detail.orchestrator.summary.awaiting_owner == []
 
 
 def test_the_detail_carries_the_view_and_the_transcript_pages_the_same_snapshot(checkout, root):
