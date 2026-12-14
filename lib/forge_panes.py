@@ -184,6 +184,11 @@ def _redactor():
     return redact
 
 
+def redactor():
+    """Return the shared screen-text redactor, or None when unavailable."""
+    return _redactor()
+
+
 def excerpt(session, idx, redact):
     """Last <=12 non-blank visible lines, ANSI-stripped, redacted, capped."""
     if redact is None:
