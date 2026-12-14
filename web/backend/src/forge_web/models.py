@@ -279,6 +279,32 @@ class PaneContext(Strict):
     tokens: str | None = Field(default=None, max_length=16)
 
 
+class WorkerActivity(Strict):
+    """cc-worker-live-activity: one worker seat's live state, re-read every worker slot from a
+    live witness (workers.describe)."""
+
+    pane: int
+    label: str = Field(max_length=64)
+    agent: Literal["claude", "codex", "unknown"] = "unknown"
+    state: Literal["working", "at_prompt", "idle", "not_running", "unconfirmed"]
+    kind: Literal["turn", "background", "agents", "none"] = "none"
+    reason: Literal["permission", "question", "pane_gone", "agent_exited", "unreadable",
+                    "screen_unreadable"] | None = None
+    line: str = Field(default="", max_length=160)
+    since: str | None = None
+    observed_at: str | None = None
+    witness: Literal["screen", "process", "inventory", "none"] = "none"
+
+
+class WorkersBlock(Strict):
+    """Written ONLY by the collector's worker loop; the fast tick copies it."""
+
+    observed_at: str | None = None
+    server_now: str
+    inventory_ok: bool
+    seats: list[WorkerActivity] = Field(default_factory=list)
+
+
 class OrchestratorActivity(Strict):
     state: Literal["queued", "working", "waiting_work", "waiting_owner", "waiting_terminal", "idle", "unknown"]
     line: str = Field(max_length=240)
@@ -368,6 +394,8 @@ class SessionCard(Strict):
     awaiting_count: int = 0
     last_update_age: str | None = Field(default=None, max_length=64)
     pane_context: list[PaneContext] = Field(default_factory=list)
+    #: cc-worker-live-activity: the four worker seats, or None (not a Forge layout, older backend).
+    workers: WorkersBlock | None = None
     #: cc-initiative-progress-bar: the selected initiative, or None (C6).
     initiative: InitiativeProgress | None = None
 
@@ -623,6 +651,8 @@ class SessionDetailView(Strict):
     #: obligations only); it is paged through GET /api/sessions/{key}/transcript. None only when
     #: the projection itself failed for this session.
     orchestrator: OrchestratorView | None = None
+    #: cc-worker-live-activity: same block as the card's (one writer, the worker loop).
+    workers: WorkersBlock | None = None
     #: cc-initiative-progress-bar: the selected initiative, or None (C6).
     initiative: InitiativeProgress | None = None
 

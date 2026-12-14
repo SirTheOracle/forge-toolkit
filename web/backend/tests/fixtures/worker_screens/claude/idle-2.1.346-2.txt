@@ -1,0 +1,14 @@
+⏺ Background command "Run probe-sleep 50 in background" completed (exit code 0)
+
+⏺ The background command ./probe-sleep 50 finished with exit code 0. You didn't ask me to
+  read its output, so I haven't.
+
+✻ Crunched for 1s · done 8:18 AM
+
+──────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+──────────────────────────────────────────────────────────────────────────────────────────
+  [Probe] ctx: 0k (0%)
+  ⏵⏵ accept edits on (shift+tab to cycle)
+
+

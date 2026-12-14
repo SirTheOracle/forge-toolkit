@@ -1,0 +1,14 @@
+
+❯ Use the Agent tool (subagent_type general-purpose, foreground, NOT in the background)
+  to run the Bash command ./probe-sleep 40 and report its output. Wait for the agent,
+  then reply done.
+
+✽ Stewing…
+  ⎿  Tip: Use /memory to view and manage Claude memory
+
+──────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+──────────────────────────────────────────────────────────────────────────────────────────
+  [Probe] ctx: 0k (0%)
+  ⏵⏵ accept edits on (shift+tab to cycle) · esc to interrupt
+

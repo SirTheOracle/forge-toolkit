@@ -1,0 +1,14 @@
+› Start the shell command ./probe-sleep 50 as a background process so it keeps running
+  after your turn (for example: ./probe-sleep 50 &). Do not wait for it. Then end your
+  turn replying only: started
+
+
+• I’ll start it in the background.
+
+• Working (1s • esc to interrupt)
+
+───────────────────────────────────────────────────────────────────────────────────────────
+› Ask Codex to do anything
+───────────────────────────────────────────────────────────────────────────────────────────
+  GPT-6.2-Sol medium fast · Context 98% left · /tmp/probe-rootxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+  ← for agents · ? for shortcuts                                  ⚠ 1 warning · f2 to view

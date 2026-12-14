@@ -1,0 +1,14 @@
+
+❯ Run this exact Bash command in the foreground (not in the background) and wait for it:
+  ./probe-sleep 130  -- then reply with the single word done.
+
+✽ Bloviating…
+  ⎿  Tip: Try the fullscreen renderer for flicker-free output and mouse support · /tui
+     fullscreen
+
+──────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+──────────────────────────────────────────────────────────────────────────────────────────
+  [Probe] ctx: 0k (0%)
+  ⏵⏵ accept edits on (shift+tab to cycle) · esc to interrupt
+

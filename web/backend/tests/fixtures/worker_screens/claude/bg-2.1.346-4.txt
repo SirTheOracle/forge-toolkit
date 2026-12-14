@@ -1,0 +1,14 @@
+⏺ The agent was launched in the background, even though I asked for foreground. It's still
+  running, and I don't have its output yet. I'll report back when it finishes.
+
+✻ Waiting for 1 background agent to finish
+
+──────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+──────────────────────────────────────────────────────────────────────────────────────────
+  [Probe] ctx: 0k (0%)
+  ⏵⏵ accept edits on (shift+tab to cycle) · ↓ to manage
+
+  ⏺ main
+  ◯ general-purpose  Run probe-sleep 40                              2s · ↓ 23.8k tokens
+

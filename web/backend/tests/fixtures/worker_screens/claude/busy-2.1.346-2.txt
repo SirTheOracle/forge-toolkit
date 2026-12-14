@@ -1,0 +1,14 @@
+  for it and do not check on it; immediately end your turn replying only: started
+
+✽ Transmogrifying…
+  ⎿  Tip: Name sessions with /rename to find them in /resume
+
+──────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+──────────────────────────────────────────────────────────────────────────────────────────
+  [Probe] ctx: 0k (0%)
+  ⏵⏵ accept edits on (shift+tab to cycle) · esc to interrupt · ↓ to manage
+
+  ⏺ main
+  ◯ general-purpose  Run probe-sleep 40                             28s · ↓ 23.8k tokens
+
