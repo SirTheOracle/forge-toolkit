@@ -393,95 +393,143 @@ def save_state(state):
 state = load_state()
 
 # ── discovery ────────────────────────────────────────────────────────────
+SESSION_RAW_PATHS = {}
+SESSION_IDENTITIES = {}
+
 def tmux_sessions():
-    """Map session_name -> realpath(session_path). Empty if no tmux server.
-    Test seam: FORGE_WATCH_TMUX_LIST names a file of 'name<TAB>path' lines used
-    instead of shelling out to tmux."""
+    """Map session_name -> realpath(session_path), preserving empty-path attribution."""
     inject = os.environ.get('FORGE_WATCH_TMUX_LIST')
-    if inject is not None:
-        m = {}
-        try:
-            with open(inject) as f:
-                for line in f:
-                    line = line.rstrip('\n')
-                    if '\t' in line:
-                        name, path = line.split('\t', 1)
-                        m[name] = os.path.realpath(path)
-        except OSError:
-            pass
-        return m
     try:
-        out = subprocess.run(
-            ['tmux', '-u', 'list-sessions', '-F', '#{session_name}\t#{session_path}'],
-            capture_output=True, text=True, timeout=5)
+        if inject is not None:
+            with open(inject) as f:
+                lines = f.read().splitlines()
+        else:
+            out = subprocess.run(
+                ['tmux', '-u', 'list-sessions', '-F',
+                 '#{session_name}\t#{session_path}\t#{session_id}\t#{session_created}'],
+                capture_output=True, text=True, timeout=5)
+            lines = out.stdout.splitlines() if out.returncode == 0 else []
     except (OSError, subprocess.SubprocessError):
         return {}
-    if out.returncode != 0:
-        return {}
-    m = {}
-    for line in out.stdout.splitlines():
-        if '\t' not in line:
+    sessions = {}
+    for line in lines:
+        name, separator, path = line.partition('\t')
+        if not separator:
             continue
-        name, path = line.split('\t', 1)
-        m[name] = os.path.realpath(path)
-    return m
+        identity = path.rsplit('\t', 2)
+        if (len(identity) == 3 and re.fullmatch(r'\$[0-9]+', identity[1])
+                and identity[2].isdecimal()):
+            path, sid, created = identity
+            SESSION_IDENTITIES[name] = (sid, created)
+        elif inject is None and len(identity) == 3:
+            path = identity[0]  # Retain attribution if this tmux lacks identity formats.
+        SESSION_RAW_PATHS[name] = path
+        sessions[name] = os.path.realpath(path)
+    return sessions
 
 SESSIONS = tmux_sessions()
+PANE_LISTED = {}
+PANE_SCREENS = {}
+PANE_INVENTORY_OK = False
+PANE_FORMAT = ('#{session_name}\t#{window_index}\t#{pane_index}\t#{pane_id}\t'
+               '#{pane_height}\t#{pane_width}\t#{pane_current_command}\t'
+               '#{@forge-worker}\t#{@forge-provider}')
+
+def pane_identity(pane):
+    return [pane['sess'], pane['window'], pane['pane'], *SESSION_IDENTITIES.get(pane['sess'], ())]
 
 def tmux_pane_snapshots():
-    """Map (session_name, pane_index) -> sha256 of the pane's recent output.
-
-    CHURN between two scans is the only non-hook liveness evidence available here; a pane that
-    merely EXISTS proves nothing (D3). Bounded by a per-pane timeout AND the aggregate
-    PANE_CAPTURE_BUDGET_S (D6) — over budget returns PARTIAL evidence, never a blocked board.
-    Read-only, like the rest of this watcher: no input is sent to any pane and nothing is
-    written under a project .dev/.
-
-    Test seam: FORGE_WATCH_TMUX_PANES names a file of 'session<TAB>pane<TAB>snapshot' lines
-    used instead of shelling out to tmux."""
+    """Read the grid once per pane, within the existing aggregate deadline."""
+    global PANE_INVENTORY_OK
     inject = os.environ.get('FORGE_WATCH_TMUX_PANES')
-    if inject is not None:
-        m = {}
+    screen_dir = os.environ.get('FORGE_WATCH_PANE_SCREEN_DIR')
+    if inject is not None and screen_dir is None:
+        snapshots = {}
         try:
             with open(inject) as f:
                 for line in f:
                     parts = line.rstrip('\n').split('\t')
-                    if len(parts) < 3:
-                        continue                  # malformed row: ignored, never fatal
-                    m[(parts[0], parts[1])] = hashlib.sha256(
-                        '\t'.join(parts[2:]).encode('utf-8', 'replace')).hexdigest()
+                    if len(parts) >= 3:
+                        snapshots[(parts[0], parts[1])] = hashlib.sha256(
+                            '\t'.join(parts[2:]).encode('utf-8', 'replace')).hexdigest()
         except OSError:
             pass
-        return m
+        return snapshots
     if PANE_CAPTURE_BUDGET_S <= 0:
         return {}
     deadline = time.monotonic() + PANE_CAPTURE_BUDGET_S
     try:
-        out = subprocess.run(
-            ['tmux', '-u', 'list-panes', '-a', '-F', '#{session_name}\t#{pane_index}'],
-            capture_output=True, text=True, timeout=min(2, PANE_CAPTURE_BUDGET_S))
+        if screen_dir is not None:
+            with open(os.path.join(screen_dir, 'panes.tsv')) as f:
+                lines = f.read().splitlines()
+        else:
+            out = subprocess.run(
+                ['tmux', '-u', 'list-panes', '-a', '-F', PANE_FORMAT],
+                capture_output=True, text=True, timeout=min(2, PANE_CAPTURE_BUDGET_S))
+            if out.returncode != 0:
+                return {}
+            lines = out.stdout.splitlines()
     except (OSError, subprocess.SubprocessError):
         return {}
-    if out.returncode != 0:
-        return {}
-    m = {}
-    for line in out.stdout.splitlines():
-        if '\t' not in line:
+    PANE_INVENTORY_OK = True
+    for line in lines:
+        fields = line.split('\t')
+        if len(fields) != 9:
             continue
-        sess, pane = line.split('\t', 1)
+        sess, window, pane, pid, height, width, cmd, worker, provider = fields
+        if not (window.isdecimal() and pane.isdecimal() and re.fullmatch(r'%[0-9]+', pid)):
+            continue
+        PANE_LISTED[pid] = dict(sess=sess, window=window, pane=pane, height=height,
+                                width=width, cmd=cmd, worker=worker, provider=provider)
+
+    capture_at = state.get('pane_capture_at', {})
+    if not isinstance(capture_at, dict):
+        capture_at = {}
+    def old_capture(pid, p):
+        entry = capture_at.get(pid)
+        if isinstance(entry, dict) and entry.get('identity') == pane_identity(p):
+            return entry
+        return {}
+
+    def captured_at(pid, p):
+        return parse_iso(old_capture(pid, p).get('at'))
+    def capture_order(item):
+        pid, p = item
+        previous = captured_at(pid, p)
+        return (previous is not None, previous or NOW, not (p['worker'] or p['provider']),
+                p['sess'], int(p['window']), int(p['pane']), pid)
+
+    stamps = {}
+    for pid, p in PANE_LISTED.items():
+        previous = old_capture(pid, p)
+        stamps[pid] = {'at': previous.get('at'),
+                       'first_seen': previous.get('first_seen') or NOW.isoformat(),
+                       'identity': pane_identity(p)}
+    snapshots = {}
+    for pid, p in sorted(PANE_LISTED.items(), key=capture_order):
         left = deadline - time.monotonic()
         if left <= 0:
-            break                                 # over budget → partial evidence, by design
+            break
         try:
-            cap = subprocess.run(
-                ['tmux', 'capture-pane', '-pt', f'{sess}:0.{pane}', '-S', '-200'],
-                capture_output=True, text=True, timeout=max(0.2, min(2.0, left)))
+            if screen_dir is not None:
+                with open(os.path.join(screen_dir, pid + '.txt')) as f:
+                    capture = f.read()
+            else:
+                out = subprocess.run(['tmux', 'capture-pane', '-pt', pid, '-S', '-200'],
+                                     capture_output=True, text=True, timeout=min(2.0, left))
+                if out.returncode != 0:
+                    continue
+                capture = out.stdout
         except (OSError, subprocess.SubprocessError):
             continue
-        if cap.returncode != 0:
-            continue
-        m[(sess, pane)] = hashlib.sha256(cap.stdout.encode('utf-8', 'replace')).hexdigest()
-    return m
+        stamps[pid]['at'] = NOW.isoformat()
+        PANE_SCREENS[pid] = {**p, 'text': capture}
+        if p['window'] == '0':
+            snapshots[(p['sess'], p['pane'])] = hashlib.sha256(
+                capture.encode('utf-8', 'replace')).hexdigest()
+    if PERSIST:
+        state['pane_capture_at'] = stamps
+    return snapshots
 
 PANE_SNAPSHOTS = tmux_pane_snapshots()
 

@@ -1777,20 +1777,25 @@ wstopf "$R" forge-1 1 30 tB
 STUBD="$TDIR/stub-tmux"; mkdir -p "$STUBD"
 cat > "$STUBD/tmux" <<'SHTMUX'
 #!/bin/bash
+if [ "$1" = -u ]; then shift; fi
 case "$1" in
-  list-panes)   for i in 0 1 2 3 4 5 6 7 8 9; do printf 'forge-1\t%s\n' "$i"; done ;;
-  capture-pane) sleep 5; printf 'never\n' ;;
+  list-panes)
+    for i in 0 1 2 3 4 5 6 7 8 9; do
+      printf 'forge-1\t0\t%s\t%%%s\t11\t100\tclaude\t\t\n' "$i" "$i"
+    done
+    ;;
+  capture-pane) printf 'capture\n' >> "$PPV_DEADLINE_LOG"; exec sleep 5 ;;
   *)            exit 1 ;;
 esac
 SHTMUX
 chmod +x "$STUBD/tmux"
 t0=$(python3 -c 'import time; print(time.time())')
 bout=$(env -u FORGE_WATCH_TMUX_PANES FORGE_WATCH_PANE_CAPTURE_BUDGET_S=1 PATH="$STUBD:$PATH" \
-       "$WATCH" status --board 2>/dev/null)
+       PPV_DEADLINE_LOG="$TDIR/deadline.log" "$WATCH" status --board 2>/dev/null)
 bel=$(python3 -c 'import sys, time; print(round(time.time() - float(sys.argv[1]), 1))' "$t0")
 python3 -c 'import json,sys; b=json.load(sys.stdin); assert b["schema"]=="cc-board/1" and len(b["episodes"])==1, b' <<<"$bout" \
   && ok "4e stalled pane captures still produce a valid board (degrade, never block)" || bad "4e board invalid under stalled captures"
-python3 -c 'import sys; assert float(sys.argv[1]) < 6, sys.argv[1]' "$bel" \
+test -s "$TDIR/deadline.log" && python3 -c 'import sys; assert float(sys.argv[1]) < 4, sys.argv[1]' "$bel" \
   && ok "4e aggregate budget bounds the board poll (${bel}s for 10 stalled panes, unbounded would be ~20s)" \
   || bad "4e capture pass blew the aggregate budget: ${bel}s"
 
@@ -3381,6 +3386,12 @@ run_check >/dev/null
 notified_exact "proj · e8 — pipeline COMPLETE" \
   && ok "W-EV-LEGACY-COMPLETE legacy COMPLETE message byte-identical (anchored match)" \
   || bad "W-EV-LEGACY-COMPLETE message changed"
+
+echo "── pane prompt detector and capture gates ──"
+python3 "$TOOLKIT_ROOT/tests/forge-watch/test_prompt_screen.py" \
+  && ok "pane prompt detector and scrubbed corpus" || bad "pane prompt detector or corpus failed"
+python3 "$TOOLKIT_ROOT/tests/forge-watch/test_pane_capture.py" \
+  && ok "pane capture parity and fair scheduling" || bad "pane capture parity or scheduling failed"
 
 echo "═══════════════════════════════════════"
 green "PASS: $PASS"
