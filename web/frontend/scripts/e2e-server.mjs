@@ -20,6 +20,11 @@ cpSync(distSrc,resolve(base,"web/frontend/dist"),{recursive:true});
 cpSync(resolve(frontend,"fixtures/cli.py"),resolve(base,"bin/cli.py"));chmodSync(resolve(base,"bin/cli.py"),0o755);
 for(const name of ["forge","forge-bridge","forge-watch","forge-start","forge-broker"]) symlinkSync("cli.py",resolve(base,"bin",name));
 cpSync(resolve(base,"bin/cli.py"),resolve(base,"tools/tmux")); chmodSync(resolve(base,"tools/tmux"),0o755);
+// cc-worker-live-activity: the fixture's ps lives OFF PATH (only FORGE_WEB_PS_BIN reaches it); the
+// worker screens are the real Step 0a captures, so the shipped classifier is what runs.
+mkdirSync(resolve(base,"fake-ps"),{recursive:true});
+cpSync(resolve(base,"bin/cli.py"),resolve(base,"fake-ps/ps")); chmodSync(resolve(base,"fake-ps/ps"),0o755);
+cpSync(resolve(original,"web/backend/tests/fixtures/worker_screens"),resolve(base,"worker-screens"),{recursive:true});
 const root=resolve(base,"fixture");
 writeFileSync(resolve(base,"fixture-state.json"),JSON.stringify({sessions:[]}));writeFileSync(resolve(base,"stub.log"),"");
 writeFileSync(resolve(base,"home/.config/forge/registry.yml"),`repos:\n  fixture:\n    alias: fixture\n    path: ${root}\n`);
@@ -34,7 +39,8 @@ symlinkSync(plain,resolve(base,"plain"));
 const python=process.env.FORGE_WEB_E2E_PYTHON ?? "python3";
 execFileSync(python,["-m","venv",resolve(base,"venv")],{stdio:"inherit"});
 execFileSync(resolve(base,"venv/bin/python3"),["-m","pip","install","--quiet","--cache-dir",resolve(base,"pip-cache"),"-e",resolve(base,"web/backend")],{stdio:"inherit"});
-const env={...process.env,HOME:resolve(base,"home"),PATH:`${resolve(base,"venv/bin")}:${resolve(base,"tools")}:${process.env.PATH ?? ""}`, FORGE_WEB_ALLOW_TEST_OVERRIDES:"1",FORGE_WATCH_TRIGGER:"0"};
+const env={...process.env,HOME:resolve(base,"home"),PATH:`${resolve(base,"venv/bin")}:${resolve(base,"tools")}:${process.env.PATH ?? ""}`, FORGE_WEB_ALLOW_TEST_OVERRIDES:"1",FORGE_WATCH_TRIGGER:"0",
+  FORGE_WEB_PS_BIN:resolve(base,"fake-ps/ps")};
 delete env.TMUX; delete env.TMUX_PANE;
 execFileSync(resolve(base,"bin/forge-web"),["--check","--port",port],{env,stdio:"inherit"});
 const server=spawn(resolve(base,"bin/forge-web"),["--port",port],{env,stdio:"inherit"});

@@ -680,3 +680,16 @@ it("Save as project opens the shared editor prefilled from the suggestion, and M
  await waitFor(()=>expect(screen.getByRole("button",{name:"Manage projects"})).toHaveFocus());
  spy.mockRestore();
 });
+it("a fleet poll alone moves a worker seat (cc-worker-live-activity): the detail is never refetched with it",async()=>{
+ const block=(state:"idle"|"working")=>({observed_at:new Date().toISOString(),server_now:new Date().toISOString(),inventory_ok:true,
+   seats:[{pane:1,label:"claude-opus",state,kind:state==="working"?"turn" as const:"none" as const}]});
+ const withWorkers=(state:"idle"|"working")=>{const f=fleet();f.sessions=f.sessions.map(s=>({...s,workers:block(state)}));return f;};
+ vi.mocked(api.getFleet).mockResolvedValue(withWorkers("idle"));
+ mount();fireEvent.click(await screen.findByRole("button",{name:/^a · /}));
+ const row=await screen.findByRole("region",{name:"Workers"});
+ await within(row).findByText("Idle");
+ vi.mocked(api.getFleet).mockResolvedValue(withWorkers("working"));
+ await within(row).findByText("Working",{},{timeout:3000});
+ expect(vi.mocked(api.getSession).mock.results.every(r=>(r.value as Promise<SessionDetailView>)!==undefined)).toBe(true);
+ for (const call of await Promise.all(vi.mocked(api.getSession).mock.results.map(r=>r.value as Promise<SessionDetailView>))) expect(call.workers).toBeUndefined();
+});

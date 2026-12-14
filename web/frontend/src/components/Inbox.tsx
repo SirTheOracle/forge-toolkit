@@ -1,4 +1,6 @@
-import type { FleetSnapshot, ProjectView } from "../types";
+import type { FleetSnapshot, ProjectView, WorkersBlock } from "../types";
+import { WorkersSummary, useClientClock } from "./WorkerRow";
+import { receivedAt, workersSummary } from "../workers";
 import type { InboxRow as Row } from "../inbox";
 import { STATE_WORD, needCount, statusOf } from "../inbox";
 import type { Membership } from "../scope";
@@ -24,13 +26,19 @@ interface RowProps {
   /** Present on the selected row only: request a stop for THIS row's session. */
   onStop?: () => void;
   stopDisabled?: boolean;
+  /** cc-worker-live-activity: this session's block from the LATEST fleet poll. */
+  workers?: WorkersBlock | null;
 }
 
 /** One inbox row: name / project badge + full stage-state text (+ Test) / two-line preview. A
  * Needs-you row keeps the same layout with its reason and cues in the status slot (D8).
  * Render-only: every field comes from buildInbox. */
-export function InboxRow({ row, selected, onSelect, membership, accent, onStop, stopDisabled }: RowProps) {
+export function InboxRow({ row, selected, onSelect, membership, accent, onStop, stopDisabled, workers }: RowProps) {
   const { card } = row;
+  // cc-worker-live-activity: "2 working, 1 at a prompt" — absent with nothing working or at a
+  // prompt and when stale, so such a row (and its name) is byte-identical to before. Not Needs-you.
+  const clock = useClientClock(workers ? undefined : 0);
+  const summary = workers ? workersSummary(workers, receivedAt(workers, clock), clock) : null;
   const status = statusOf(card);
   const project = membership?.project.name;
   const named = card.identity.label !== card.identity.name;
@@ -58,7 +66,7 @@ export function InboxRow({ row, selected, onSelect, membership, accent, onStop, 
         type="button"
         className={`fi-session session row-${row.group}`}
         aria-pressed={selected}
-        aria-label={`${card.identity.name} · ${slug} · ${lead}: ${row.main}${progress}`}
+        aria-label={`${card.identity.name} · ${slug} · ${lead}: ${row.main}${progress}${summary ? ` · Workers: ${summary.text}` : ""}`}
         title={title}
         onClick={() => onSelect(row.key)}
       >
@@ -72,6 +80,7 @@ export function InboxRow({ row, selected, onSelect, membership, accent, onStop, 
               {[card.stage.session_pending_stage, capital(STATE_WORD[status])].filter(Boolean).join(" · ")}
             </span>
           )}
+          {summary && <WorkersSummary summary={summary} />}
           {initiative && (
             <span className="fi-initiative">
               <span className="fi-initiative-name" title={initiative.title}>{initiative.slug}</span>
@@ -148,7 +157,8 @@ export default function Inbox({ fleet, rows, selected, onSelect, filter, onFilte
           return (
             <InboxRow key={row.key} row={row} selected={row.key === selected} onSelect={onSelect} membership={membership}
               accent={accentFor(items, membership?.project.id)} onStop={onStop ? () => onStop(row.key) : undefined}
-              stopDisabled={stopDisabled?.(row.key)} />
+              stopDisabled={stopDisabled?.(row.key)}
+              workers={fleet.sessions.find((s) => s.identity.key === row.key)?.workers ?? null} />
           );
         })}
       </ul>

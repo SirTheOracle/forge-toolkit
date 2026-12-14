@@ -248,3 +248,17 @@ describe("defaultSelection (§3.9)", () => {
     expect(defaultSelection(makeFleet([]), [], null, {})).toBeNull();
   });
 });
+
+describe("cc-worker-live-activity: worker seats never change grouping", () => {
+  it("a seat at a prompt does not put its session in Needs you", () => {
+    const seat = { pane: 1, label: "codex-a", state: "at_prompt" as const, reason: "permission" as const };
+    const workers = { observed_at: NOW, server_now: NOW, inventory_ok: true, seats: [seat] };
+    const plain = makeCard("a");
+    const fleet = makeFleet([makeCard("a", { workers })]);
+    const [row] = buildInbox(fleet, {});
+    const [before] = buildInbox(makeFleet([plain]), {});
+    expect(row!.group).toBe(before!.group);
+    expect(row!.group).not.toBe("needs");
+    expect(needCount(buildInbox(fleet, {}))).toBe(0);
+  });
+});

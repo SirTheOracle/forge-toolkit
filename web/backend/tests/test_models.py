@@ -113,3 +113,38 @@ def test_initiative_schema_matches_ts():
         assert interface(view).get("initiative") == "InitiativeProgress | null", view
     assert "initiative" in SessionCard.model_json_schema()["properties"]
     assert "initiative" in SessionDetailView.model_json_schema()["properties"]
+
+
+def test_workers_schema_matches_ts():
+    """cc-worker-live-activity §8: the TypeScript mirror carries exactly the Pydantic fields and
+    literals of WorkerActivity / WorkersBlock, and both views carry `workers`."""
+    import re
+    from pathlib import Path
+
+    from forge_web.models import SessionCard, WorkerActivity, WorkersBlock
+
+    ts_src = (Path(__file__).resolve().parents[2] / "frontend/src/types.ts").read_text()
+
+    def interface(name):
+        match = re.search(r"export interface %s \{\n(.*?)\n\}" % name, ts_src, re.S)
+        assert match, name
+        fields = {}
+        for line in match.group(1).splitlines():
+            found = re.match(r"\s+(\w+)\??:\s*(.+?);", line)
+            if found:
+                fields[found.group(1)] = found.group(2)
+        return fields
+
+    for model in (WorkerActivity, WorkersBlock):
+        schema = model.model_json_schema()
+        fields = interface(model.__name__)
+        assert set(fields) == set(schema["properties"]), model.__name__
+        for name, prop in schema["properties"].items():
+            options = prop.get("anyOf", [prop])
+            enum = {v for option in options for v in option.get("enum", [])}
+            if enum:
+                assert set(re.findall(r'"([^"]+)"', fields[name])) == enum, (model.__name__, name)
+    for view in ("SessionCard", "SessionDetailView"):
+        assert interface(view).get("workers") == "WorkersBlock | null", view
+    assert "workers" in SessionCard.model_json_schema()["properties"]
+    assert "workers" in SessionDetailView.model_json_schema()["properties"]
