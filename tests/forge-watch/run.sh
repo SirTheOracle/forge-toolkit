@@ -3392,6 +3392,8 @@ python3 "$TOOLKIT_ROOT/tests/forge-watch/test_prompt_screen.py" \
   && ok "pane prompt detector and scrubbed corpus" || bad "pane prompt detector or corpus failed"
 python3 "$TOOLKIT_ROOT/tests/forge-watch/test_pane_capture.py" \
   && ok "pane capture parity and fair scheduling" || bad "pane capture parity or scheduling failed"
+python3 "$TOOLKIT_ROOT/tests/forge-watch/test_prompt_board.py" \
+  && ok "pane prompt board reconciliation" || bad "pane prompt board reconciliation failed"
 
 echo "═══════════════════════════════════════"
 green "PASS: $PASS"

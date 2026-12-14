@@ -1733,6 +1733,7 @@ def scan_attention(root, label):
     perms = {}
     asks = []
     spawn_states = []
+    notification_records = []
     worker_prompts, worker_stops, worker_perms = {}, [], []   # namespaced per-turn files
     finding_start = len(findings)
     for fp in sorted(glob.glob(os.path.join(adir, '*.json'))):
@@ -1741,6 +1742,10 @@ def scan_attention(root, label):
             note_unparseable(root, fp)
             continue
         base = os.path.basename(fp)
+        rec['_file'] = fp
+        if base.startswith(('notify.', 'notify-blocking.', 'wnotify.')):
+            notification_records.append(rec)
+            continue
         # Worker hook files are namespaced per-turn and MUST NOT reach the canonical
         # session-lifecycle structures below — routed by FILENAME (robust even if the `role`
         # field is ever missing; a wstop carries event="stop" and would otherwise set
@@ -1812,15 +1817,12 @@ def scan_attention(root, label):
         stop_at = parse_iso(s_stop.get('emitted_at')) if s_stop else None
         # NEEDS-PERMISSION (hot, notifies): a later Stop supersedes it (turn moved
         # on / answered); a request past the recency window is residue.
-        for pr in perms.get(sess, []):
-            pat = parse_iso(pr.get('emitted_at'))
-            if stop_at is not None and pat is not None and stop_at > pat:
-                continue
-            a = age_s(pr.get('emitted_at'))
-            if a is not None and a > ZOMBIE_AGE_S:
-                continue
-            add_finding('NEEDS-PERMISSION', root, f"{sess}\t{pr.get('command_hash','')}",
-                        f"{label} · {sess} — {perm_detail(pr)}", session=sess)
+        eligible = [pr for pr in perms.get(sess, [])
+                    if (record_time(pr) is None or (NOW - record_time(pr)).total_seconds() <= ZOMBIE_AGE_S)
+                    and (stop_at is None or record_time(pr) is None or stop_at <= record_time(pr))]
+        if eligible:
+            pr = max(eligible, key=lambda r: (record_time(r) or PROMPT_TIME_MIN, r['_file']))
+            add_hook_prompt(root, label, sess, '0', f"{sess}\t{pr.get('command_hash','')}", pr)
         # lifecycle: EXACTLY ONE of queued-input / working / done per session.
         d = latest_disp.get(sess)
         accepted = False
@@ -2103,16 +2105,28 @@ def scan_attention(root, label):
         if wat is not None and pat is not None and wat > pat:
             continue
         cur = newest_perm.get((sess, pane))
-        if cur is None or (pat is not None and (cur[0] is None or pat > cur[0])):
-            newest_perm[(sess, pane)] = (pat, pr)
-    for (sess, pane), (_pat, pr) in newest_perm.items():
+        ordering = (record_time(pr) or PROMPT_TIME_MIN, pr['_file'])
+        if cur is None or ordering > cur[0]:
+            newest_perm[(sess, pane)] = (ordering, pr)
+    for (sess, pane), (_ordering, pr) in newest_perm.items():
         delivery_id = pr.get('delivery_id') or 'legacy'
         key = f"{sess}\tp{pane}\t{delivery_id}\t{pr.get('command_hash','')}"
-        f = add_finding('NEEDS-PERMISSION', root, key,
-                        f"{label} · {sess} p{pane} — {perm_detail(pr)}", session=sess)
+        f = add_hook_prompt(root, label, sess, str(pane), key, pr)
         f.update(delivery_id=pr.get('delivery_id'), incarnation=pr.get('session_incarnation'),
-                 slug=pr.get('slug'), stage=pr.get('stage'), source=pr.get('source') or 'hook',
+                 slug=pr.get('slug'), stage=pr.get('stage'),
                  capability_class=pr.get('capability_class'), root_identity=pr.get('root_identity'))
+    activity = {}
+    for sess, rec in list(prompt_ev.items()) + list(stop_ev.items()):
+        touch = record_time(rec)
+        if touch is not None:
+            key = (sess, '0')
+            activity[key] = max(touch, activity.get(key, PROMPT_TIME_MIN))
+    for (sess, pane_index), rec in list(worker_prompts.items()) + list(latest_wstop.items()):
+        touch = record_time(rec)
+        if touch is not None:
+            key = (sess, str(pane_index))
+            activity[key] = max(touch, activity.get(key, PROMPT_TIME_MIN))
+    note_prompt_notifications(root, notification_records, activity)
     # ── episode conditions (Step 3): CURRENT run per pane only. Settled history lives in
     # episodes[] and task tags, never as board conditions (emitting it would recreate the
     # per-turn row pile). msgs carry ONLY episode-stable fields (turn_count + snippet) — NO
@@ -2339,8 +2353,388 @@ def scan_usage(root, label):
                                      'confidence': orch.get('confidence'),
                                      'age_s': (int(a) if a is not None else None)})
 
+# ── Periodic pane prompt reconciliation (read-only below each project) ───
+PROMPT_CLASSIFIER = dict(path=None, sha12=None, runtime_path=None, runtime_sha12=None)
+RETIRED_RECORDS = []
+PROMPT_NOTIFICATIONS = []
+PROMPT_TIME_MIN = datetime.datetime.min.replace(tzinfo=UTC)
+BLOCKING_NOTIFICATIONS = {'permission_prompt', 'elicitation_dialog'}
+NON_BLOCKING = {'idle', 'busy', 'exited'}
+NOTIFY_UNCORROBORATED_S = 900
+WITHHELD_PROMPT = '(prompt text withheld: redaction rules unavailable)'
+
+def load_prompt_tables():
+    tables = {family: {} for family in ('claude', 'codex')}
+    degraded = False
+
+    def read_table(path, prefix, schema):
+        nonlocal degraded
+        try:
+            with open(path, 'rb') as f:
+                raw = f.read()
+            data = yaml.safe_load(raw) if HAVE_YAML else None
+            if not isinstance(data, dict) or data.get('schema') != schema:
+                raise ValueError('invalid table')
+        except (OSError, ValueError, yaml.YAMLError if HAVE_YAML else ValueError):
+            degraded = True
+            return {}
+        PROMPT_CLASSIFIER[prefix + 'path'] = os.path.realpath(path)
+        PROMPT_CLASSIFIER[prefix + 'sha12'] = hashlib.sha256(raw).hexdigest()[:12]
+        return data
+
+    own = read_table(os.path.join(_TOOLKIT_DIR, 'config', 'prompt-screens.yml'), '',
+                     'forge-prompt-screens/1')
+    installed = os.path.join(HOME, '.config', 'forge', 'idle-prompts.yml')
+    runtime_path = os.environ.get('FORGE_IDLE_PROMPTS_FILE') or (
+        installed if os.path.isfile(installed) else os.path.join(_TOOLKIT_DIR, 'config', 'idle-prompts.yml'))
+    runtime = read_table(runtime_path, 'runtime_', 'forge-idle-prompts/2')
+
+    def pattern(value):
+        nonlocal degraded
+        if value is None or value == '':
+            return None
+        try:
+            return re.compile(value, re.M)
+        except (re.error, TypeError):
+            degraded = True
+            return None
+
+    for family, table in tables.items():
+        rules = own.get(family)
+        if not isinstance(rules, dict):
+            degraded = True
+            rules = {}
+        base = next((v for v in runtime.values() if isinstance(v, dict) and v.get('family') == family), None)
+        if base is None:
+            degraded = True
+            base = {}
+        for name in ('approval_prompt', 'active_work_marker', 'idle_prompt_anchor'):
+            table[name] = pattern(base.get(name))
+        for name in ('option_line', 'composer'):
+            table[name] = pattern(rules.get(name))
+        option = table['option_line']
+        if option is None or not {'cur', 'n'} <= option.groupindex.keys():
+            degraded = True
+            table['option_line'] = None
+        table['cursor'] = rules.get('cursor') if isinstance(rules.get('cursor'), str) else ''
+        unnumbered = rules.get('unnumbered', [])
+        if not isinstance(unnumbered, list):
+            degraded = True
+            unnumbered = []
+        table['unnumbered'] = [rx for rx in map(pattern, unnumbered) if rx is not None]
+    return tables, degraded, own.get('retirement_corpus_verified') is True
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.join(_TOOLKIT_DIR, 'lib'))
+try:
+    from forge_panes import redactor
+    from forge_prompt_screen import Verdict, detect
+    prompt_redactor = redactor()
+except ImportError:
+    prompt_redactor = None
+    detect = None
+
+def redacted_prompt(value):
+    if not value:
+        return ''
+    if prompt_redactor is None:
+        return WITHHELD_PROMPT
+    return ' '.join(prompt_redactor(str(value)).split())[:240]
+
+def pane_token(row):
+    pane = row.get('pane')
+    window = row.get('window')
+    return f'w{window}.p{pane}' if window not in (None, '0') else f'p{pane}'
+
+def record_time(record):
+    return parse_iso(record.get('emitted_at_precise')) or parse_iso(record.get('emitted_at'))
+
+def note_prompt_notifications(root, records, pane_activity):
+    for rec in records:
+        sess = rec.get('session')
+        pane = str(rec.get('pane_index') or '0')
+        if not sess or not pane.isdecimal() or rec.get('notification_type') not in BLOCKING_NOTIFICATIONS:
+            continue
+        if sess not in SESSIONS:
+            continue
+        if SESSIONS[sess] != root:
+            # Empty session paths prove no association with this root. Require a
+            # current physical pane and a matching incarnation on modern records.
+            listed = PANE_LISTED.get(rec.get('tmux_pane'))
+            if (SESSION_RAW_PATHS.get(sess) != '' or not listed
+                    or (listed['sess'], listed['pane']) != (sess, pane)
+                    or not (rec.get('session_incarnation') or rec.get('session_created'))):
+                continue
+        emitted = record_time(rec)
+        if emitted is None or emitted <= pane_activity.get((sess, pane), PROMPT_TIME_MIN):
+            continue
+        sid, created = SESSION_IDENTITIES.get(sess, ('', ''))
+        if ((rec.get('session_id') and rec['session_id'] != sid)
+                or (rec.get('session_created') and str(rec['session_created']) != created)
+                or (rec.get('session_incarnation') and str(rec['session_incarnation']) != created)):
+            continue
+        PROMPT_NOTIFICATIONS.append((root, sess, pane, emitted, rec))
+
+def add_hook_prompt(root, label, sess, pane, key, record):
+    command = redacted_prompt(record.get('command'))
+    detail = redacted_prompt(perm_detail(record))
+    row = add_finding('NEEDS-PERMISSION', root, key,
+                      f'{label} · {sess} p{pane} — {detail}', session=sess)
+    prompt_text = command or detail
+    sig = record.get('command_hash') or hashlib.sha256(prompt_text.encode()).hexdigest()
+    row.update(pane=pane, window='0', source='hook', prompt_text=prompt_text,
+               prompt_sig=sig[:12], _prompt_evidence=[command], _record=record)
+    return row
+
+def prompt_timestamp_token(record):
+    return record.get('emitted_at_precise') or record.get('emitted_at') or ''
+
+def prompt_evidence_text(text):
+    normalized = ' '.join(str(text or '').casefold().split()).strip(' .?!')
+    # Redaction and generic alerts do not establish identity.
+    if (len(normalized) < 8 or '«redacted»' in normalized or 'withheld' in normalized
+            or normalized in {'permission prompt', 'permission requested', 'permission required',
+                              'permission needed', 'waiting for input', 'elicitation dialog',
+                              'claude code needs your approval', 'claude needs your permission',
+                              'claude is waiting for your input'}):
+        return ''
+    return normalized
+
+def notification_matches_prompt(alert, evidence):
+    message = prompt_evidence_text(alert)
+    return bool(message and any(message == prompt_evidence_text(part) for part in evidence))
+
+def report_prompt_classifier_degraded():
+    add_finding('PROMPT-CLASSIFIER-DEGRADED', CACHE_DIR, 'prompt-classifier',
+                'forge-watch — prompt classifier degraded; check prompt-screens.yml and idle-prompts.yml',
+                policy='never')
+
+def pane_prompt_findings(roots):
+    tables, degraded, corpus_verified = load_prompt_tables()
+    if degraded or detect is None:
+        report_prompt_classifier_degraded()
+    can_retire_from_screen = corpus_verified and not degraded and detect is not None
+    stamped = {p['sess'] for p in PANE_LISTED.values() if p['worker'] or p['provider']}
+    listed = {pid: p for pid, p in PANE_LISTED.items()
+              if p['sess'] in SESSIONS
+              and (SESSIONS[p['sess']] in roots or not SESSION_RAW_PATHS[p['sess']] or p['sess'] in stamped)}
+    if listed.keys() - PANE_SCREENS.keys():
+        capture_times = state.get('pane_capture_at', {})
+        times = [age_s(capture_times.get(pid, {}).get('at') or capture_times.get(pid, {}).get('first_seen'))
+                 for pid in listed.keys() - PANE_SCREENS.keys()]
+        row = add_finding('PANE-SCAN-PARTIAL', CACHE_DIR, 'prompt-capture',
+                          'forge-watch — some forge panes were not screened this check (capture budget)',
+                          policy='never')
+        row.update(listed=len(listed), captured=len(listed.keys() & PANE_SCREENS.keys()),
+                   oldest_uncaptured_s=int(max((t for t in times if t is not None), default=0)))
+
+    by_slot = {(p['sess'], p['window'], p['pane']): pid for pid, p in listed.items()}
+
+    def binding(sess, pane, record):
+        pid = record.get('tmux_pane')
+        if not pid:
+            return by_slot.get((sess, '0', pane))
+        if pid in listed and (listed[pid]['sess'], listed[pid]['pane']) == (sess, pane):
+            return pid
+        return False if PANE_INVENTORY_OK else None
+
+    def retire(row, memo):
+        removed.add(row['key'])
+        record = row['_record']
+        memo['retired'] = True
+        RETIRED_RECORDS.append(dict(session=row['session'], pane=row['pane'],
+                                    emitted_at=prompt_timestamp_token(record), file=record.get('_file')))
+
+    previous_verdicts = state.get('pane_verdict', {})
+    previous_rows = state.get('pane_prompts', {})
+    hook_sigs = state.get('hook_sig', {})
+    verdicts = {} if PANE_INVENTORY_OK else dict(previous_verdicts)
+    carry = {} if PANE_INVENTORY_OK else dict(previous_rows)
+    updated_hooks = {}
+    removed = set()
+    hooks = {}
+    for row in findings:
+        if '_record' not in row:
+            continue
+        record = row['_record']
+        sess, pane = row['session'], row['pane']
+        pid = binding(sess, pane, record)
+        memo = dict(hook_sigs.get(row['key'], {}))
+        identity = [pid, *pane_identity(listed[pid])] if pid else None
+        emitted = prompt_timestamp_token(record)
+        if memo.get('emitted') != emitted or (identity is not None and memo.get('pane') != identity):
+            memo = {'pane': identity, 'emitted': emitted}
+        if pid is False or memo.get('retired'):
+            retire(row, memo)
+        elif pid:
+            row.update(pane_id=pid, window=listed[pid]['window'])
+            hooks[pid] = (row, memo)
+        updated_hooks[row['key']] = memo
+
+    notifications = {}
+    for root, sess, pane, emitted, record in PROMPT_NOTIFICATIONS:
+        pid = binding(sess, pane, record)
+        if pid is False:
+            continue
+        key = (sess, pid or 'p' + pane)
+        identity = (sess, pane, prompt_timestamp_token(record), record['notification_type'])
+        prev = previous_verdicts.get(pid, {})
+        if (parse_iso(prev.get('cleared_at')) or emitted) > emitted:
+            continue
+        if (NOW - emitted).total_seconds() >= NOTIFY_UNCORROBORATED_S and prev.get('notification') != list(identity):
+            continue
+        cur = notifications.get(key)
+        if cur is None or (emitted, record['_file']) > (cur[0], cur[1]['_file']):
+            notifications[key] = (emitted, record, list(identity), root, pane)
+
+    def attach_notification(row, notification):
+        if notification is None:
+            row.pop('_notification', None)
+            row.pop('_notification_message', None)
+            return
+        _, record, identity, _, _ = notification
+        row['_notification'] = identity
+        row['_notification_message'] = redacted_prompt(record.get('message'))
+
+    def notification_row(sess, pid, notification):
+        _, record, _, root, pane = notification
+        window = listed[pid]['window'] if pid else '0'
+        text = redacted_prompt(record.get('message')) or record['notification_type']
+        tok = pane_token(dict(pane=pane, window=window))
+        row = add_finding('NEEDS-PERMISSION', root, f"{sess}\t{pid or 'p' + pane}\tnotify",
+                          f'{root_label(root)} · {sess} {tok} — {text}', session=sess)
+        row.update(source='notification', pane=pane, window=window, prompt_text=text,
+                   prompt_sig=hashlib.sha256(text.encode()).hexdigest()[:12])
+        if pid:
+            row['pane_id'] = pid
+        attach_notification(row, notification)
+        return row
+
+    for pid, p in listed.items():
+        sess, window, pane = p['sess'], p['window'], p['pane']
+        identity = pane_identity(p)
+        root = SESSIONS[sess]
+        tok = pane_token(p)
+        hook, memo = hooks.get(pid, (None, None))
+        notification = notifications.pop((sess, pid), None)
+        previous = previous_verdicts.get(pid, {})
+        if previous.get('identity') != identity:
+            previous = {}
+        if pid not in PANE_SCREENS:
+            existing = previous_rows.get(pid) if previous else None
+            if existing and hook and existing['key'] == hook['key'] and existing.get('_emitted') == memo['emitted']:
+                hook.update(existing)
+                carry[pid] = existing
+            elif existing and not hook and existing.get('source') in ('screen', 'unknown-screen'):
+                findings.append(existing.copy())
+                carry[pid] = existing
+            elif hook:
+                attach_notification(hook, notification)
+            elif notification is not None:
+                notification_row(sess, pid, notification)
+            if previous:
+                verdicts[pid] = previous
+            continue
+
+        cmd = os.path.basename(p['cmd']).lstrip('-')
+        if window == '0' and pane == '0' and p['provider'] in {'claude', 'codex'}:
+            family = p['provider']
+        elif p['worker'].startswith('codex-'):
+            family = 'codex'
+        elif p['worker'].startswith('claude'):
+            family = 'claude'
+        else:
+            family = None
+        if cmd in {'zsh', 'bash', 'sh', 'fish'}:
+            v = Verdict('exited', '', None, None) if detect else None
+        else:
+            v = detect(PANE_SCREENS[pid]['text'], int(p['height']) if p['height'].isdecimal() else None,
+                       int(p['width']) if p['width'].isdecimal() else None,
+                       family, tables, prompt_redactor) if detect else None
+        status, excerpt, sig, kind = ((v.state, v.excerpt, v.prompt_sig, v.kind) if v else
+                                     ('exited', '', None, None) if cmd in {'zsh', 'bash', 'sh', 'fish'} else
+                                     ('unknown', WITHHELD_PROMPT, 'withheld', 'unknown'))
+        nonblocking = status in NON_BLOCKING
+        # Under a partial scan the pane's clock pauses until its next check capture.
+        # Board reads never advance it. Text changes never reset it.
+        consecutive = bool(previous and previous.get('state') not in NON_BLOCKING)
+        confirmed = not nonblocking and consecutive
+        # status may clear promptly but only a check can satisfy the two-check rule.
+        show_unknown = status == 'unknown' and (confirmed if PERSIST else previous.get('confirmed'))
+        evidence = dict(identity=identity, state=status, at=NOW.isoformat(),
+                        cleared_at=NOW.isoformat() if nonblocking else previous.get('cleared_at'),
+                        confirmed=confirmed, prompt_sig=sig)
+        if notification and not nonblocking:
+            evidence['notification'] = notification[2]
+        verdicts[pid] = evidence
+        if nonblocking:
+            notification = None
+
+        if hook:
+            emitted = record_time(hook['_record'])
+            previous_at = parse_iso(previous.get('at'))
+            two_later_captures = (nonblocking and previous.get('state') in NON_BLOCKING
+                                  and emitted is not None and previous_at is not None
+                                  and min(previous_at, NOW) > emitted + datetime.timedelta(seconds=2))
+            different_dialog = status in {'prompt', 'unnumbered'} and memo.get('sig') and memo['sig'] != sig
+            if can_retire_from_screen and ((PERSIST and two_later_captures) or different_dialog):
+                retire(hook, memo)
+                hook = None
+            elif status in {'prompt', 'unnumbered'}:
+                memo['sig'] = sig
+                command = redacted_prompt(hook['_record'].get('command'))
+                detail = excerpt
+                if command and command not in excerpt:
+                    detail = f'{excerpt[:max(0, 237 - len(command))]} · {command[:200]}'[:240]
+                hook.update(source='hook+screen', prompt_text=detail, prompt_sig=sig, kind=kind)
+                hook['_prompt_evidence'] = [command, *excerpt.split(' · ')]
+            elif show_unknown:
+                hook['msg'] += ' · screen not recognised (update prompt-screens.yml)'
+            if hook:
+                if hook['source'] == 'hook+screen':
+                    hook['msg'] = f'{root_label(root)} · {sess} {tok} — {hook["prompt_text"]}'
+                attach_notification(hook, notification)
+                if hook['source'] == 'hook+screen':
+                    carry[pid] = {k: v for k, v in hook.items() if k != '_record'}
+                    carry[pid]['_emitted'] = memo['emitted']
+                continue
+
+        if status in {'prompt', 'unnumbered'} or show_unknown:
+            source = 'unknown-screen' if show_unknown else 'screen'
+            key_sig = sig
+            if show_unknown and previous.get('state') == 'unknown' and previous.get('confirmed'):
+                key_sig = previous.get('episode_sig') or sig
+            evidence['episode_sig'] = key_sig
+            label = ('screen not recognised' if show_unknown else
+                     'waiting on screen' if status == 'unnumbered' else 'prompt on screen')
+            detail = excerpt
+            if show_unknown and notification:
+                rec = notification[1]
+                note = redacted_prompt(rec.get('message'))
+                suffix = f" · {rec['notification_type']}: {note}" if note else f" · {rec['notification_type']}"
+                detail = excerpt[:max(0, 240 - min(120, len(suffix)))] + suffix[:120]
+            row = add_finding('NEEDS-PERMISSION', root,
+                              f"{sess}\t{pid}\t{'unknown' if show_unknown else 'screen'}\t{key_sig}",
+                              f'{root_label(root)} · {sess} {tok} — {label}: {detail}', session=sess)
+            row.update(pane=pane, window=window, pane_id=pid, source=source, kind=kind,
+                       prompt_sig=sig, prompt_text=detail, _prompt_evidence=excerpt.split(' · '))
+            attach_notification(row, notification)
+            carry[pid] = row.copy()
+        elif notification:
+            notification_row(sess, pid, notification)
+
+    unbound_hooks = {(r['session'], r['pane']) for r in findings
+                     if '_record' in r and r['key'] not in removed and not r.get('pane_id')}
+    for (sess, _), notification in notifications.items():
+        if (sess, notification[4]) not in unbound_hooks:
+            notification_row(sess, None, notification)
+    if PERSIST:
+        state.update(pane_prompts=carry, pane_verdict=verdicts, hook_sig=updated_hooks)
+    return [row for row in findings if row['key'] not in removed]
+
 # ── run the scan ─────────────────────────────────────────────────────────
-for root in discover_roots():
+WATCH_ROOT_SET = set(discover_roots())
+for root in sorted(WATCH_ROOT_SET):
     try:
         scan_root(root)
     except Exception as e:
@@ -2439,6 +2833,21 @@ for _sess, _pane, _worker, _path in _stale_panes:
                      f"binary that was replaced on disk ({_path}); {_fix}",
                      policy='once', session=_sess)
     _f['pane'] = _pane
+
+# Reconciliation edits findings in place. Keep the hook/legacy board intact if
+# a malformed cache or unexpected classifier error interrupts it.
+before_prompt_findings = [row.copy() for row in findings]
+try:
+    findings = pane_prompt_findings(WATCH_ROOT_SET)
+except Exception:
+    findings = before_prompt_findings
+    RETIRED_RECORDS.clear()
+    if PERSIST:
+        for cache_key in ('pane_prompts', 'pane_verdict', 'hook_sig'):
+            saved = state.get(cache_key, {})
+            if not isinstance(saved, dict) or any(not isinstance(entry, dict) for entry in saved.values()):
+                state.pop(cache_key, None)
+    report_prompt_classifier_degraded()
 
 # ── delivery audit → DELIVERY-UNVERIFIED (Step 5) ─────────────────────────
 # Read the LAST delivered.log line: a nonzero rc means the ring is unverified. A later
@@ -2540,6 +2949,20 @@ if task_stuck_ids:
                         and f.get('dispatch_id')
                         and (f['root'], f.get('session'), f['dispatch_id']) in task_stuck_ids)]
 
+for _prompt_row in findings:
+    if _prompt_row['condition'] != 'NEEDS-PERMISSION':
+        continue
+    if SESSION_RAW_PATHS.get(_prompt_row.get('session')) == '':
+        _prompt_row['root_path_known'] = False
+    _listed_pane = PANE_LISTED.get(_prompt_row.get('pane_id'))
+    if _listed_pane:
+        identity = _prompt_row['_pane_identity'] = pane_identity(_listed_pane)
+        entry = state['conditions'].get(_prompt_row['key'])
+        if entry and entry.get('pane_identity') not in (None, identity):
+            # A reused pane ID must not borrow an acknowledgement, including
+            # in a status refresh before the next check.
+            state['conditions'].pop(_prompt_row['key'], None)
+
 # ── dedup findings by key (context+event may agree) ──────────────────────
 by_key = {}
 for f in findings:
@@ -2583,11 +3006,42 @@ def interval_for(policy, count):
 # (below, the output section reads `conds` without touching it).
 FINDINGS_CHANGED = True   # status/ack always print; check compares signatures below
 if MODE == 'check':
+    live_keys = {f['key'] for f in findings}
+    vanished = {}
+    for old_key, old_entry in conds.items():
+        if old_key not in live_keys and old_entry.get('pane_id'):
+            vanished.setdefault(old_entry['pane_id'], []).append(old_entry)
     for f in findings:
         key = f['key']
         current_keys.add(key)
         policy = f['policy']
         e = conds.get(key)
+        identity = f.get('_pane_identity')
+        if (e and ((identity is not None and e.get('pane_identity') not in (None, identity))
+                   or (f.get('source') == 'notification'
+                       and e.get('notification_id') != f.get('_notification')))):
+            e = None
+        if e is None and f.get('pane_id') and f.get('prompt_sig'):
+            for old_entry in vanished.get(f['pane_id'], []):
+                if old_entry.get('pane_identity') != identity:
+                    continue
+                if old_entry.get('source') == 'notification':
+                    note = f.get('_notification')
+                    emitted = parse_iso(note[2]) if note else None
+                    observed = record_time(f['_record']) if '_record' in f else NOW
+                    same_prompt = (
+                        note == old_entry.get('notification_id')
+                        and emitted is not None and observed is not None
+                        and emitted <= observed + datetime.timedelta(seconds=5)
+                        and (not old_entry.get('acked')
+                             or notification_matches_prompt(f.get('_notification_message'),
+                                                            f.get('_prompt_evidence', [])))
+                    )
+                else:
+                    same_prompt = old_entry.get('prompt_sig') == f['prompt_sig']
+                if same_prompt:
+                    e = conds[key] = old_entry.copy()
+                    break
         if policy == 'never':
             if e is None:
                 conds[key] = {'first_seen': NOW.isoformat(),
@@ -2610,6 +3064,10 @@ if MODE == 'check':
                 e['count'] = count + 1
                 e['last_notified'] = NOW.isoformat()
                 want = True
+        if f['condition'] == 'NEEDS-PERMISSION':
+            conds[key].update(pane_id=f.get('pane_id'), pane_identity=identity,
+                              prompt_sig=f.get('prompt_sig'),
+                              source=f.get('source'), notification_id=f.get('_notification'))
         if want:
             deliveries.append((f"forge · {f['condition']}", f['msg']))
 
@@ -2878,7 +3336,9 @@ if BOARD:
                    'mid_turn', 'earlier',
                    'reason', 'parked_at', 'uncommitted', 'worker', 'entry_ts',
                    'duplicates', 'blocked_at', 'incarnation', 'callback_shape',
-                   'delivery', 'merge_state', 'branch', 'provider', 'role'):
+                   'delivery', 'merge_state', 'branch', 'provider', 'role',
+                   'window', 'pane_id', 'source', 'prompt_text', 'prompt_sig', 'kind', 'root_path_known',
+                   'listed', 'captured', 'oldest_uncaptured_s'):
             if kx in f:
                 v = f[kx]
                 # Board rows are JSON — coerce any datetime (unquoted YAML timestamps,
@@ -2912,6 +3372,7 @@ if BOARD:
              'maintenance': {'collapsed': True, 'count': len(maint), 'rows': maint},
              'tasks': task_rows,
              'episodes': episode_rows,
+             'meta': {'retired_records': RETIRED_RECORDS, 'prompt_classifier': PROMPT_CLASSIFIER},
              # ADDITIVE cc-board/1 key — no version bump, exactly the `parked` precedent.
              # Older plugins degrade via `b.get("context") or []`.
              'context': sorted(CONTEXT_ROWS,
