@@ -151,6 +151,64 @@ printf '{"tool_name":"Bash","tool_input":{"command":"pytest"}}' | FORGE_CC_PANE_
 test ! -f "$wperm" && ls "$R"/.dev/attention/archive/"$(basename "$wperm")".resolved.* >/dev/null 2>&1 \
   && ok "worker posttooluse archives the wperm event" || bad "wperm survived posttooluse"
 
+echo "── T-CC-NODELIV-KEEP: permission evidence remains separate from delivery authority ──"
+new_root ppv-permission
+python3 - "$HOOK" "$R" <<'PY' && ok "T-CC-NODELIV-KEEP worker hook evidence and zero stdout" || bad "T-CC-NODELIV-KEEP"
+import hashlib, json, os, pathlib, subprocess, sys
+hook, root = sys.argv[1], pathlib.Path(sys.argv[2])
+attention = root / '.dev' / 'attention'
+envelopes = root / '.dev' / 'forge-broker' / 'envelopes'
+exact = envelopes / 'delivery-delivery-ppv-permission-p1.json'
+env = dict(os.environ, FORGE_CC_PANE_META=f'1\tforge-x\t{root}\t5\t$7\t1790000000',
+           FORGE_ROLE='worker', TMUX_PANE='%31')
+
+def permission(command):
+    result = subprocess.run([hook, 'permissionrequest'], env=env, text=True, capture_output=True,
+                            input=json.dumps({'tool_name': 'Bash', 'tool_input': {'command': command}}))
+    assert (result.returncode, result.stdout) == (0, ''), result.stderr
+    return hashlib.sha256(command.encode()).hexdigest()
+
+exact_name = f'wperm.forge-x.p1.delivery-ppv-permission-p1.{permission("pytest")[:12]}.json'
+exact_path = attention / exact_name
+exact_body = exact_path.read_bytes()
+assert json.loads(exact_body)['command'] == 'pytest' and json.loads(exact_body)['tmux_pane'] == '%31'
+exact.unlink()
+first_digest = permission('TOKEN=fixture-private pytest')
+first_path = attention / f'wperm.forge-x.p1.nodelivery.{first_digest[:12]}.json'
+first = json.loads(first_path.read_bytes())
+assert first['command_hash'] == first_digest and first['command'] == 'TOKEN=«redacted» pytest'
+assert first['tmux_pane'] == '%31' and first['delivery_ambiguity'] == 0 and first['source'] == 'hook'
+assert all(first[key] is None for key in ('delivery_id', 'session_incarnation', 'physical_code_root',
+                                          'root_identity', 'slug', 'stage', 'capability_class', 'prompt_sha256'))
+for i in (1, 2):
+    (envelopes / f'delivery-{i}.json').write_text(json.dumps(
+        {'state': 'open', 'session': 'forge-x', 'pane_index': 1, 'delivery_id': f'delivery-{i}'}))
+second_digest = permission('make test')
+second_path = attention / f'wperm.forge-x.p1.nodelivery.{second_digest[:12]}.json'
+assert json.loads(second_path.read_bytes())['delivery_ambiguity'] == 2
+assert exact_path.read_bytes() == exact_body
+assert not first_path.exists() and list((attention / 'archive').glob(first_path.name + '.resolved.*'))
+
+# The same production wait probe exercised by tests/forge-bridge/run.sh (#17).
+# An exact row matches the open authority, even alongside nodelivery evidence.
+# Removing the exact row leaves the same authority with no hook permission match.
+from datetime import datetime, timedelta, timezone
+bridge = pathlib.Path(hook).with_name('forge-bridge').read_text()
+start = bridge.index('import datetime,glob,json,os,sys\n')
+probe = bridge[start:bridge.index('\nPY\n', start)]
+authority = json.loads(exact_body)
+now = datetime.now(timezone.utc)
+authority.update(opened_at=(now - timedelta(hours=1)).isoformat(),
+                 expires_at=(now + timedelta(hours=1)).isoformat())
+probe_env = dict(env, FORGE_ACTIVE_DELIVERY=json.dumps(authority))
+probe_command = [sys.executable, '-c', probe, str(attention), 'forge-x', '1', authority['slug'], authority['stage']]
+matched = subprocess.run(probe_command, env=probe_env, check=True, text=True, capture_output=True)
+assert json.loads(matched.stdout)['delivery_id'] == authority['delivery_id']
+exact_path.unlink()
+remaining = subprocess.run(probe_command, env=probe_env, check=True, text=True, capture_output=True)
+assert remaining.stdout == '', remaining.stdout
+PY
+
 echo "── #17 permission lifecycle: PostToolUse registration + same-pane wperm sweep ──"
 # C1 — the posttooluse RESOLVER was always tool-agnostic; its REGISTRATION was scoped
 # to AskUserQuestion, so a Bash wperm had nothing that would ever resolve it and piled
@@ -380,8 +438,8 @@ printf '{"tool_name":"shell","tool_input":{"command":["bash","-lc","pytest"]}}' 
 CXP1_WPERM="$(find "$R/.dev/attention" -name 'wperm.forge-x.p3.*.json' -print -quit)"
 { [ "$rc" -eq 0 ] && test -f "$CXP1_WPERM"; } \
   && ok "codex list-command perm → wperm, no crash, stringified hash" || bad "codex perm crash/miskey (rc=$rc)"
-python3 -c 'import hashlib,json,sys;e=json.load(open(sys.argv[1]));assert e["agent"]=="codex" and e["tool_name"]=="shell" and e["command_hash"]==hashlib.sha256(b"bash -lc pytest").hexdigest() and "command" not in e' \
-  "$CXP1_WPERM" && ok "wperm carries full digest without raw command" || bad "wperm fields wrong"
+python3 -c 'import hashlib,json,sys;e=json.load(open(sys.argv[1]));assert e["agent"]=="codex" and e["tool_name"]=="shell" and e["command_hash"]==hashlib.sha256(b"bash -lc pytest").hexdigest() and e["command"]=="bash -lc pytest"' \
+  "$CXP1_WPERM" && ok "wperm carries full digest and command snippet" || bad "wperm fields wrong"
 # T2 — same argv list at posttooluse resolves it (writer↔resolver hash identity).
 printf '{"tool_name":"shell","tool_input":{"command":["bash","-lc","pytest"]}}' \
   | FORGE_CC_PANE_META="$(meta 3 "$R")" "$HOOK" --codex posttooluse >/dev/null
@@ -452,6 +510,63 @@ printf '{"last_assistant_message":"orchestrator done"}' | FORGE_WATCH_TRIGGER=1 
 elapsed=$(( $(date +%s) - start ))
 for _ in 1 2 3 4 5 6 7 8 9 10; do [ -f "$SENT" ] && break; sleep 0.3; done
 { [ "$elapsed" -lt 5 ] && [ -f "$SENT" ]; } && ok "orchestrator Stop trigger detaches AND fires (Diffs 6a/6b)" || bad "orchestrator trigger blocked ${elapsed}s or never fired"
+
+echo "── T-CC-NOTIFY: blocking records survive idle events and kick the watcher ──"
+new_root ppv-notification
+python3 - "$HOOK" "$R" <<'PY' && ok "T-CC-NOTIFY preserves blocking evidence and legacy layout" || bad "T-CC-NOTIFY"
+import json, os, pathlib, subprocess, sys, time
+hook, root = sys.argv[1], pathlib.Path(sys.argv[2])
+attention = root / '.dev' / 'attention'
+stub = root / 'stub-watch'
+stub.write_text('#!/bin/sh\nprintf "%s\\n" "$1" >> "$TEST_WATCH_MARKS"\n')
+stub.chmod(0o700)
+
+def run(pane, event, data, marks):
+    env = dict(os.environ, FORGE_CC_PANE_META=f'{pane}\tforge-x\t{root}\t5\t$7\t1790000000',
+               FORGE_ROLE='worker' if pane else 'orchestrator', TMUX_PANE=f'%{pane + 50}',
+               FORGE_WATCH_TRIGGER='1', FORGE_WATCH_BIN=str(stub), TEST_WATCH_MARKS=str(marks))
+    result = subprocess.run([hook, event], input=json.dumps(data), text=True, env=env, capture_output=True)
+    assert (result.returncode, result.stdout) == (0, ''), result.stderr
+
+def notify(pane, kind, should_kick):
+    marks = root / f'kick-{pane}-{kind}'
+    run(pane, 'notification', {'notification_type': kind, 'message': 'Choose: TOKEN=fixture-private'}, marks)
+    if should_kick:
+        deadline = time.monotonic() + 3
+        while not marks.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert marks.read_text().strip() == 'check'
+    else:
+        time.sleep(0.1)
+        assert not marks.exists(), kind
+
+worker = attention / 'wnotify.forge-x.p1.json'
+notify(1, 'idle_prompt', False)
+assert not worker.exists()
+notify(1, 'permission_prompt', True)
+worker_body = worker.read_bytes()
+wdata = json.loads(worker_body)
+assert wdata['message'] == 'Choose: TOKEN=«redacted»'
+assert wdata['session_incarnation'] == '1790000000' and wdata['tmux_pane'] == '%51'
+assert wdata['emitted_at_precise']
+notify(1, 'idle_prompt', False)
+assert worker.read_bytes() == worker_body
+legacy = attention / 'notify.forge-x.json'
+blocking = attention / 'notify-blocking.forge-x.json'
+notify(0, 'idle_prompt', False)
+assert not blocking.exists() and json.loads(legacy.read_bytes())['notification_type'] == 'idle_prompt'
+notify(0, 'elicitation_dialog', True)
+blocking_body = blocking.read_bytes()
+bdata = json.loads(blocking_body)
+assert bdata.pop('session_incarnation') == '1790000000'
+assert bdata['tmux_pane'] == '%50' and bdata == json.loads(legacy.read_bytes())
+notify(0, 'idle_prompt', False)
+assert json.loads(legacy.read_bytes())['notification_type'] == 'idle_prompt'
+assert blocking.read_bytes() == blocking_body
+for pane in (0, 1):
+    run(pane, 'posttooluse', {'tool_name': 'Bash'}, root / f'kick-{pane}-posttooluse')
+assert worker.read_bytes() == worker_body and blocking.read_bytes() == blocking_body
+PY
 
 echo "── hook merge tool (on COPIES of live settings) ──"
 # Live-settings fixtures are machine-specific and name private projects, so they are

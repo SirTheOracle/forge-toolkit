@@ -2981,6 +2981,9 @@ REGISTRY = [
   {"schema": "cc-attention/1", "event": "stop", "scope": "session",
    "filename_re": r"^wstop\.(?P<session>.+)\.p(?P<pane>\d+)\.(?P<task>.+)\.json$", "worker": True,
    "session_field": "session", "timestamp_field": "emitted_at", "payload_refs": ["response_paths"]},
+  {"schema": "cc-attention/1", "event": "notification", "scope": "never",
+   "filename_re": r"^wnotify\.(?P<session>.+)\.p(?P<pane>\d+)\.json$", "worker": True,
+   "session_field": "session", "timestamp_field": "emitted_at", "payload_refs": []},
   {"schema": "cc-attention/1", "event": "permissionrequest", "scope": "session",
    "filename_re": r"^wperm\.(?P<session>.+)\.p(?P<pane>\d+)\.(?P<delivery>[A-Za-z0-9_-]+)\.(?P<hash>[0-9a-f]{12})\.json$", "worker": True,
    "session_field": "session", "timestamp_field": "emitted_at", "payload_refs": []},
@@ -2998,6 +3001,9 @@ REGISTRY = [
    "timestamp_field": "emitted_at", "payload_refs": []},
   {"schema": "cc-attention/1", "event": "notification", "scope": "session",
    "filename_re": r"^notify\.(?P<session>[^.].*)\.json$", "session_field": "session",
+   "timestamp_field": "emitted_at", "payload_refs": []},
+  {"schema": "cc-attention/1", "event": "notification", "scope": "never",
+   "filename_re": r"^notify-blocking\.(?P<session>[^.].*)\.json$", "session_field": "session",
    "timestamp_field": "emitted_at", "payload_refs": []},
   {"schema": "cc-attention/1", "event": "ask", "scope": "session-optional",
    "filename_re": r"^ask-[0-9TZ]+-[0-9a-f]+\.json$", "session_field": "session",
@@ -3132,7 +3138,7 @@ def classify(path):
             rec = None
     except (OSError, ValueError):
         rec = None
-    worker_pref = base.startswith(("wprompt.", "wstop.", "wperm."))
+    worker_pref = base.startswith(("wprompt.", "wstop.", "wperm.", "wnotify."))
     for e in REGISTRY:
         if not e["filename_re"]:
             continue
