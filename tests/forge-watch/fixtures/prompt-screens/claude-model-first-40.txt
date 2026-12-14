@@ -1,0 +1,40 @@
+
+ ▐▛███▛█   Claude Code v2.1.346
+▝▜██████▀  Opus 5.5 · Claude Ultra
+ ▝▝   ▝▝   /workspace/claude40
+
+
+❯ Without using any tools, reply with exactly this sentence: Would you like a fixture summary?
+
+⏺ Would you like a fixture summary?
+
+✻ Cooked for 1s · done 10:30 AM
+
+❯ Without using any tools, reply with a numbered list: 1. first 2. second 3. third
+
+⏺ 1. first
+  2. second
+  3. third
+
+✻ Cogitated for 1s · done 10:31 AM
+
+
+
+
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Select model
+  Your pick is the default for new sessions. For other models, use --model.
+
+  ❯ 1.  Default (recommended) ✔  Opus 5.5 · For complex work and everyday tasks
+    2.  Opus 5.5                 For complex work and everyday tasks
+    3.  Fable 5.2                For your toughest challenges
+    4.  Sonnet 5.5               Most efficient for simpler tasks
+    5.  Haiku 5.5                Fastest for quick answers
+    ▸   More models
+
+  ◐ Medium effort (default) ←/→ to adjust
+
+  Use /fast to turn on fast mode (Opus 5.5).
+
+  ↑/↓ to navigate · s to use this session only · enter to save · esc to cancel

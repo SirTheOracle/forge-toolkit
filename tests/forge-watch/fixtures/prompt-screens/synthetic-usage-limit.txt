@@ -1,0 +1,7 @@
+ ▐▛███▛█   Claude Code v2.1.346 (fixture, synthetic)
+▝▜██████▀  Opus 5.5 · Claude Ultra
+
+ Usage limit reached for this plan.
+
+ You've used all of your usage for this period.
+ It will reset at 3:00 PM (fixture time).

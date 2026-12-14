@@ -1,0 +1,11 @@
+
+  PreToolUse hooks
+  1 hook needs review before it can run.
+
+› [!]  1  Unnamed hook · new
+
+  Event     PreToolUse
+  Matcher
+  Source    Project config - /workspace/codex11/.codex/hooks.json
+
+  t trust · esc back

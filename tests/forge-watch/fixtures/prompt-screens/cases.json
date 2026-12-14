@@ -1,0 +1,398 @@
+[
+  {
+    "file": "codex-trust-11.txt",
+    "family": "codex",
+    "height": 11,
+    "width": 100,
+    "expect": "prompt",
+    "persistent_row": false,
+    "synthetic": false
+  },
+  {
+    "file": "claude-trust-11.txt",
+    "family": "claude",
+    "height": 11,
+    "width": 100,
+    "expect": "unnumbered",
+    "persistent_row": false,
+    "synthetic": false
+  },
+  {
+    "file": "claude-trust-40.txt",
+    "family": "claude",
+    "height": 40,
+    "width": 100,
+    "expect": "unnumbered",
+    "persistent_row": false,
+    "synthetic": false
+  },
+  {
+    "file": "codex-trust-40.txt",
+    "family": "codex",
+    "height": 40,
+    "width": 100,
+    "expect": "prompt",
+    "persistent_row": false,
+    "synthetic": false
+  },
+  {
+    "file": "codex-idle-40.txt",
+    "family": "codex",
+    "height": 40,
+    "width": 100,
+    "expect": "idle",
+    "persistent_row": false,
+    "synthetic": false
+  },
+  {
+    "file": "codex-idle-11.txt",
+    "family": "codex",
+    "height": 11,
+    "width": 100,
+    "expect": "idle",
+    "persistent_row": false,
+    "synthetic": false
+  },
+  {
+    "file": "codex-prose-11.txt",
+    "family": "codex",
+    "height": 11,
+    "width": 100,
+    "expect": "idle",
+    "persistent_row": false,
+    "synthetic": false
+  },
+  {
+    "file": "codex-prose-40.txt",
+    "family": "codex",
+    "height": 40,
+    "width": 100,
+    "expect": "idle",
+    "persistent_row": false,
+    "synthetic": false
+  },
+  {
+    "file": "codex-model-first-11.txt",
+    "family": "codex",
+    "height": 11,
+    "width": 100,
+    "expect": "prompt",
+    "persistent_row": false,
+    "synthetic": false
+  },
+  {
+    "file": "codex-model-first-40.txt",
+    "family": "codex",
+    "height": 40,
+    "width": 100,
+    "expect": "prompt",
+    "persistent_row": false,
+    "synthetic": false
+  },
+  {
+    "file": "codex-model-option2-11.txt",
+    "family": "codex",
+    "height": 11,
+    "width": 100,
+    "expect": "prompt",
+    "persistent_row": false,
+    "synthetic": false
+  },
+  {
+    "file": "codex-model-option2-40.txt",
+    "family": "codex",
+    "height": 40,
+    "width": 100,
+    "expect": "prompt",
+    "persistent_row": false,
+    "synthetic": false
+  },
+  {
+    "file": "codex-model-last-11.txt",
+    "family": "codex",
+    "height": 11,
+    "width": 100,
+    "expect": "prompt",
+    "persistent_row": false,
+    "synthetic": false
+  },
+  {
+    "file": "codex-model-last-40.txt",
+    "family": "codex",
+    "height": 40,
+    "width": 100,
+    "expect": "prompt",
+    "persistent_row": false,
+    "synthetic": false
+  },
+  {
+    "file": "codex-hooks-11.txt",
+    "family": "codex",
+    "height": 11,
+    "width": 100,
+    "expect": "unnumbered",
+    "persistent_row": false,
+    "synthetic": false
+  },
+  {
+    "file": "codex-hooks-40.txt",
+    "family": "codex",
+    "height": 40,
+    "width": 100,
+    "expect": "unnumbered",
+    "persistent_row": false,
+    "synthetic": false
+  },
+  {
+    "file": "codex-numbered-history-40.txt",
+    "family": "codex",
+    "height": 40,
+    "width": 100,
+    "expect": "idle",
+    "persistent_row": false,
+    "synthetic": false
+  },
+  {
+    "file": "claude-idle-11.txt",
+    "family": "claude",
+    "height": 11,
+    "width": 100,
+    "expect": "idle",
+    "persistent_row": false,
+    "synthetic": false
+  },
+  {
+    "file": "claude-idle-40.txt",
+    "family": "claude",
+    "height": 40,
+    "width": 100,
+    "expect": "idle",
+    "persistent_row": false,
+    "synthetic": false
+  },
+  {
+    "file": "claude-prose-11.txt",
+    "family": "claude",
+    "height": 11,
+    "width": 100,
+    "expect": "idle",
+    "persistent_row": false,
+    "synthetic": false
+  },
+  {
+    "file": "claude-prose-40.txt",
+    "family": "claude",
+    "height": 40,
+    "width": 100,
+    "expect": "idle",
+    "persistent_row": false,
+    "synthetic": false
+  },
+  {
+    "file": "claude-numbered-history-40.txt",
+    "family": "claude",
+    "height": 40,
+    "width": 100,
+    "expect": "idle",
+    "persistent_row": false,
+    "synthetic": false
+  },
+  {
+    "file": "claude-model-first-11.txt",
+    "family": "claude",
+    "height": 11,
+    "width": 100,
+    "expect": "unnumbered",
+    "persistent_row": false,
+    "synthetic": false
+  },
+  {
+    "file": "claude-model-first-40.txt",
+    "family": "claude",
+    "height": 40,
+    "width": 100,
+    "expect": "prompt",
+    "persistent_row": false,
+    "synthetic": false
+  },
+  {
+    "file": "claude-model-option2-11.txt",
+    "family": "claude",
+    "height": 11,
+    "width": 100,
+    "expect": "unnumbered",
+    "persistent_row": false,
+    "synthetic": false
+  },
+  {
+    "file": "claude-model-option2-40.txt",
+    "family": "claude",
+    "height": 40,
+    "width": 100,
+    "expect": "prompt",
+    "persistent_row": false,
+    "synthetic": false
+  },
+  {
+    "file": "claude-model-last-11.txt",
+    "family": "claude",
+    "height": 11,
+    "width": 100,
+    "expect": "unnumbered",
+    "persistent_row": false,
+    "synthetic": false
+  },
+  {
+    "file": "claude-model-last-40.txt",
+    "family": "claude",
+    "height": 40,
+    "width": 100,
+    "expect": "prompt",
+    "persistent_row": false,
+    "synthetic": false
+  },
+  {
+    "file": "claude-tall-dialog-11.txt",
+    "family": "claude",
+    "height": 11,
+    "width": 100,
+    "expect": "unnumbered",
+    "persistent_row": false,
+    "synthetic": false
+  },
+  {
+    "file": "claude-ask-typesomething-40.txt",
+    "family": "claude",
+    "height": 40,
+    "width": 100,
+    "expect": "prompt",
+    "persistent_row": false,
+    "synthetic": false
+  },
+  {
+    "file": "claude-bash-40.txt",
+    "family": "claude",
+    "height": 40,
+    "width": 100,
+    "expect": "prompt",
+    "persistent_row": false,
+    "synthetic": false
+  },
+  {
+    "file": "claude-deny-inline-40.txt",
+    "family": "claude",
+    "height": 40,
+    "width": 100,
+    "expect": "idle",
+    "persistent_row": false,
+    "synthetic": false
+  },
+  {
+    "file": "claude-mcp-40.txt",
+    "family": "claude",
+    "height": 40,
+    "width": 100,
+    "expect": "unnumbered",
+    "persistent_row": false,
+    "synthetic": false
+  },
+  {
+    "file": "answered-in-scrollback.txt",
+    "family": "claude",
+    "height": 40,
+    "width": 100,
+    "expect": "idle",
+    "persistent_row": false,
+    "synthetic": false
+  },
+  {
+    "file": "claude-login-40.txt",
+    "family": "claude",
+    "height": 40,
+    "width": 100,
+    "expect": "unnumbered",
+    "persistent_row": false,
+    "synthetic": true
+  },
+  {
+    "file": "codex-login-40.txt",
+    "family": "codex",
+    "height": 40,
+    "width": 100,
+    "expect": "unnumbered",
+    "persistent_row": false,
+    "synthetic": true
+  },
+  {
+    "file": "claude-press-enter-40.txt",
+    "family": "claude",
+    "height": 40,
+    "width": 100,
+    "expect": "unnumbered",
+    "persistent_row": false,
+    "synthetic": true
+  },
+  {
+    "file": "codex-press-enter-40.txt",
+    "family": "codex",
+    "height": 40,
+    "width": 100,
+    "expect": "unnumbered",
+    "persistent_row": false,
+    "synthetic": true
+  },
+  {
+    "file": "claude-form-40.txt",
+    "family": "claude",
+    "height": 40,
+    "width": 100,
+    "expect": "unknown",
+    "persistent_row": true,
+    "synthetic": true
+  },
+  {
+    "file": "codex-form-40.txt",
+    "family": "codex",
+    "height": 40,
+    "width": 100,
+    "expect": "unknown",
+    "persistent_row": true,
+    "synthetic": true
+  },
+  {
+    "file": "synthetic-usage-limit.txt",
+    "family": "claude",
+    "height": 40,
+    "width": 100,
+    "expect": "unknown",
+    "persistent_row": true,
+    "synthetic": true
+  },
+  {
+    "file": "synthetic-pasted-busy.txt",
+    "family": "codex",
+    "height": 4,
+    "width": 100,
+    "expect": "busy",
+    "persistent_row": false,
+    "synthetic": true
+  },
+  {
+    "file": "synthetic-shell-exited.txt",
+    "family": "claude",
+    "height": 2,
+    "width": 100,
+    "expect": "exited",
+    "persistent_row": false,
+    "synthetic": true
+  },
+  {
+    "file": "synthetic-wrapped-secret.txt",
+    "family": "claude",
+    "height": 3,
+    "width": 36,
+    "expect": "unknown",
+    "persistent_row": true,
+    "synthetic": true
+  }
+]

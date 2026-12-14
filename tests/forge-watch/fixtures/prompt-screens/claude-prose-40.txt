@@ -1,0 +1,40 @@
+
+ ▐▛███▛█   Claude Code v2.1.346
+▝▜██████▀  Opus 5.5 · Claude Ultra
+ ▝▝   ▝▝   /workspace/claude40
+
+
+❯ Without using any tools, reply with exactly this sentence: Would you like a fixture summary?
+
+⏺ Would you like a fixture summary?
+
+✻ Cooked for 1s · done 10:30 AM
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  [Opus 5.5] ctx: 41k (10%)
+  ⏵⏵ auto mode on (shift+tab to cycle)

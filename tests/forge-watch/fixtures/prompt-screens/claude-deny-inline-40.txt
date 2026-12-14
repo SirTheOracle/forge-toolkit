@@ -1,0 +1,40 @@
+
+  ⎿  Kept model as Opus 5.5 (default)
+
+❯ Use the AskUserQuestion tool to ask me to choose a fixture animal from three invented options,
+  each with a short description. This is just for a terminal screenshot fixture.
+
+⏺ Answered Claude's questions:
+  ⎿  · Which fixture animal should we use? → Puddlejump
+
+⏺ Your pick, Puddlejump, wasn't one of the three options, so I'll use it as the fixture animal.
+
+✻ Churned for 5s · done 10:33 AM
+
+❯ Run the Bash command: touch fixture-marker.txt
+
+  Ran 1 shell command
+
+⏺ I created fixture-marker.txt in the working directory.
+
+✻ Baked for 3s · done 10:33 AM
+
+❯ Run the Bash command: touch fixture-marker2.txt
+
+  Ran 1 shell command
+
+⏺ I created fixture-marker2.txt in the working directory.
+
+✻ Sautéed for 2s · done 10:33 AM
+
+❯ Run the Bash command: rm fixture-marker2.txt
+
+  Did not run 1 call
+  ⎿  $ rm fixture-marker2.txt
+  ⎿  Interrupted · What should Claude do instead?
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  [Opus 5.5] ctx: 42k (11%)
+  ⏸ manual mode on

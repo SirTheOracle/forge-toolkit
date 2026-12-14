@@ -1,0 +1,40 @@
+╭─────────────────────────────────────────────────╮
+│ ✨ Update available! 0.177.1 -> 0.177.4         │
+│ Run brew upgrade --cask codex to update.        │
+│                                                 │
+│ See full release notes:                         │
+│ https://github.com/openai/codex/releases/latest │
+╰─────────────────────────────────────────────────╯
+
+
+  >_ OpenAI Codex (v0.177.1)
+     /workspace/codex40
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  PreToolUse hooks
+  1 hook needs review before it can run.
+
+› [!]  1  Unnamed hook · new
+
+  Event     PreToolUse
+  Matcher
+  Source    Project config - /workspace/codex40/.codex/hooks.json
+  Command   printf fixture
+  Mode      Sync
+  Timeout   10s
+  Trust     New hook - review required
+
+
+  t trust · esc back

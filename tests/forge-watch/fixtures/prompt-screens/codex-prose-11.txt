@@ -1,0 +1,11 @@
+› Without running any tools, reply with exactly this sentence: Would you like a fixture summary?
+• Would you like a fixture summary?
+  └ Tip: Use ⌃x p to open presets.
+
+  Worked for 1s • 10:27 AM
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+› Ask Codex to do anything
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  GPT-6.2-Sol xhigh fast · /workspace/codex11
+  ← for agents · ? for shortcuts
