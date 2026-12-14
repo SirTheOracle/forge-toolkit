@@ -3394,6 +3394,8 @@ python3 "$TOOLKIT_ROOT/tests/forge-watch/test_pane_capture.py" \
   && ok "pane capture parity and fair scheduling" || bad "pane capture parity or scheduling failed"
 python3 "$TOOLKIT_ROOT/tests/forge-watch/test_prompt_board.py" \
   && ok "pane prompt board reconciliation" || bad "pane prompt board reconciliation failed"
+python3 "$TOOLKIT_ROOT/tests/forge-watch/test_prompt_surfaces.py" \
+  && ok "pane prompt CLI/SwiftBar surfaces" || bad "pane prompt CLI/SwiftBar surfaces failed"
 
 echo "═══════════════════════════════════════"
 green "PASS: $PASS"

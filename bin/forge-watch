@@ -123,7 +123,7 @@ fw_notify() {
 run_engine() {
     FORGE_BROKER_BIN="${FORGE_BROKER_BIN:-$(dirname "$SELF")/forge-broker}" FORGE_WATCH_SELF="$SELF" \
     python3 - "$1" "$2" "${3:-}" <<'PYEOF'
-import sys, os, re, glob, hashlib, json, time, fcntl, datetime, subprocess
+import sys, os, re, glob, hashlib, json, time, fcntl, datetime, subprocess, shlex
 
 MODE       = sys.argv[1]
 NOTIFY_OUT = sys.argv[2]
@@ -3414,11 +3414,17 @@ if PRETTY:
         print(sect(f'NEEDS YOU ({len(hot)})', color='1;31'))
         for f in hot:
             who = f.get('session') or root_label(f['root'])
+            prompt = f['condition'] == 'NEEDS-PERMISSION' and f.get('pane') is not None
+            if prompt:
+                who += ' ' + pane_token(f)
             tag = f" ({f['slug']}/{f['stage']})" if f.get('slug') and f.get('stage') else ''
             ack = paint('2', '  [acked]') if conds.get(f['key'], {}).get('acked') else ''
             print('  ' + paint('1;31', '! ')
                   + paint('1', f"{who} · {root_label(f['root'])} — {f['condition']}{tag}") + ack)
-            print('    ' + clip(detail_of(f), R_WIDTH - 4))
+            detail = detail_of(f)
+            if prompt and f.get('prompt_text'):
+                detail = f"[{f.get('source', 'hook')}] {f['prompt_text']}"
+            print('    ' + clip(detail, R_WIDTH - 4))
             if f['condition'] == 'NEEDS-ASK':
                 aid = f['key'].split('\t')[2]
                 at = f"@{f['session']}" if f.get('session') \
@@ -3434,10 +3440,10 @@ if PRETTY:
                 # Honest for ALL permission dialogs (incl. AskUserQuestion):
                 # the pane is modally waiting on a selector — dispatched
                 # text+Enter cannot answer it (the cmd_send failure class).
-                where = f": tmux attach -t {f['session']}" if f.get('session') else ''
+                where = f": tmux attach -t {shlex.quote(f['session'])}" if f.get('session') else ''
+                tok = f" {pane_token(f)}" if prompt else ''
                 print('    ' + paint('36',
-                      '-> interactive prompt — answer in the pane '
-                      f'(cannot be dispatched){where}'))
+                      f'-> interactive prompt — answer in the pane{tok} (cannot be dispatched){where}'))
 
     parked_fs = [f for f in findings if f['condition'] == 'ITEM-PARKED']
     if parked_fs:
