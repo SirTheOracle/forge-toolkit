@@ -394,5 +394,23 @@
     "expect": "unknown",
     "persistent_row": true,
     "synthetic": true
+  },
+  {
+    "file": "claude-echoed-dialog-50.txt",
+    "family": "claude",
+    "height": 50,
+    "width": 100,
+    "expect": "unknown",
+    "persistent_row": true,
+    "synthetic": false
+  },
+  {
+    "file": "codex-echoed-dialog-51.txt",
+    "family": "codex",
+    "height": 51,
+    "width": 100,
+    "expect": "unknown",
+    "persistent_row": true,
+    "synthetic": false
   }
 ]

@@ -92,6 +92,25 @@ class TestDetector(unittest.TestCase):
                                      'claude').state, 'idle')
         self.assertNotEqual(self.screen('  gpt-5 · default', 'codex').state, 'idle')
 
+    def test_echoed_prior_turn_does_not_mask_a_later_dialog(self):
+        # F-001 regression: an echoed copy of the user's previous turn uses the same
+        # cursor glyph as a live composer. When a genuinely blocking, unrecognised
+        # dialog sits below it with blank space in between, the echo must not be
+        # read as a live idle composer and swallow the real dialog.
+        for family, cursor in [('claude', '❯'), ('codex', '›')]:
+            with self.subTest(family=family):
+                buggy = (f'{cursor} prior turn\n\nresponse\n\n'
+                         'unrecognised dialog line\nmore dialog text')
+                self.assertEqual(self.screen(buggy, family).state, 'unknown')
+                # Control: the identical trailing dialog with no prior turn above it
+                # was never affected by this bug and must still be 'unknown'.
+                clean = 'unrecognised dialog line\nmore dialog text'
+                self.assertEqual(self.screen(clean, family).state, 'unknown')
+                # Control: a real composer at the true bottom, immediately followed
+                # by its own border/footer chrome with no blank gap, stays idle.
+                legit = f'{cursor} prior turn\n\nresponse\n\n{cursor} \n{"─" * 20}\n footer'
+                self.assertEqual(self.screen(legit, family).state, 'idle')
+
     def test_unstamped_precedence_and_work_marker(self):
         text = '✻ Working… (12s)\nSelect a model\n  1. First\n› 2. Second'
         self.assertEqual(self.screen(text, None).state, 'prompt')

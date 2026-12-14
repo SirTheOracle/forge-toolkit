@@ -1,0 +1,51 @@
+
+╭─────────────────────────────────────────────────╮
+│ ✨ Update available! 0.177.1 -> 0.177.4         │
+│ Run brew upgrade --cask codex to update.        │
+│                                                 │
+│ See full release notes:                         │
+│ https://github.com/openai/codex/releases/latest │
+╰─────────────────────────────────────────────────╯
+
+
+  >_ OpenAI Codex (v0.177.1)
+     /private/tmp/ppv-qa-A.1bnwo2/proj
+
+
+› list files in this directory using ls
+
+
+▸ Worked for 2s • 1:10 PM
+
+• ls returned no entries.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  Warnings · 1 of 1 · Startup
+
+  failed to parse hooks config /private/tmp/ppv-qa-A.1bnwo2/proj/.codex/hooks.json: unknown field `PreToolUse`, expected `description` or `hooks` at line 2 column 14
+
+
+
+
+
+
+
+
+  k keep & next · esc dismiss & close · ⌃o copy

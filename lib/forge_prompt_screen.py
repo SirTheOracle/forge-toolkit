@@ -192,7 +192,13 @@ def _family(lines, width, table, redact):
             return _other(lines, 'unnumbered', width, redact)
     if working.intersection(_tail(lines, 12)):
         return Verdict('busy')
-    if composing.intersection(tail8):
+    # A composer match only means the pane is idle when it sits at the true bottom
+    # of the buffer (nothing after it, or immediately followed by its own border/
+    # footer chrome). An echoed prior-turn line uses the same cursor glyph but is
+    # always followed by a blank line before whatever comes next, so it must not
+    # stand in for a live composer when something else occupies the real bottom.
+    bottom = len(lines) - 1
+    if any(idx == bottom or lines[idx + 1].strip() for idx in composing.intersection(tail8)):
         return Verdict('idle')
     return _other(lines, 'unknown', width, redact)
 
