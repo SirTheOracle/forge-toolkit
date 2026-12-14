@@ -110,10 +110,14 @@ class TestPaneCapture(unittest.TestCase):
 
     def test_tmux_stub_baseline_window_zero_digests_and_episode_churn(self):
         """T-PPV-TMUX-STUB: pin legacy digest and episode behavior."""
+        try:
+            blob = subprocess.check_output(
+                ['git', 'show', f'{BASELINE}:bin/forge-watch'], cwd=ROOT, stderr=subprocess.PIPE,
+            )
+        except subprocess.CalledProcessError:
+            self.skipTest(f'baseline revision {BASELINE} unreachable (shallow clone?)')
         baseline = self.scratch / 'baseline-watch'
-        baseline.write_bytes(subprocess.check_output(
-            ['git', 'show', f'{BASELINE}:bin/forge-watch'], cwd=ROOT,
-        ))
+        baseline.write_bytes(blob)
         baseline.chmod(0o700)
         self.panes([(1, 2, '%22', 'claude-sonnet'), (0, 2, '%2', 'claude-sonnet'),
                     (0, 3, '%3', ''), (1, 6, '%26', '')])
