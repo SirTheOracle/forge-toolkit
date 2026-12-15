@@ -140,6 +140,36 @@ class TestDetector(unittest.TestCase):
                 legit = f'{cursor} prior turn\n\nresponse\n\n{cursor} \n{"─" * 20}\n footer'
                 self.assertEqual(self.screen(legit, family).state, 'idle')
 
+    def test_codex_0177_idle_footer_is_idle_but_not_a_mask(self):
+        # ppv-idle-codex-false-positive: Codex 0.177 puts a blank row, a plain-text
+        # status line and the "? for shortcuts" footer under the idle composer, with
+        # no box-drawing border. Real captures from idle forgeB panes must be idle.
+        for name in ('codex-idle-0177-p3.txt', 'codex-idle-0177-p4.txt'):
+            screen = (CORPUS / name).read_text()
+            for height in (25, 40, 50):
+                with self.subTest(file=name, height=height):
+                    self.assertEqual(self.screen(screen, 'codex', height=height).state, 'idle')
+        footer = ('  GPT-6.2-Sol high fast · Context 83% left · ~/project\n'
+                  '  ← for agents · ? for shortcuts')
+        for family, cursor in [('claude', '❯'), ('codex', '›')]:
+            with self.subTest(family=family, case='wrapped-echo-over-dialog'):
+                # F-006 must hold: a wrapped echo over a dialog whose last row is
+                # not the footer is still unknown.
+                buggy = (f'{cursor} prior turn start\ncontinuation row\n\nresponse\n\n'
+                         'unrecognised dialog line\nmore dialog text')
+                self.assertEqual(self.screen(buggy, family).state, 'unknown')
+            with self.subTest(family=family, case='echo-response-then-footer'):
+                # An echo separated from a footer-shaped tail by a response paragraph
+                # is not the composer's own chrome.
+                buggy = f'{cursor} prior turn\n\nresponse\n\n{footer}'
+                self.assertEqual(self.screen(buggy, family).state, 'unknown')
+            with self.subTest(family=family, case='too-many-rows-before-footer'):
+                buggy = (f'{cursor} prior turn\n\n' + '\n'.join(
+                    f'dialog row {i}' for i in range(5)) + '\n  ? for shortcuts')
+                self.assertEqual(self.screen(buggy, family).state, 'unknown')
+            with self.subTest(family=family, case='synthetic-idle'):
+                self.assertEqual(self.screen(f'{cursor} Ask\n\n{footer}', family).state, 'idle')
+
     def test_unstamped_precedence_and_work_marker(self):
         text = '✻ Working… (12s)\nSelect a model\n  1. First\n› 2. Second'
         self.assertEqual(self.screen(text, None).state, 'prompt')

@@ -1,0 +1,11 @@
+› Read and follow instructions in .dev/forge-tmp/codex-a-implementation-permission-prompt-v…
+
+• Forge recorded the implementation stage as DONE. The specification contains 83 verified
+  edits and covers all 13 plan items. The constraint checker passed all ten rows. Real CLI
+  capture and live operator-surface validation remain assigned to coding and QA.
+
+
+› Ask Codex to do anything
+
+  GPT-6.2-Sol high fast · Context 83% left · ~/sirtheoracle/automation/forge-toolkit/.forge-…
+  ← for agents · ? for shortcuts

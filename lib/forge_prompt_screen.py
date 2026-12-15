@@ -21,6 +21,9 @@ ANSI = re.compile(r'\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)')
 BOX = str.maketrans('', '', ''.join(chr(code) for code in range(0x2500, 0x2580)))
 WITHHELD = '(prompt text withheld: redaction rules unavailable)'
 PRIORITY = ('prompt', 'unnumbered', 'busy', 'idle', 'unknown')
+# The keyboard-hint footer that closes a CLI's idle composer chrome (Codex 0.177:
+# "← for agents · ? for shortcuts"). Matched on the buffer's last row only.
+FOOTER = re.compile(r'(?:^|·\s*)\?\s+for shortcuts\s*$')
 
 
 class Verdict(NamedTuple):
@@ -89,6 +92,20 @@ def _is_border(line):
     """
     stripped = line.strip()
     return bool(stripped) and not stripped.translate(BOX).strip()
+
+
+def _footer_block(lines, idx):
+    """True when everything below the composer row at idx is its own footer chrome:
+    at most one blank row, then 1-4 contiguous non-blank rows (the model/context status
+    line, possibly wrapped) whose last row is the "? for shortcuts" hint at the bottom
+    of the buffer. An echoed prior turn is followed by a blank-separated response and
+    whatever sits below it, so a second blank gap or a non-footer last row rejects it.
+    """
+    rest = lines[idx + 1:]
+    if rest and not rest[0].strip():
+        rest = rest[1:]
+    return (0 < len(rest) <= 4 and all(line.strip() for line in rest)
+            and bool(FOOTER.search(rest[-1])))
 
 
 def _menu_run(matches, lines, first, stops):
@@ -209,8 +226,11 @@ def _family(lines, width, table, redact):
     # continuation row is ordinary prose glued below it with the same zero
     # gap — non-blank just like real chrome, but never built from box-drawing
     # characters — so a border check, not a blankness check, must gate this.
+    # Codex 0.177 draws no border: one blank row, a plain-text status line, then the
+    # "? for shortcuts" footer as the last row. That exact shape is chrome too.
     bottom = len(lines) - 1
-    if any(idx == bottom or _is_border(lines[idx + 1]) for idx in composing.intersection(tail8)):
+    if any(idx == bottom or _is_border(lines[idx + 1]) or _footer_block(lines, idx)
+           for idx in composing.intersection(tail8)):
         return Verdict('idle')
     return _other(lines, 'unknown', width, redact)
 
