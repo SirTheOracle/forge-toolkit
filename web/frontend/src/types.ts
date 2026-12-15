@@ -86,6 +86,8 @@ export interface AskCard {
   ownership_note: string;
 }
 
+export type PromptSource = "hook" | "hook+screen" | "screen" | "unknown-screen" | "notification";
+
 export interface BoardItem {
   condition: string;
   row_class: string;
@@ -97,6 +99,11 @@ export interface BoardItem {
   session: string | null;
   root: string;
   label: string | null;
+  pane?: string | null;
+  window?: string | null;
+  pane_id?: string | null;
+  source?: PromptSource | null;
+  prompt_text?: string | null;
 }
 
 export interface BoardFreshness {
@@ -318,6 +325,15 @@ export interface DirectoryListing {
   shortcuts: { name: string; directory: string }[];
 }
 
+export interface UnattributedPromptRow {
+  session: string;
+  pane: string;
+  window: string;
+  pane_id: string;
+  source: PromptSource;
+  prompt_text: string;
+}
+
 export interface FleetSnapshot {
   revision: number;
   generated_at: string;
@@ -328,6 +344,7 @@ export interface FleetSnapshot {
   tmux_detail: string;
   board: BoardFreshness;
   sessions: SessionCard[];
+  unattributed_prompt_rows?: UnattributedPromptRow[];
   projects: ProjectsView;
   ended?: EndNotice[];
   ended_truncated?: number;
@@ -417,7 +434,7 @@ export interface AwaitingOwner {
   ask_key: string | null;
   answerable: boolean;
   dialog_id: string | null;
-  evidence: "exact" | "limited" | "board" | "record";
+  evidence: "exact" | "limited" | "board" | "record" | PromptSource;
   detail: string;
 }
 

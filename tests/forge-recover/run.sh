@@ -208,6 +208,34 @@ touch -t 202601010000 "$AD/old.json" "$R/.dev/attention/archive/old-flat.json"
 [ -f "$AD/old.json" ] && ok "aged file under archive/<id>/ survives gc" || bad "gc reached depth-2 archive"
 [ ! -f "$R/.dev/attention/archive/old-flat.json" ] && ok "aged depth-1 archive file still swept (unchanged gc reach)" || bad "gc depth-1 behavior changed"
 
+echo "── T-RECOVER-PRESERVE and T-GC-NEWREC: classify and age new prompt records ──"
+new_root ppv-records; ghost_fixtures "$R"
+rec "$R" "wperm.ghost.p4.nodelivery.0123456789ab.json" '{"schema":"cc-attention/1","event":"permissionrequest","session":"ghost","emitted_at":"2026-07-10T10:00:00Z"}'
+rec "$R" "wnotify.ghost.p4.json" '{"schema":"cc-attention/1","event":"notification","session":"ghost","emitted_at":"2026-07-10T10:00:00Z"}'
+rec "$R" "notify-blocking.ghost.json" '{"schema":"cc-attention/1","event":"notification","session":"ghost","emitted_at":"2026-07-10T10:00:00Z"}'
+FORGE_RECOVER_TMUX_STATUS=no-server recov --root "$R" --dry-run --json > "$WORK/ppv-recover.json"; rc=$?
+python3 - "$WORK/ppv-recover.json" "$rc" <<'PY' && ok "T-RECOVER-PRESERVE new formats and existing record classes" || bad "T-RECOVER-PRESERVE"
+import json, pathlib, sys
+row = json.loads(pathlib.Path(sys.argv[1]).read_text())['roots'][0]
+assert sys.argv[2] == '2' and row['candidates'] == 12 and row['retained'] == 2, row
+assert not row['unknown'] and not row['needs_manual'], row
+assert '.dev/attention/wperm.ghost.p4.nodelivery.0123456789ab.json' in row['candidate_files'], row
+assert not any('wnotify.' in name or 'notify-blocking.' in name for name in row['candidate_files']), row
+PY
+ppv_names=(wperm.ghost.p4.nodelivery.0123456789ab.json wnotify.ghost.p4.json notify-blocking.ghost.json)
+AD="$R/.dev/attention"
+for name in "${ppv_names[@]}"; do
+  young="${name/ghost/young}"
+  cp "$AD/$name" "$AD/$young"
+  touch -t 200101010000 "$AD/$name"
+done
+"$FORGE" gc --root "$R" >/dev/null 2>&1
+for name in "${ppv_names[@]}"; do
+  young="${name/ghost/young}"
+  { [ ! -e "$AD/$name" ] && [ -f "$AD/$young" ]; } \
+    && ok "T-GC-NEWREC expires aged and retains young $name" || bad "T-GC-NEWREC $name"
+done
+
 echo "── T17: forge-watch — RECOVER-PENDING renders; archived files invisible ──"
 new_root t17; ghost_fixtures "$R"
 FORGE_RECOVER_STATE_FILE="$WORK/boot17.json" FORGE_RECOVER_BOOT_ID=b9 FORGE_RECOVER_TMUX_STATUS=no-server recov --service --root "$R" >/dev/null 2>&1 || true

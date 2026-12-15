@@ -19,6 +19,35 @@ function show(fleet: FleetSnapshot, details: Record<string, SessionDetailView> =
 const list = () => screen.getByRole("list", { name: "Sessions" });
 
 describe("Inbox", () => {
+  it("shows a worker prompt in the Running headline without an answer control", () => {
+    const text = "A worker (w1.p2) is waiting: Trust this folder?";
+    const fleet = makeFleet([makeCard("a", { awaiting_count: 1 })]);
+    const notice = awaiting("terminal", { pane_label: "pane w1.p2", text, evidence: "screen",
+      question: null, answerable: false, options: ["Trust", "Cancel"] });
+    const detail = makeDetail("a", { orchestrator: orchestrator({ awaiting_owner: [notice] }) });
+    show(fleet, { a: detail });
+    const row = within(list()).getByRole("button", { name: /Trust this folder/ });
+    expect(row).toHaveTextContent(text);
+    expect(row.closest("li")).toHaveAttribute("data-group", "running");
+    expect(within(list()).queryByRole("button", { name: "Trust" })).toBeNull();
+    expect(within(list()).queryByRole("button", { name: "Cancel" })).toBeNull();
+  });
+
+  it("shows an unattributed terminal prompt even without a session card and removes it on refresh", () => {
+    const empty = makeFleet([]);
+    const fleet = { ...empty, unattributed_prompt_rows: [{ session: "forge-blank", pane: "2", window: "1",
+      pane_id: "%40", source: "screen" as const, prompt_text: "Trust this folder?" }] };
+    const props = { rows: [], selected: null, onSelect: vi.fn(), filter: "needs" as const, onFilter: vi.fn() };
+    const { rerender } = render(<Inbox {...props} fleet={fleet} />);
+    const notices = screen.getByRole("list", { name: "Terminal prompts without a project root" });
+    expect(within(notices).getByText("forge-blank · w1.p2")).toBeInTheDocument();
+    expect(within(notices).getByText("Trust this folder?")).toHaveAttribute("title", "screen");
+    expect(within(notices).queryByRole("button")).toBeNull();
+    expect(screen.getByRole("button", { name: "Needs you 1" })).toBeInTheDocument();
+    rerender(<Inbox {...props} fleet={empty} />);
+    expect(screen.queryByRole("list", { name: "Terminal prompts without a project root" })).toBeNull();
+  });
+
   it("renders an empty fleet distinctly from an unknown one", () => {
     const { rerender } = render(<Inbox fleet={makeFleet([])} rows={[]} selected={null} onSelect={vi.fn()} filter="all" onFilter={vi.fn()} />);
     expect(screen.getByText("No live Forge sessions.")).toBeInTheDocument();

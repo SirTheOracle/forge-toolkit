@@ -622,6 +622,44 @@ notification permission to Script Editor in **System Settings ▸ Notifications*
 then re-run `forge-watch check`. `install` fires one test notification so you
 can catch this immediately.
 
+
+### Worker and orchestrator prompts
+
+`NEEDS-PERMISSION` includes the session, pane token and redacted prompt text in the board,
+SwiftBar, macOS notifications and Command Center. Answer in the terminal using the board's
+attach hint. The Command Center displays worker prompts and their source.
+
+The watcher shows one row per pane. It gives precedence to `hook+screen`, then `hook`,
+then a recognised `screen`, then a persistent `unknown-screen`, and finally a blocking
+`notification`. Recognised
+screens surface on their first check. The fallback for an unrecognised screen needs two
+consecutive captures of that pane with no idle, busy or exited verdict. Changes to the
+screen text leave that confirmation count intact.
+
+The watcher reads tmux's server-side grid in attached and headless sessions, including
+sessions outside a Forge stage. Its launchd interval is 30 seconds and blocking hook events
+can request a check sooner. SwiftBar refreshes roughly every five seconds. Command Center
+updates on its next board sample. During rollout, record the native sampler interval and
+measure first and second check latency with dedicated headless prompts.
+
+A screen row clears on the next capture showing the prompt has gone. Hook rows also clear
+on Stop or posttooluse and expire at the configured TTL. Once the screen corpus validates the
+rules, two later captures showing idle, busy or exited can also clear the row. Dismissing an in-stage prompt can clear its board row
+while `forge-bridge wait` still sees the corresponding hook record. Acknowledgements follow
+the prompt's signature across sources when the watcher has evidence they describe the same
+prompt. A different recognised prompt gets a new notification.
+
+`PANE-SCAN-PARTIAL` reports listed and captured panes plus the age of the oldest uncaptured
+pane. The watcher gives the oldest captures priority. Under a stable backlog of N panes and
+room for k captures per check, it visits each pane within `ceil(N/k)` checks. A capture budget
+of zero (`FORGE_WATCH_PANE_CAPTURE_BUDGET_S=0`) disables screen snapshots and preserves hook and
+Notification rows.
+
+`HOOKS-UNREGISTERED` reports missing PermissionRequest and Notification registration, or says
+which settings file could not be read. Register the project root to restore hook evidence.
+`PROMPT-CLASSIFIER-DEGRADED` indicates a table or pattern load error. The watcher owns
+`config/prompt-screens.yml` and reads it from the checkout that runs the watcher.
+
 ## Keeping the Local Trunk in Sync (`forge-sync-main`)
 
 Every commit on `main` arrives through a merged pull request. A commit made
@@ -821,7 +859,7 @@ forcing while a worker still runs can collide on the shared DB or ports.
 | `BLOCKED` | Worker called `callback --status BLOCKED`; needs orchestrator action |
 | `ERROR` | Worker called `callback --status ERROR`; investigate the artifact |
 | `STALLED` | Pane output hasn't changed in `FORGE_STALL_THRESHOLD_S` (default 600s) and a log entry is still pending |
-| `PROMPTING` | Pane is showing a tool-approval prompt (`^ ❯ \d+\. ` for Claude); surface to user |
+| `PROMPTING` | The bridge sees a tool-approval prompt and surfaces it to the operator. The watcher's menu structure comes from `config/prompt-screens.yml`. |
 | `DEAD` | Pane no longer exists; re-dispatch from scratch |
 | `TIMEOUT` | `--timeout` exceeded without resolution; investigate |
 

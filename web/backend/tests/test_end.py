@@ -304,11 +304,15 @@ def _fleet(client):
 
 def test_fleet_without_ends(checkout, tmp_path, monkeypatch):
     monkeypatch.setenv("FORGE_END_DIR", str(tmp_path / "no-ends"))
-    assert sorted(set(FleetSnapshot.model_fields) - {"ended", "ended_truncated", "ended_listing_incomplete"}) == BASELINE_FLEET_FIELDS
+    end_fields = {"ended", "ended_truncated", "ended_listing_incomplete"}
+    assert sorted(set(FleetSnapshot.model_fields) - end_fields) == [
+        *BASELINE_FLEET_FIELDS, "unattributed_prompt_rows",
+    ]
     root = tmp_path / "proj"; (root / ".dev/proposals").mkdir(parents=True)
     checkout.set_sessions([("forge-x", str(root), "$4", "1700000000")])
     with TestClient(create_app(checkout.cfg())) as client:
         fleet = _fleet(client)
+    assert fleet["unattributed_prompt_rows"] == []
     assert (fleet["ended"], fleet["ended_truncated"], fleet["ended_listing_incomplete"]) == ([], 0, False)
     assert not (tmp_path / "no-ends").exists()
 

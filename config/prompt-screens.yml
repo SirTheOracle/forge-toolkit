@@ -1,0 +1,24 @@
+schema: forge-prompt-screens/1
+retirement_corpus_verified: true
+claude:
+  option_line: '^[ │]*(?P<cur>❯)?\s*(?P<n>\d+)\.\s+\S'
+  cursor: '❯'
+  composer: '^(?:[ │]*❯\s*$|❯[^\S\r\n](?!\s*\d+\.\s))'
+  unnumbered:
+    - '(?i)\bpress (?:enter|return) to (?:continue|confirm)\b'
+    - '(?i)\[\s*(?:y\s*/\s*n|yes\s*/\s*no)\s*\]\s*$'
+    - '(?i)^\s*(?:log[ -]?in|sign[ -]?in)(?:\s+(?:to|with)\b|\s*[:?]\s*$)'
+    - '(?i)\d+\s+more\b'
+    - '(?i)^\s*Ask\s+·\s+\S'
+    - '(?i)\bnew mcp server\b'
+    - '(?i)\bis this a project you (?:created|trust)\b'
+codex:
+  option_line: '^[ │]*(?P<cur>›)?\s*(?P<n>\d+)\.\s+\S'
+  cursor: '›'
+  composer: '^[ │]*›(?:$| (?!\s*\d+\.\s|\[))'
+  unnumbered:
+    - '(?i)\bpress (?:enter|return) to (?:continue|confirm)\b'
+    - '(?i)\[\s*(?:y\s*/\s*n|yes\s*/\s*no)\s*\]\s*$'
+    - '(?i)^\s*(?:log[ -]?in|sign[ -]?in)(?:\s+(?:to|with)\b|\s*[:?]\s*$)'
+    - '(?i)needs? review before it can run\b'
+    - '(?i)^\s*t trust\s*·\s*esc back\s*$'

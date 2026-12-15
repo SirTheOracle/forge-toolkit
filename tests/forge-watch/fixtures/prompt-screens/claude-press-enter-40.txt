@@ -1,0 +1,6 @@
+ ▐▛███▛█   Claude Code v2.1.346 (fixture, synthetic)
+▝▜██████▀  Opus 5.5 · Claude Ultra
+
+ A new terminal setup step completed.
+
+ Press Enter to continue.

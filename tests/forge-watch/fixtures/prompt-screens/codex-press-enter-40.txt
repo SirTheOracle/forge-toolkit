@@ -1,0 +1,5 @@
+  >_ OpenAI Codex (v0.177.1) (fixture, synthetic)
+
+  A new terminal setup step completed.
+
+  Press Enter to continue.

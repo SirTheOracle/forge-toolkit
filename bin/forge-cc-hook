@@ -1160,13 +1160,18 @@ def safe_tid(tid):
     s = re.sub(r'[^A-Za-z0-9._-]', '-', str(tid or ''))[:80]
     return s or mint_ptask()
 
+BLOCKING_NOTIFICATION_TYPES = ('permission_prompt', 'elicitation_dialog')
+
+
 def fire_watch_check(ev):
     # Step 6: after a hot-eligible turn-end, kick a DETACHED, fail-open `forge-watch check` so the
     # board/ambient surface update at ~1s instead of the 30s launchd floor. MUST return immediately
     # (hooks have a ~10s timeout) — fully detached, never waited on. The watcher's non-blocking
     # flock coalesces concurrent triggers. FORGE_WATCH_TRIGGER=0 disables it (tests); FORGE_WATCH_BIN
     # overrides the target (tests point it at a sleeping stub to prove fast return).
-    if ev not in ('stop', 'permissionrequest', 'posttooluse'):
+    blocking_notification = (ev == 'notification'
+                             and data.get('notification_type') in BLOCKING_NOTIFICATION_TYPES)
+    if ev not in ('stop', 'permissionrequest', 'posttooluse') and not blocking_notification:
         return
     if os.environ.get('FORGE_WATCH_TRIGGER', '1') != '1':
         return
@@ -1237,55 +1242,64 @@ if role != 'orchestrator':
         ti = data.get('tool_input') or {}
         cmd = stringify_cmd(ti.get('command') if isinstance(ti, dict) else '')
         digest = hashlib.sha256(cmd.encode('utf-8', 'replace')).hexdigest()
-        delivery = None
-        envelopes = os.path.join(root,'.dev','forge-broker','envelopes')
-        matches=[]
-        for path in glob.glob(os.path.join(envelopes,'delivery-*.json')):
-            try: d=json.load(open(path))
-            except Exception: continue
-            if d.get('state')=='open' and d.get('session')==session and str(d.get('pane_index'))==str(pane_index):
-                matches.append(d)
-        if len(matches)==1: delivery=matches[0]
-        if delivery:
-            did = safe_tid(delivery['delivery_id'])
+        envelopes = os.path.join(root, '.dev', 'forge-broker', 'envelopes')
+        matches = []
+        for path in glob.glob(os.path.join(envelopes, 'delivery-*.json')):
+            try:
+                with open(path) as handle:
+                    delivery = json.load(handle)
+            except (OSError, ValueError):
+                continue
+            if (isinstance(delivery, dict) and delivery.get('state') == 'open'
+                    and delivery.get('session') == session
+                    and str(delivery.get('pane_index')) == str(pane_index)):
+                matches.append(delivery)
+        delivery = matches[0] if len(matches) == 1 else None
+        try:
+            # Keep the bridge's exact-delivery schema and sweep. Ambiguous or absent
+            # deliveries give the board evidence only and supersede only their own class.
+            tmux_pane = os.environ.get('TMUX_PANE')
+            did = safe_tid(delivery['delivery_id']) if delivery else 'nodelivery'
+            fields = ('delivery_id', 'session_incarnation', 'physical_code_root',
+                      'root_identity', 'slug', 'stage', 'capability_class', 'prompt_sha256')
             body = {'agent': agent, 'state': 'needs-input', 'tool_name': tn,
                     'tool_summary': tn[:80], 'command_hash': digest,
-                    'delivery_id': delivery['delivery_id'], 'session_incarnation': delivery['session_incarnation'],
-                    'physical_code_root': delivery['physical_code_root'], 'root_identity': delivery['root_identity'],
-                    'slug': delivery.get('slug'), 'stage': delivery['stage'],
-                    'capability_class': delivery['capability_class'], 'source': 'hook',
-                    'prompt_sha256': delivery['prompt_sha256'],
-                    'permission_suggestions': data.get('permission_suggestions') or [], **question_fields(tn, ti)}
-            newp = os.path.join(adir, f'wperm.{session}.p{pane_index}.{did}.{digest[:12]}.json')
+                    'command': snip(cmd, 300), 'tmux_pane': tmux_pane, 'source': 'hook',
+                    **{key: delivery.get(key) if delivery else None for key in fields},
+                    'permission_suggestions': data.get('permission_suggestions') or [],
+                    **question_fields(tn, ti)}
+            if delivery is None:
+                body['delivery_ambiguity'] = len(matches)
+                body['emitted_at_precise'] = now_precise()
+            prefix = f'wperm.{session}.p{pane_index}'
+            newp = os.path.join(adir, f'{prefix}.{did}.{digest[:12]}.json')
             atomic(newp, envelope('worker-permission', body))
-            # A pane holds at most ONE open permission dialog, so any older wperm for this
-            # same (session, pane) is superseded: its own posttooluse can never arrive
-            # (that tool already completed), and it would otherwise survive to ZOMBIE_AGE_S
-            # as a duplicate NEEDS-PERMISSION row and a duplicate ring key (#17). Archive
-            # with the resolver's own convention — never delete. Conservative: an unreadable
-            # record, one that does not self-identify as this (session, pane), or one stamped
-            # later than this write is LEFT IN PLACE. Wrapped so a failure here can never
-            # break the INVIOLABLE fail-open exit-0 contract of permissionrequest.
-            try:
-                arch = os.path.join(adir, 'archive')
-                ts = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
-                for pf in glob.glob(os.path.join(adir, f'wperm.{session}.p{pane_index}.*.json')):
-                    if os.path.abspath(pf) == os.path.abspath(newp):
+            arch = os.path.join(adir, 'archive')
+            ts = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+            suffix = '*.json' if delivery else 'nodelivery.*.json'
+            for pf in glob.glob(os.path.join(adir, f'{prefix}.{suffix}')):
+                if os.path.abspath(pf) == os.path.abspath(newp):
+                    continue
+                try:
+                    with open(pf) as handle:
+                        oldrec = json.load(handle)
+                except (OSError, ValueError):
+                    continue
+                if (not isinstance(oldrec, dict) or oldrec.get('session') != session
+                        or str(oldrec.get('pane_index')) != str(pane_index)):
+                    continue
+                if str(oldrec.get('emitted_at') or '') > NOW:
+                    continue
+                if delivery is None:
+                    if (oldrec.get('tmux_pane') and tmux_pane
+                            and oldrec['tmux_pane'] != tmux_pane):
                         continue
-                    try:
-                        with open(pf) as f:
-                            oldrec = json.load(f)
-                    except (OSError, ValueError):
+                    if str(oldrec.get('emitted_at_precise') or '') >= body['emitted_at_precise']:
                         continue
-                    if (oldrec.get('session') != session
-                            or str(oldrec.get('pane_index')) != str(pane_index)):
-                        continue
-                    if str(oldrec.get('emitted_at') or '') > NOW:
-                        continue
-                    os.makedirs(arch, exist_ok=True)
-                    os.replace(pf, os.path.join(arch, os.path.basename(pf) + '.resolved.' + ts))
-            except OSError:
-                pass
+                os.makedirs(arch, exist_ok=True)
+                os.replace(pf, os.path.join(arch, os.path.basename(pf) + '.resolved.' + ts))
+        except Exception:
+            pass  # PermissionRequest is fail-open with zero stdout.
     elif event == 'posttooluse':
         # A completed tool RESOLVES its pending permission request: archive the
         # matching perm event so NEEDS-PERMISSION clears within a tick of the
@@ -1315,7 +1329,17 @@ if role != 'orchestrator':
                 os.replace(pf, os.path.join(arch, os.path.basename(pf) + '.resolved.' + ts))
             except OSError:
                 pass
-    # notification: intentionally NO-OP for workers (would collide on notify.<session>.json).
+    elif (event == 'notification' and pane_index.isdigit()
+          and data.get('notification_type') in BLOCKING_NOTIFICATION_TYPES):
+        try:
+            atomic(os.path.join(adir, f'wnotify.{session}.p{pane_index}.json'),
+                   envelope('notification',
+                            {'notification_type': data['notification_type'],
+                             'message': snip(data.get('message', ''), 200),
+                             'session_incarnation': tmux_created or None,
+                             'emitted_at_precise': now_precise()}))
+        except Exception:
+            pass
     fire_watch_check(event)
     done()
 
@@ -1487,11 +1511,18 @@ elif event in ('pretooluse', 'subagentstart', 'subagentstop'):
         pass
     done()
 elif event == 'notification':
-    atomic(os.path.join(adir, f'notify.{session}.json'),
-           envelope('notification',
-                    {'notification_type': data.get('notification_type', ''),
-                     'message': snip(data.get('message', ''), 200),
-                     **ident_fields,
-                     **({'emitted_at_precise': now_precise()} if EXACT else {})}))
+    record = envelope('notification',
+                      {'notification_type': data.get('notification_type', ''),
+                       'message': snip(data.get('message', ''), 200),
+                       **ident_fields,
+                       **({'emitted_at_precise': now_precise()} if EXACT else {})})
+    atomic(os.path.join(adir, f'notify.{session}.json'), record)
+    if record['notification_type'] in BLOCKING_NOTIFICATION_TYPES:
+        try:
+            # Keep the legacy last-writer-wins file and preserve separate blocking evidence.
+            atomic(os.path.join(adir, f'notify-blocking.{session}.json'),
+                   {**record, 'session_incarnation': tmux_created or None})
+        except Exception:
+            pass
 fire_watch_check(event)
 done()

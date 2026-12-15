@@ -1,0 +1,15 @@
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ Accessing workspace:
+ /workspace/claude11
+  long label of at least 60 characters so the choices wrap across multiple lines, and a short
+  description for each. This is just for a terminal screenshot fixture.
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Color
+
+  Which color should the fixture use?
+  ❯ 1. Deep ocean blue with a subtle teal undertone for calm, cool contrast
+       Cool and calm.
+  +4 more options
+  ↑/↓ to navigate · enter to select · esc to cancel

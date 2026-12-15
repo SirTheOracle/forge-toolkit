@@ -1,0 +1,40 @@
+
+ ▐▛███▛█   Claude Code v2.1.346
+▝▜██████▀  Opus 5.5 · Claude Ultra
+ ▝▝   ▝▝   /workspace/claude40
+
+
+❯ Without using any tools, reply with exactly this sentence: Would you like a fixture summary?
+
+⏺ Would you like a fixture summary?
+
+✻ Cooked for 1s · done 10:30 AM
+
+❯ Without using any tools, reply with a numbered list: 1. first 2. second 3. third
+
+⏺ 1. first
+  2. second
+  3. third
+
+✻ Cogitated for 1s · done 10:31 AM
+
+❯ /model
+  ⎿  Kept model as Opus 5.5 (default)
+
+❯ Use the AskUserQuestion tool to ask me to choose a fixture animal from three invented options,
+  each with a short description. This is just for a terminal screenshot fixture.
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Animal
+
+  Which fixture animal should we use?
+    1. Glimmerfox
+       A small fox with prismatic fur that shifts color with its mood.
+    2. Brambleback
+       A slow, moss-covered tortoise that grows berries on its shell.
+    3. Skitterwing
+       A moth-like glider that hums softly when it lands.
+  ❯ 4. Puddlejump
+
+  ↑/↓ to navigate · enter to submit · ctrl+g to edit in Vim · esc to cancel

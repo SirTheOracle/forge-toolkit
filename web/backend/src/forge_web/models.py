@@ -20,7 +20,7 @@ Two rules govern this file:
 from __future__ import annotations
 
 import enum
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -174,6 +174,10 @@ class AskCard(Strict):
 # ── board ────────────────────────────────────────────────────────────────────
 
 
+PromptSource = Literal["hook", "hook+screen", "screen", "unknown-screen", "notification"]
+PROMPT_SOURCES = get_args(PromptSource)
+
+
 class BoardItem(Strict):
     incarnation: str | None = None
     condition: str
@@ -186,6 +190,11 @@ class BoardItem(Strict):
     session: str | None = None
     root: str
     label: str | None = None
+    pane: str | None = None
+    window: str | None = None
+    pane_id: str | None = None
+    source: PromptSource | None = None
+    prompt_text: str | None = None
 
 
 class BoardFreshness(Strict):
@@ -472,6 +481,17 @@ def _projects_not_loaded() -> "ProjectsView":
     return ProjectsView(state="unavailable", detail="projects not loaded yet")
 
 
+class UnattributedPromptRow(Strict):
+    """A live pane prompt whose project root was absent from tmux inventory."""
+
+    session: str
+    pane: str
+    window: str
+    pane_id: str
+    source: PromptSource
+    prompt_text: str
+
+
 class FleetSnapshot(Strict):
     revision: int
     generated_at: str
@@ -482,6 +502,7 @@ class FleetSnapshot(Strict):
     tmux_detail: str = ""
     board: BoardFreshness
     sessions: list[SessionCard] = Field(default_factory=list)
+    unattributed_prompt_rows: list[UnattributedPromptRow] = Field(default_factory=list)
     projects: ProjectsView = Field(default_factory=_projects_not_loaded)
     ended: list["EndNotice"] = Field(default_factory=list)
     ended_truncated: int = 0
@@ -566,7 +587,7 @@ class AwaitingOwner(Strict):
     answerable: bool = False
     #: Opaque handle identifying this dialog instance; set only when `answerable`.
     dialog_id: Handle | None = None
-    evidence: Literal["exact", "limited", "board", "record"] = "exact"
+    evidence: Literal["exact", "limited", "board", "record"] | PromptSource = "exact"
     detail: str = Field(default="", max_length=400)
 
 

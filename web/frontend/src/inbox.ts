@@ -112,7 +112,8 @@ export function rowCovered(row: Pick<InboxRow, "items" | "detail">, intent: Cove
 function runningLine(card: SessionCard, detail: SessionDetailView | undefined): { main: string; warning: boolean } {
   const notice = workerNotices(detail)[0];
   if (notice) {
-    return { main: `A worker (${notice.pane_label ?? "another pane"}) is waiting for terminal permission.`, warning: true };
+    const legacy = `A worker (${notice.pane_label ?? "another pane"}) is waiting for terminal permission.`;
+    return { main: (notice.evidence !== "board" && notice.text) || legacy, warning: true };
   }
   // F-001: a working/waiting session's current activity, not its last FINISHED message, is the
   // row's headline — otherwise the row looks stuck on an old answer while it is still live.

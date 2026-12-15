@@ -1,0 +1,8 @@
+  >_ OpenAI Codex (v0.177.1) (fixture, synthetic)
+
+  Log in to Codex to continue.
+
+  Open the link below in your browser to authenticate:
+  https://auth.openai.com/fixture/device?code=FIXTURE-0000
+
+  Waiting for authentication...

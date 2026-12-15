@@ -118,7 +118,15 @@ for r in hot:
         continue
     who = esc(r.get("session") or r.get("label") or "")
     slug = r.get("slug"); stage = r.get("stage")
-    if slug and stage:
+    if r.get("condition") == "NEEDS-PERMISSION" and r.get("pane") not in (None, ""):
+        pane = r["pane"]
+        window = r.get("window")
+        tok = f"w{window}.p{pane}" if window not in (None, "", 0, "0") else f"p{pane}"
+        prefix = f"{esc(slug)}/{esc(stage)} · " if slug and stage else ""
+        detail = esc((r.get("prompt_text") or "")[:60])
+        tail = f" · {detail}" if detail else ""
+        print(f"! NEEDS-PERMISSION · {prefix}{who} {esc(tok)}{tail} | color=red")
+    elif slug and stage:
         age = h_iso_age(r.get("blocked_at")) if r.get("blocked_at") else ""
         tail = f" · {age}" if age else ""
         reason = esc(r.get("reason") or "")[:40]

@@ -77,6 +77,11 @@ DISPATCH_NAME_RE = re.compile(r"^dispatch-([A-Za-z0-9._-]{1,96})\.json$")   # me
 DID_RE = re.compile(r"^[A-Za-z0-9._-]{1,96}$")
 SID_RE = re.compile(r"^\$\d+$")
 WORKER_PANE_RE = re.compile(r" p(\d+) — ")
+SCREEN_DIALOG_DETAIL = {
+    "screen": "Seen on screen.",
+    "unknown-screen": "Screen not recognised.",
+    "notification": "Reported by a notification.",
+}
 # LOCKSTEP (3 copies): bin/forge-watch _HARNESS_TAG, bin/forge-cc-hook _HARNESS_TAG, here.
 # Pinned by tests/forge-cc/run.sh "orchestrator-view: harness tag lockstep".
 _HARNESS_TAG = re.compile(
@@ -408,7 +413,7 @@ class ConversationIndex:
         if ident is None:
             self.perms.pop(name, None)
             return
-        self.perms[name] = {**rec, "_identity": ident}
+        self.perms[name] = {**rec, "_identity": ident, "_file": os.path.join(adir, name)}
 
     def _lww(self, adir: str, kind: str) -> dict[str, Any] | None:
         state, rec = _read_record(os.path.join(adir, "%s.%s.json" % (kind, self.session.name)))
@@ -1020,6 +1025,7 @@ def live_terminal_perm(session: LiveSession) -> dict[str, Any] | None:
 
 def project_view(pub: Published | None, *, asks: list[AskCard], rows: list[BoardItem],
                  facts: StageFacts, feed: list[FeedEntry], board_fresh: bool,
+                 retired_records: list[dict[str, Any]] | None = None,
                  pane_known: bool = False, pane_present: bool = True,
                  pane_command: str | None = None,
                  now: float | None = None,
@@ -1038,7 +1044,19 @@ def project_view(pub: Published | None, *, asks: list[AskCard], rows: list[Board
                      if t.get("state") == "complete"), default=0.0)
     prompt_at = (_epoch(pub.prompt.get("emitted_at"))
                 if pub.prompt and pub.prompt.get("_identity") == "exact" else None)
+    retired = {
+        (record.get("session"), record.get("file"), record.get("emitted_at"))
+        for record in retired_records or []
+        if isinstance(record, dict) and str(record.get("pane")) == "0"
+        and all(isinstance(record.get(key), str) for key in ("session", "file", "emitted_at"))
+    } if board_fresh else set()
+    def perm_record_key(record):
+        stamp = record.get("emitted_at_precise") or record.get("emitted_at")
+        return record.get("session"), record.get("_file"), stamp if isinstance(stamp, str) else None
+
     exact_perm = False
+    board_dialog = False
+    pane_zero_dialog = False
     live_perms: list[tuple[float, dict[str, Any]]] = []
     for perm in pub.perms:
         at = _epoch(perm.get("emitted_at_precise")) or _epoch(perm.get("emitted_at"))
@@ -1053,6 +1071,9 @@ def project_view(pub: Published | None, *, asks: list[AskCard], rows: list[Board
     # never archived (posttooluse only fires for a tool that ran), so an older record cannot be the
     # open dialog once a newer one exists: only the newest is an obligation.
     for at, perm in live_perms[-1:]:
+        if perm_record_key(perm) in retired:
+            continue  # Older records must not reappear when the newest is retired.
+        pane_zero_dialog = True
         tool = str(perm.get("tool_name") or "")
         question = perm.get("question_snippet")
         options = [str(o)[:60] for o in perm.get("question_options") or []][:8]
@@ -1079,17 +1100,33 @@ def project_view(pub: Published | None, *, asks: list[AskCard], rows: list[Board
         for row in rows:
             if row.condition != "NEEDS-PERMISSION":
                 continue                        # acked is ignored: ack never dismisses a dialog
-            m = WORKER_PANE_RE.search(row.msg)
-            if m is None or m.group(1) == "0":
-                # Pane-0 dialogs come ONLY from their records above. The watcher writes pane-0
-                # rows as "<label> · <sess> — …" (no pane token), so a row without ` p<N> — `
-                # has no established worker provenance and is not a worker notice (plan 5.1).
+            if row.pane == "0" and row.window in (None, "0"):
+                if not pane_zero_dialog and row.source in SCREEN_DIALOG_DETAIL:
+                    awaiting.append(AwaitingOwner(
+                        kind="terminal", pane_label="pane 0", evidence=row.source,
+                        answerable=False, text=row.prompt_text or "The orchestrator is waiting in the terminal.",
+                        detail=SCREEN_DIALOG_DETAIL[row.source]))
+                    pane_zero_dialog = True
+                    board_dialog = True
                 continue
-            label = "pane %s" % m.group(1)
-            awaiting.append(AwaitingOwner(
-                kind="terminal", pane_label=label, evidence="board",
-                text="A worker (%s) is waiting for terminal permission." % label,
-                detail="Answer in that pane's terminal. Worker notices never mean the orchestrator is waiting."))
+            if row.pane is not None and row.pane.isdecimal() and row.source:
+                token = f"p{row.pane}"
+                if row.window not in (None, "0"):
+                    token = f"w{row.window}.{token}"
+                label = f"pane {token}"
+                text = (f"A worker ({token}) is waiting: {row.prompt_text[:400]}" if row.prompt_text
+                        else f"A worker ({label}) is waiting for terminal permission.")
+                awaiting.append(AwaitingOwner(
+                    kind="terminal", pane_label=label, evidence=row.source, answerable=False, text=text,
+                    detail="Answer in that pane's terminal. Worker notices never mean the orchestrator is waiting."))
+                continue
+            match = WORKER_PANE_RE.search(row.msg)
+            if match and match.group(1) != "0":
+                label = f"pane {match.group(1)}"
+                awaiting.append(AwaitingOwner(
+                    kind="terminal", pane_label=label, evidence="board",
+                    text=f"A worker ({label}) is waiting for terminal permission.",
+                    detail="Answer in that pane's terminal. Worker notices never mean the orchestrator is waiting."))
     for ask in asks:
         if ask.actionable:
             awaiting.append(AwaitingOwner(
@@ -1139,7 +1176,7 @@ def project_view(pub: Published | None, *, asks: list[AskCard], rows: list[Board
     if open_at:
         signals.append(open_at)
     for perm in pub.perms:
-        if perm["_identity"] == "exact":
+        if perm["_identity"] == "exact" and perm_record_key(perm) not in retired:
             signals.append(_epoch(perm.get("emitted_at_precise")) or _epoch(perm.get("emitted_at")) or 0.0)
     # (No notify.<session>.json here: Claude's Notification hook also fires for idle "waiting for
     # your input" prompts. The record does carry `notification_type`, but which values mean
@@ -1154,7 +1191,7 @@ def project_view(pub: Published | None, *, asks: list[AskCard], rows: list[Board
     evidence_at = _iso(newest_signal) if newest_signal else None
 
     owed = any(a.kind in ("ask", "message") for a in awaiting)
-    if exact_perm:
+    if exact_perm or board_dialog:
         state, activity = "waiting_terminal", "Waiting for you in the terminal."
     elif open_turn is not None and not pub.harness_open and now - newest_signal <= LIVENESS_S:
         # Operator decision O4 (2026-12-03): an open, fresh turn is shown as Working even while

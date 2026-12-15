@@ -1,0 +1,9 @@
+ ▐▛███▛█   Claude Code v2.1.346 (fixture, synthetic)
+▝▜██████▀  Opus 5.5 · Claude Ultra
+
+ Fixture setup
+
+ Enter the deployment label:
+ [                                   ]
+
+ Tab to move between fields
