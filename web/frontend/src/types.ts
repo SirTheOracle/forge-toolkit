@@ -178,6 +178,27 @@ export interface PaneContext {
   tokens: string | null;
 }
 
+// ── cc-worker-live-activity (mirror of models.py WorkerActivity / WorkersBlock;
+// test_models.py::test_workers_schema_matches_ts keeps the two in step) ──
+export interface WorkerActivity {
+  pane: number;
+  label: string;
+  agent?: "claude" | "codex" | "unknown";
+  state: "working" | "at_prompt" | "idle" | "not_running" | "unconfirmed";
+  kind?: "turn" | "background" | "agents" | "none";
+  reason?: "permission" | "question" | "pane_gone" | "agent_exited" | "unreadable" | "screen_unreadable" | null;
+  line?: string;
+  since?: string | null;
+  observed_at?: string | null;
+  witness?: "screen" | "process" | "inventory" | "none";
+}
+export interface WorkersBlock {
+  observed_at?: string | null;
+  server_now: string;
+  inventory_ok: boolean;
+  seats?: WorkerActivity[];
+}
+
 // ── initiative progress (mirror of models.py InitiativeStep / InitiativePR / InitiativeProgress;
 // test_models.py::test_initiative_schema_matches_ts keeps the two in step) ──
 export interface InitiativeStep {
@@ -241,6 +262,8 @@ export interface SessionCard {
   awaiting_count?: number;
   last_update_age?: string | null;
   pane_context?: PaneContext[];
+  /** cc-worker-live-activity: the four worker seats; null/absent renders nothing. */
+  workers?: WorkersBlock | null;
   /** cc-initiative-progress-bar. Optional so older fixtures still type-check; the backend always
    * sends it (null when there is no readable selected initiative). */
   initiative?: InitiativeProgress | null;
@@ -369,6 +392,8 @@ export interface SessionDetailView {
   /** command-center-orchestrator-view. Optional like ack_scopes so older fixtures still type-check;
    * the backend always sends it (null only when the projection failed). */
   orchestrator?: OrchestratorView | null;
+  /** cc-worker-live-activity: same block as the card's. */
+  workers?: WorkersBlock | null;
   /** cc-initiative-progress-bar: same value as the card's. */
   initiative?: InitiativeProgress | null;
 }

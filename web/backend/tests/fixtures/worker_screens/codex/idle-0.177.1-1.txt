@@ -1,0 +1,14 @@
+
+› Run exactly this shell command (it returns at once): nohup ./probe-sleep 45 > /dev/null
+  2>&1 &   Then reply only: started
+
+
+▸ Worked for 3s • 8:19 AM
+
+• started
+› /clear  clear the terminal and start a new chat
+───────────────────────────────────────────────────────────────────────────────────────────
+› /clear
+───────────────────────────────────────────────────────────────────────────────────────────
+  GPT-6.2-Sol medium fast · Context 98% left · xxxxxxxxxxxxx
+  /tmp/probe-rootxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx

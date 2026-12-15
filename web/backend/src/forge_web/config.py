@@ -123,6 +123,8 @@ PERMITTED_TEST_OVERRIDES = (
     "FORGE_DISPATCH_WAIT_TIMEOUT",
     "FORGE_STUB_LOG", "FAKE_TMUX_TSV", "FAKE_TMUX_RC", "FAKE_TMUX_SCREEN", "STUB_STDOUT_FILE", "STUB_RC",
     "FORGE_FIXTURE_STATE",
+    # cc-worker-live-activity (test seam only): the e2e fixture's fake `ps`.
+    "FORGE_WEB_PS_BIN",
 )
 
 #: Never inherited and never settable, in any mode. FORGE_IDENTITY_ENFORCE is PINNED to "1"

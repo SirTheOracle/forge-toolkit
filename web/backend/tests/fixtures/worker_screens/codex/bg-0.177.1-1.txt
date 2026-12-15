@@ -1,0 +1,15 @@
+  turn replying only: started
+
+
+▸ Worked for 8s • 8:22 AM
+
+• started
+
+  1 background terminal running · /ps to view · /stop to close
+
+───────────────────────────────────────────────────────────────────────────────────────────
+› Ask Codex to do anything
+───────────────────────────────────────────────────────────────────────────────────────────
+  GPT-6.2-Sol medium fast · Context 98% left · xxxxxxxxxxxxx
+  /tmp/probe-rootxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+  ← for agents · ? for shortcuts                                  ⚠ 1 warning · f2 to view

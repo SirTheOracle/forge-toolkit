@@ -1,0 +1,15 @@
+✻ Waiting for 1 background agent to finish
+
+⏺ Agent "Run sleep probe and summarize" finished · 1m 5s
+
+⏺ The background agent finished. It ran ./probe-sleep 60, which printed PROBE-SLEEP-START
+  and PROBE-SLEEP-END and exited without error. Its summary of sleep follows.
+
+  sleep pauses execution for a set time and then exits. You give it a duration, usually in
+
+──────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+──────────────────────────────────────────────────────────────────────────────────────────
+  [Probe] ctx: 0k (0%)
+  ⏵⏵ accept edits on (shift+tab to cycle) · /tasks to see subagents · esc to interrupt
+

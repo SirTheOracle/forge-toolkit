@@ -1,0 +1,14 @@
+
+
+❯ Think carefully, step by step and at length, about how many prime numbers lie below
+  2000 and verify your count in two independent ways in your head (no tools). Then reply
+  with just the number.
+
+✽ Perambulating… (1s · thinking)
+
+──────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+──────────────────────────────────────────────────────────────────────────────────────────
+  [Probe] ctx: 0k (0%)
+  ⏵⏵ accept edits on (shift+tab to cycle) · esc to interrupt
+

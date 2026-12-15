@@ -1,0 +1,15 @@
+
+› Run exactly this shell command (it returns at once): nohup ./probe-sleep 45 > /dev/null
+  2>&1 &   Then reply only: started
+
+
+▸ Worked for 4s • 8:23 AM
+
+• started
+
+───────────────────────────────────────────────────────────────────────────────────────────
+› Ask Codex to do anything
+───────────────────────────────────────────────────────────────────────────────────────────
+  GPT-6.2-Sol medium fast · Context 98% left · xxxxxxxxxxxxx
+  /tmp/probe-rootxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+  ← for agents · ? for shortcuts                                  ⚠ 1 warning · f2 to view

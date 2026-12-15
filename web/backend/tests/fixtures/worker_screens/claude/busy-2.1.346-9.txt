@@ -1,0 +1,14 @@
+
+❯ Without using any tools, write a 700-word original short story about a lighthouse
+  keeper. Plain prose.
+
+⏺
+
+· Tempering… (1s · ↓ 63 tokens · thinking)
+
+───────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+───────────────────────────────────────────────────────────────────────────────────────────
+  [Probe] ctx: 0k (0%)
+  ⏵⏵ accept edits on (shift+tab to cycle) · esc to interrupt
+

@@ -473,6 +473,7 @@ export default function App() {
           onAction={act} onSend={send} sendLabel={sendLabel}
           chosenAsk={targets[draftKey]} onChooseAsk={chooseAsk} onDetailsOpen={() => setAdvance(null)}
           contextOpen={contextOpen} onContextOpenChange={setContextOpen} now={snapshot.generated_at}
+          workers={snapshot.sessions.find((s) => s.identity.key === selected)?.workers ?? null}
           busy={Boolean(selectedIntent && pending(selectedIntent))}
           receipt={null} problem={null} draftTick={0}
           outcome={selectedIntent && selectedIntent.owner === selected ? {

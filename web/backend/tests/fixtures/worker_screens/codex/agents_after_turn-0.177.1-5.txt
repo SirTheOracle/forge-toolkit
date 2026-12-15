@@ -1,0 +1,15 @@
+› Spawn TWO sub-agents in parallel (use your spawn-agent / multi-agent tool, not a shell)…
+• Started `/root/agent_b`
+
+• launched
+
+• Completed `/root/agent_a`
+
+• Completed `/root/agent_b`
+
+───────────────────────────────────────────────────────────────────────────────────────────
+› Ask Codex to do anything
+───────────────────────────────────────────────────────────────────────────────────────────
+  GPT-6.2-Sol medium fast · Context 99% left · xxxxxxxxxxxxx
+  /tmp/probe-rootxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx · Main [default]
+  ← for agents · ? for shortcuts                                  ⚠ 1 warning · f2 to view
