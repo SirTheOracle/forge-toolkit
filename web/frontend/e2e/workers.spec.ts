@@ -40,11 +40,17 @@ test("idle -> working -> idle with no reload, within the stated delay", async ({
 });
 
 test("a background command reads Working · background until its process ends", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 700 });
   await open(page);
   fixtureCli("worker-bg", "--name", "forge-e2e", "--seat", "codex-a");
   await expect(word(page, "codex-a")).toHaveText("Working · background", { timeout: STATED_MS });
   await expect(seat(page, "codex-a").locator(".worker-trace")).toHaveAttribute("data-trace", "background");
   await expect(seat(page, "codex-a").locator(".worker-trace")).toHaveAttribute("data-moving", "false");
+  // V-F1: at a real 4-column width the word must be VISIBLE, not clipped (no horizontal overflow of
+  // its own state cell) — it previously ellipsised mid-word at 900/1024/1051 px.
+  const state = seat(page, "codex-a").locator(".worker-state");
+  const clipped = await state.evaluate((el) => el.scrollWidth > el.clientWidth);
+  expect(clipped).toBe(false);
   fixtureCli("worker-bg", "--name", "forge-e2e", "--seat", "codex-a", "--off");
   await expect(word(page, "codex-a")).toHaveText("Idle", { timeout: STATED_MS });
 });
@@ -112,7 +118,7 @@ for (const scheme of ["dark", "light"] as const) {
       screenOf("claude-opus", "busy");
       await expect(word(page, "claude-sonnet")).toHaveText("At a permission prompt", { timeout: STATED_MS });
       const before = (await row(page).boundingBox())!;
-      expect(before.height).toBeLessThanOrEqual(53);                              // four columns, 52 px (design-direction)
+      expect(before.height).toBeLessThanOrEqual(69);                              // four columns, 68 px (V-F1: 2-line state)
       screenOf("claude-sonnet", "idle");
       fixtureCli("worker-bg", "--name", "forge-e2e", "--seat", "claude-sonnet", "--off");
       await expect(word(page, "claude-sonnet")).toHaveText("Idle", { timeout: STATED_MS });

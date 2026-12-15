@@ -58,7 +58,7 @@ export default function WorkerRow({ block }: Props) {
           <li key={v.label} className="worker-seat" aria-label={v.phrase} data-tone={v.tone}>
             <span className="worker-name">{v.label}</span>
             <Trace key={`${v.trace}:${v.moving}`} trace={v.trace} moving={v.moving} />
-            <span className="worker-state">
+            <span className="worker-state" title={v.meta ? `${v.word} · ${v.meta}` : v.word}>
               <span className="worker-word">{v.word}</span>
               {v.meta && <span className="worker-meta">{v.meta}</span>}
             </span>

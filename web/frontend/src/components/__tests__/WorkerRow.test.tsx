@@ -39,6 +39,15 @@ describe("WorkerRow", () => {
     expect(items.map((li) => li.querySelector(".worker-trace")!.getAttribute("data-moving"))).toEqual(["true", "false", "false", "false"]);
   });
 
+  it("V-F1: the state cell carries a title with the full word (+ meta), a fallback for any state the layout cannot fit", () => {
+    render(<WorkerRow block={block(four([{ state: "working", kind: "background", since: at(-60_000) },
+      { state: "idle" }, { state: "not_running", reason: "agent_exited" }, { state: "unconfirmed", reason: "unreadable" }]))} />);
+    const titleOf = (label: string) => screen.getByText(label).closest(".worker-seat")!.querySelector(".worker-state")!.getAttribute("title");
+    expect(titleOf("claude-opus")).toBe("Working · background · 1 min · Background command");
+    expect(titleOf("claude-sonnet")).toBe("Idle");
+    expect(titleOf("codex-a")).toBe("Not running in its pane");
+  });
+
   it("only a fresh working turn moves; background and sub-agents are still", () => {
     render(<WorkerRow block={block(four([{ state: "working", kind: "background" }, { state: "working", kind: "agents" },
       { state: "working", kind: "turn" }, { state: "unconfirmed", reason: "unreadable" }]))} />);
