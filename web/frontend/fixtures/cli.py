@@ -56,6 +56,64 @@ def inc_key(s):
 def ident(s):
     return {'root': s['root'], 'session': s['name'], 'session_id': s['id'], 'session_created': str(s['created'])}
 
+# ── cc-worker-live-activity multi-seat mode (opt-in via `worker-mode`; OFF by default, so every
+# other spec sees today's fixture). Distinct pane ids per session; the worker cycle's own WIDE
+# list-panes (with @forge-worker receipts) is answered here, discovery's 4-column one is not
+# changed. Screens are REAL Step 0a captures (web/backend/tests/fixtures/worker_screens, copied to
+# worker-screens/ by scripts/e2e-server.mjs), so the shipped classifier is what the spec exercises.
+SEATS = ('claude', 'claude-opus', 'claude-sonnet', 'codex-a', 'codex-b')     # bin/forge-start receipts
+WORKER_SCREENS = {
+    'claude': {'busy': 'busy-2.1.346-1', 'idle': 'idle-2.1.346-1', 'bg': 'bg-2.1.346-1',
+               'dialog_permission': 'dialog_permission-2.1.346-1', 'dialog_question': 'dialog_question-2.1.346-1',
+               'unknown': 'clipped-2.1.346-1'},
+    'codex': {'busy': 'busy-0.177.1-1', 'idle': 'idle-0.177.1-1', 'bg': 'bg-0.177.1-1',
+              'unknown': 'clipped-0.177.1-1'},
+}
+
+def seat_pane(i, n):
+    return '%%%d' % (100 + 10 * i + n)
+
+def seat_pid(i, n):
+    return 40000 + 100 * i + 10 * n
+
+def seat_state(s, label):
+    return s.setdefault('workers', {}).setdefault(label, {'screen': 'idle', 'bg': False, 'gone': False, 'exited': False})
+
+def seat_rows(i, s):
+    for n, label in enumerate(SEATS):
+        if n and seat_state(s, label)['gone']:
+            continue
+        yield [s['id'], '@1', '0', str(n), seat_pane(i, n), str(seat_pid(i, n)), 'zsh', '0', '120', '40', label]
+
+def worker_screen(state, target):
+    for i, s in enumerate(state['sessions']):
+        for n, label in enumerate(SEATS):
+            if n and seat_pane(i, n) == target:
+                provider = 'claude' if label.startswith('claude') else 'codex'
+                name = WORKER_SCREENS[provider][seat_state(s, label)['screen']]
+                return (BASE/'worker-screens'/provider/f'{name}.txt').read_text()
+    return None
+
+def ps_rows(state):
+    start = time.strftime('%a %b %d %H:%M:%S %Y', time.localtime(time.time() - 60))
+    rows = []
+    for i, s in enumerate(state['sessions'] if state.get('workers_mode') else []):
+        for n, label in enumerate(SEATS[1:], start=1):
+            st = seat_state(s, label)
+            if st['gone']:
+                continue
+            shell = seat_pid(i, n)
+            rows.append((shell, 1, 'Ss', '-zsh'))
+            if st['exited']:
+                continue
+            claude = label.startswith('claude')
+            rows.append((shell + 1, shell, 'S', 'claude --model x' if claude else '/opt/bin/codex -C /x'))
+            if st['bg']:        # Step 0a's shape: the tool shell is a session leader directly under the agent
+                rows.append((shell + 2, shell + 1, 'Ss', '/bin/zsh -c source /h/.claude/shell-snapshots/snapshot-zsh-1.sh && sleep 999'
+                             if claude else 'sleep 999'))
+                rows.append((shell + 3, shell + 2, 'S', 'sleep 999'))
+    return ['%d %d %s 0:00.00 %s %s' % (pid, ppid, start, stat, cmd) for pid, ppid, stat, cmd in rows]
+
 def turn_write(s, cid, *, origin, tstate, dispatch_ids=(), owner=None, assistant=None, started=None):
     dev = Path(s['root'])/'.dev'; now = precise()
     rec = {'schema': 'cc-orchestrator-turn/1', 'kind': 'orchestrator-turn', 'capture_id': cid,
@@ -138,6 +196,11 @@ if name == 'tmux':
     if args[:1] == ['list-panes']:
         if state.get('pane_gone'):
             raise SystemExit
+        if '-a' in args and '@forge-worker' in ' '.join(args):
+            for i, s in enumerate(state['sessions'] if state.get('workers_mode') else []):
+                for row in seat_rows(i, s):
+                    print('\t'.join(row))
+            raise SystemExit
         if '-a' in args:
             command = 'zsh' if state.get('agent_exited') else 'python3'
             for row in state['sessions']:
@@ -146,7 +209,8 @@ if name == 'tmux':
             print('0\t%0')
         raise SystemExit
     if args[:1] == ['capture-pane']:
-        print('fixture pane\nctx: 10k (10%)')
+        screen = worker_screen(state, value('-t')) if state.get('workers_mode') else None
+        print(screen if screen is not None else 'fixture pane\nctx: 10k (10%)')
         raise SystemExit
     if args[:1] == ['show-environment']:          # D3 provenance, as a test producer stamps it
         row = next((s for s in state['sessions'] if s['id'] == value('-t')), None)
@@ -156,6 +220,10 @@ if name == 'tmux':
         raise SystemExit
     for row in state['sessions']:
         print('\t'.join([row['name'], row['root'], row['id'], str(row['created'])]))
+    raise SystemExit
+if name == 'ps':                       # cc-worker-live-activity: FORGE_WEB_PS_BIN points here (never on PATH)
+    for line in ps_rows(state):
+        print(line)
     raise SystemExit
 with (BASE/'stub.log').open('a') as handle:
     handle.write('\t'.join([name, *args])+'\n')
@@ -481,6 +549,21 @@ if args[:1] in (['turn-start'], ['turn-complete'], ['perm'], ['event'], ['tool-s
                          % (value('--type','DISPATCH'), value('--slug', s['slug']), value('--stage','coding'),
                             value('--worker','codex-a'), stamp(), s['name'], s['id'], s['created']))
     print('OK');raise SystemExit
+if args[:1] in (['worker-mode'], ['worker-screen'], ['worker-bg'], ['worker-kill'], ['worker-exit']):
+    if args[0] == 'worker-mode':
+        state['workers_mode'] = '--off' not in args
+        save(state); print('OK'); raise SystemExit
+    s = next(s for s in state['sessions'] if s['name'] == value('--name'))
+    label = value('--seat', 'claude-opus'); st = seat_state(s, label)
+    if args[0] == 'worker-screen':
+        st['screen'] = value('--screen', 'idle')
+    elif args[0] == 'worker-bg':
+        st['bg'] = '--off' not in args
+    elif args[0] == 'worker-kill':
+        st['gone'] = True
+    elif args[0] == 'worker-exit':
+        st['exited'] = True
+    save(state); print('OK'); raise SystemExit
 if args[:1] == ['ack']:
     state['acked']=True;save(state)
     print('  acked: NEEDS-ASK  alpha needs input')

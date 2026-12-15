@@ -1,0 +1,14 @@
+› Think carefully, step by step and at length, about how many prime numbers lie below 2000
+  and verify your count in two independent ways in your head (no tools). Then reply with
+  just the number.
+
+
+▸ Worked for 1m 50s • 8:16 AM
+
+• 303
+
+───────────────────────────────────────────────────────────────────────────────────────────
+› S
+───────────────────────────────────────────────────────────────────────────────────────────
+  GPT-6.2-Sol medium fast · Context 98% left · /tmp/probe-rootxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+                                                                  ⚠ 1 warning · f2 to view

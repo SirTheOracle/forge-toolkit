@@ -1,0 +1,15 @@
+
+▸ Worked for 6s • 9:30 AM
+
+• Started `/root/agent_a`
+
+• Started `/root/agent_b`
+
+• launched
+
+───────────────────────────────────────────────────────────────────────────────────────────
+› Ask Codex to do anything
+───────────────────────────────────────────────────────────────────────────────────────────
+  GPT-6.2-Sol medium fast · Context 99% left · xxxxxxxxxxxxx
+  /tmp/probe-rootxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx · Main [default]
+  ← for agents · ? for shortcuts                                  ⚠ 1 warning · f2 to view

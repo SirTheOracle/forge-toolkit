@@ -1,0 +1,14 @@
+  "It's the whole sea," said the uncle, "if you're in it."
+
+  That night, after they slept, Edmund climbed the stairs once more, and lit the lamp, and
+  opened the log. He looked at the sentence he had written for thirty-one years. Then, for
+  the first time, he added a line beneath it: Three souls aboard tonight. All well.
+
+✻ Churned for 13s · done 8:25 AM
+
+───────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+───────────────────────────────────────────────────────────────────────────────────────────
+  [Probe] ctx: 0k (0%)
+  ⏵⏵ accept edits on (shift+tab to cycle)
+

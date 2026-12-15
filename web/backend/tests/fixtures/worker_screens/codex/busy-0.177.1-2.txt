@@ -1,0 +1,14 @@
+› Run exactly this one shell command, verbatim, as a single command (it returns at once;
+  do not wait for the process and do not add wait): ./probe-sleep 40 > /dev/null 2>&1 &
+  Then reply only: started
+
+
+• I’ll launch it in the background.
+
+• Working (1s • esc to interrupt)
+
+───────────────────────────────────────────────────────────────────────────────────────────
+› Ask Codex to do anything
+───────────────────────────────────────────────────────────────────────────────────────────
+  GPT-6.2-Sol medium fast · Context 98% left · /tmp/probe-rootxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+  ← for agents · ? for shortcuts

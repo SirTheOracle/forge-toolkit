@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import type { FleetSnapshot, OperationReceipt, PaneContext, SessionDetailView } from "../types";
+import type { FleetSnapshot, OperationReceipt, PaneContext, SessionDetailView, WorkersBlock } from "../types";
 import { sessionLinks } from "../links";
 import type { ActionBody } from "../api";
 import { Receipt, useActionDrafts } from "./ActionCards";
@@ -10,6 +10,7 @@ import Icon from "./Icon";
 import SessionDetailsPanel from "./SessionDetailsPanel";
 import { InitiativeStrip, hasInitiative } from "./InitiativeProgress";
 import { ActivityBanner, QuestionTray, TranscriptPanel } from "./OrchestratorView";
+import WorkerRow from "./WorkerRow";
 import { useReplyTarget } from "../hooks/useReplyTarget";
 
 /** The latest outcome for THIS session's intent, rendered beside the control that produced it. */
@@ -56,6 +57,9 @@ interface Props {
   /** The poll clock (the fleet's generated_at) for the banner's elapsed and observation ages. A
    * retained (stale) detail keeps its old generated_at, so it is only the fallback. */
   now?: string;
+  /** cc-worker-live-activity: the selected session's block from the 1 s FLEET poll, so a worker
+   * change reaches the row without a detail refetch. Undefined falls back to the detail's. */
+  workers?: WorkersBlock | null;
 }
 
 /** Outcomes of these open Details once per request id and render inside it. */
@@ -218,6 +222,7 @@ export default function SessionDetail(props: Props) {
         {props.endPanel}
         <InitiativeStrip initiative={initiative} status={detail.orchestrator?.summary.state} links={initiativeLinks} />
         <ActivityBanner detail={detail} now={props.now} />
+        <WorkerRow block={props.workers !== undefined ? props.workers : detail.workers} />
         <ContextDisclosure panes={detail.pane_context ?? []} open={contextOpen} onOpenChange={setContextOpen} />
       </div>
       <TranscriptPanel detail={detail} hidden={open} onAnswer={props.onAction} busy={props.busy} outcome={outcome}

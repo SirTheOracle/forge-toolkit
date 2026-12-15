@@ -23,7 +23,9 @@ import json
 import os
 import signal
 import subprocess
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -52,12 +54,14 @@ from .models import (
     SourceState,
     SourceStatus,
     ProjectsView,
+    WorkersBlock,
 )
 from . import directories as directories_lib
 from . import initiative as initiative_lib
 from . import ephemeral as ephemeral_lib
 from . import orchestrator
 from . import projects as projects_lib
+from . import workers as workers_lib
 from .handles import HandleError
 from .projection import stage_facts
 from .sampler import BoardOutcome, BoardSampler, MAX_SCAN_S
@@ -78,6 +82,11 @@ NONIDLE_STALE_AFTER_MISSES = 3
 
 def _now_iso() -> str:
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _worker_key(identity: SessionIdentity) -> str:
+    """The PHYSICAL session key (root + identity_version) the worker loop stores blocks under."""
+    return identity.root + "%s|%s|%s" % (identity.name, identity.session_id, identity.created)
 
 
 def _process_running(record: Any) -> bool:
@@ -171,6 +180,17 @@ class Collector:
         self._pane_targets: list[tuple[str, str]] = []
         self._tasks: list[asyncio.Task] = []
         self._stopping = asyncio.Event()
+        # cc-worker-live-activity: `_worker_loop` is the ONLY writer of worker blocks. The fast
+        # tick copies `_workers` onto the cards it builds; both sides hold `_snap_lock` around the
+        # copy/patch and the snapshot swap, so a published block is never replaced by an older one.
+        self._snap_lock = threading.Lock()
+        self._workers: dict[str, WorkersBlock | None] = {}
+        #: The session set of the latest SUCCESSFUL inventory (retained when discovery fails).
+        self._worker_sessions: list[LiveSession] = []
+        self._worker_orch_panes: dict[str, str] = {}
+        self._worker_mem: dict[tuple[str, str], workers_lib.SeatMemory] = {}
+        self._worker_pool = ThreadPoolExecutor(max_workers=workers_lib.CAPTURE_CONCURRENCY + 2,
+                                               thread_name_prefix="forge-web-workers")
 
     # -- lifecycle -----------------------------------------------------------
 
@@ -179,6 +199,7 @@ class Collector:
             asyncio.create_task(self._fast_loop(), name="forge-web-fast"),
             asyncio.create_task(self._board_loop(), name="forge-web-board"),
             asyncio.create_task(self._pane_loop(), name="forge-web-panes"),
+            asyncio.create_task(self._worker_loop(), name="forge-web-workers"),
         ]
 
     async def stop(self) -> None:
@@ -189,6 +210,7 @@ class Collector:
             with contextlib.suppress(asyncio.CancelledError):
                 await task
         self._tasks = []
+        self._worker_pool.shutdown(wait=False, cancel_futures=True)
 
     # -- reads ---------------------------------------------------------------
 
@@ -275,6 +297,115 @@ class Collector:
             except Exception:                              # noqa: BLE001 - never die
                 pass
             await asyncio.sleep(PANE_TICK_S)
+
+    # -- worker seats (cc-worker-live-activity) --------------------------------------------------
+
+    @staticmethod
+    async def _bounded(future: Any, deadline: float) -> Any:
+        """The future's result by `deadline`, else None (a failed or late read is "not read")."""
+        try:
+            return await asyncio.wait_for(asyncio.shield(future),
+                                          timeout=max(0.0, deadline - time.monotonic()))
+        except Exception:                                  # noqa: BLE001 - TimeoutError included
+            return None
+
+    async def _worker_loop(self) -> None:
+        """The ONLY writer of worker blocks. Independent of the fast tick, of `discovery.collect`
+        and its 5 s timeouts. Slot k starts at start_0 + 2.0 k and publishes at its end."""
+        loop = asyncio.get_running_loop()
+        start = time.monotonic()
+        while not self._stopping.is_set():
+            try:
+                await self._worker_slot(loop, start)
+            except Exception:                              # noqa: BLE001 - never die
+                pass
+            start += workers_lib.WORKER_PERIOD_S
+            now = time.monotonic()
+            if now > start + 0.1:          # compute overran its slot: publish was late; restart now
+                start = now
+            elif now < start:
+                await asyncio.sleep(start - now)
+
+    async def _worker_slot(self, loop: asyncio.AbstractEventLoop, start: float) -> None:
+        w = workers_lib
+        sessions = list(self._worker_sessions)
+        # Phase A [start, start + 0.8]: the cycle's own list-panes and the fleet ps, concurrently.
+        panes_f = loop.run_in_executor(self._worker_pool, w.read_panes_wide, self.cfg)
+        procs_f = loop.run_in_executor(self._worker_pool, w.read_procs, self.cfg)
+        rows = await self._bounded(panes_f, start + w.PHASE_TIMEOUT_S)
+        procs = await self._bounded(procs_f, start + w.PHASE_TIMEOUT_S)
+        # Phase B [end of A, <= start + 1.6]: every seat's capture, concurrently.
+        observed_mono, observed_at = time.monotonic(), w.iso_now()
+        plan = self._worker_plan(sessions, rows)
+        targets = sorted({pane.pane_id for _, seats in plan if seats
+                          for pane in seats.values() if isinstance(pane, w.PaneRow)})
+        deadline_b = min(observed_mono + w.PHASE_TIMEOUT_S, start + w.PHASE_B_END_S)
+        futures = {pid: loop.run_in_executor(self._worker_pool, w.capture, self.cfg, pid) for pid in targets}
+        screens = {pid: await self._bounded(fut, deadline_b) for pid, fut in futures.items()}
+        # Compute: classify and describe.
+        computed = await loop.run_in_executor(self._worker_pool, self._compute_workers, plan,
+                                              rows is not None, procs, screens, observed_at)
+        # Publish at exactly start + 2.0.
+        await asyncio.sleep(max(0.0, start + w.PUBLISH_OFFSET_S - time.monotonic()))
+        self._publish_workers(computed, w.iso_now())
+
+    def _worker_plan(self, sessions: list[LiveSession], rows: Any) -> list[tuple[LiveSession, Any]]:
+        plan: list[tuple[LiveSession, Any]] = []
+        for session in sessions:
+            if rows is None:
+                plan.append((session, None))
+                continue
+            mine = [r for r in rows if r.session_id == session.session_id]
+            key = session.root + session.identity_version
+            plan.append((session, workers_lib.resolve_seats(mine, self._worker_orch_panes.get(key))))
+        return plan
+
+    def _compute_workers(self, plan: list[tuple[LiveSession, Any]], inventory_ok: bool, procs: Any,
+                         screens: dict[str, str | None],
+                         observed_at: str) -> dict[str, tuple[str, bool, list[Any]] | None]:
+        w = workers_lib
+        out: dict[str, tuple[str, bool, list[Any]] | None] = {}
+        alive: set[tuple[str, str]] = set()
+        for session, seats in plan:
+            key = session.root + session.identity_version
+            if not inventory_ok:
+                # Row 1 for every seat of a session that already had a block; none for the rest.
+                prior = self._workers.get(key)
+                out[key] = None if prior is None else (
+                    observed_at, False, [w.unconfirmed_seat(x.label, x.pane, observed_at) for x in prior.seats])
+                alive.update((key, x.label) for x in (prior.seats if prior else []))
+                continue
+            if seats is None:
+                out[key] = None
+                continue
+            result = []
+            for label in w.SEAT_NAMES:
+                pane = seats.get(label)
+                screen = "unknown"
+                if isinstance(pane, w.PaneRow):
+                    screen = w.classify(w.SEAT_PROVIDER[label], screens.get(pane.pane_id), pane.width)
+                mem = self._worker_mem.setdefault((key, label), w.SeatMemory())
+                alive.add((key, label))
+                result.append(w.describe(w.SeatInput(label=label, inventory_ok=True, pane=pane,
+                                                     procs=procs, screen=screen), mem, observed_at))
+            out[key] = (observed_at, True, result)
+        self._worker_mem = {k: v for k, v in self._worker_mem.items() if k in alive}
+        return out
+
+    def _publish_workers(self, computed: dict[str, tuple[str, bool, list[Any]] | None], server_now: str) -> None:
+        """Store the slot's blocks and patch the CURRENT snapshot's cards and details."""
+        blocks = {key: (None if value is None else WorkersBlock(
+            observed_at=value[0], server_now=server_now, inventory_ok=value[1], seats=value[2]))
+            for key, value in computed.items()}
+        with self._snap_lock:
+            self._workers = blocks
+            snapshot = self._snapshot
+            for card in snapshot.fleet.sessions:
+                block = blocks.get(_worker_key(card.identity))
+                card.workers = block
+                detail = snapshot.details.get(card.identity.key)
+                if detail is not None:
+                    detail.workers = block
 
     async def _board_loop(self) -> None:
         while not self._stopping.is_set():
@@ -600,10 +731,27 @@ class Collector:
         )
         for card in cards:
             details[card.identity.key].revision = self._revision
-        self._snapshot = Snapshot(
-            revision=self._revision, generated_at=fleet.generated_at, fleet=fleet,
-            details=details, scopes=scopes, sources=sources, transcripts=transcripts,
-        )
+        # cc-worker-live-activity: hand the worker loop the confirmed session set and the
+        # orchestrator's recorded pane ids (pre-receipt layout fallback). The unavailable early
+        # return above never reaches here, so the worker loop keeps the last confirmed set.
+        self._worker_sessions = list(inventory.sessions)
+        orch_panes: dict[str, str] = {}
+        for session in inventory.sessions:
+            key = session.root + session.identity_version
+            index = self._orch.get(key)
+            live = index.published.live if index is not None and index.published is not None else None
+            if live and isinstance(live.get("tmux_pane"), str):
+                orch_panes[key] = live["tmux_pane"]
+        self._worker_orch_panes = orch_panes
+        with self._snap_lock:
+            for card in cards:
+                block = self._workers.get(_worker_key(card.identity))
+                card.workers = block
+                details[card.identity.key].workers = block
+            self._snapshot = Snapshot(
+                revision=self._revision, generated_at=fleet.generated_at, fleet=fleet,
+                details=details, scopes=scopes, sources=sources, transcripts=transcripts,
+            )
 
     def _end_notice(self, value: dict[str, Any]) -> EndNotice:
         identity = value["identity"]

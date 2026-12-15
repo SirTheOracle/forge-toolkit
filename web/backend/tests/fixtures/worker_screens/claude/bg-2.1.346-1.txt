@@ -1,0 +1,15 @@
+
+⏺ launched
+
+✻ Waiting for 1 background agent to finish
+
+──────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+──────────────────────────────────────────────────────────────────────────────────────────
+  [Probe] ctx: 0k (0%)
+  ⏵⏵ accept edits on (shift+tab to cycle) · ↓ to manage
+
+  ⏺ main
+  ◯ general-purpose  Run sleep probe and summarize                   2s · ↓ 23.8k tokens
+
+

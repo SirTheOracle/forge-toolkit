@@ -1,0 +1,14 @@
+✻ Cogitated for 1s · done 8:14 AM
+
+❯ Without using any tools, write a 700-word original short story about a lighthouse
+  keeper. Plain prose.
+
+✽ Flummoxing…
+  ⎿  Tip: Set COLORTERM=truecolor for richer colors
+
+──────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+──────────────────────────────────────────────────────────────────────────────────────────
+  [Probe] ctx: 0k (0%)
+  ⏵⏵ accept edits on (shift+tab to cycle) · esc to interrupt
+

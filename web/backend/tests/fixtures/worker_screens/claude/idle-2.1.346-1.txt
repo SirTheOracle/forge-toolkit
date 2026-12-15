@@ -1,0 +1,15 @@
+  ⎿  · Which colour do you prefer? → Red
+
+⏺ Red
+
+✻ Worked for 1s · done 8:18 AM
+
+──────────────────────────────────────────────────────────────────────────────────────────
+❯ Launch ONE background agent with the Agent tool (run_in_background: true,
+  subagent_type general-purpose) whose task is: run the Bash command ./probe-sleep 60,
+  then think about and write a 150-word summary of what a sleep command does. Do not
+  wait for it; end your turn immediately replying only: launched
+──────────────────────────────────────────────────────────────────────────────────────────
+  [Probe] ctx: 0k (0%)
+  ⏵⏵ accept edits on (shift+tab to cycle)
+
