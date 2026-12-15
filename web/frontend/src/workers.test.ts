@@ -54,6 +54,24 @@ describe("seatView: one word per state and kind, shape-coded trace (design-direc
     expect(seatView(s, block([s]), T, T).phrase).toBe("claude-opus: at a permission prompt, background command running");
   });
 
+  it.each([
+    [{ state: "idle" }, "claude-opus: idle"],
+    [{ state: "working", kind: "turn" }, "claude-opus: working"],
+    [{ state: "at_prompt", reason: "permission" }, "claude-opus: at a permission prompt"],
+  ] as const)("cc-worker-idle-since: no since (start not witnessed) shows and speaks no duration: %o", (over, phrase) => {
+    const s = seat({ ...(over as Partial<WorkerActivity>), since: null });
+    const v = seatView(s, block([s]), T + 1000, T + 1000);
+    expect(v.meta).toBe("");
+    expect(v.phrase).toBe(phrase);
+  });
+
+  it("cc-worker-idle-since: a witnessed idle start shows and speaks its duration", () => {
+    const s = seat({ state: "idle", since: at(-119_000) });
+    const v = seatView(s, block([s]), T + 1000, T + 1000);
+    expect(v.meta).toBe("2 min");
+    expect(v.phrase).toBe("claude-opus: idle, 2 minutes");
+  });
+
   it("output is identical across polls that differ only in elapsed", () => {
     const s = seat({ state: "working", kind: "turn", since: at(-10_000) });
     const a = seatView(s, block([s]), T + 1000, T + 1000);

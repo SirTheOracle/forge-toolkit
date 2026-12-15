@@ -120,7 +120,8 @@ def test_ps_unread_never_idle():
 
 def test_idle_composer_with_ps_read_is_idle():
     a = describe(screen="idle")
-    assert state(a) == ("idle", "none", None) and a.since == w.iso(T0)
+    assert state(a) == ("idle", "none", None)
+    assert a.since is None  # cc-worker-idle-since: first look is not a witnessed start
 
 
 def test_unreadable_screen_is_no_live_reading_and_never_decided_by_cpu():
@@ -161,10 +162,68 @@ def test_since_holds_while_the_state_holds_and_resets_on_relaunch():
     mem = SeatMemory()
     first = w.describe(SeatInput("claude-opus", True, pane(), procs(), "busy"), mem, "2026-12-14T00:00:00.000Z")
     later = w.describe(SeatInput("claude-opus", True, pane(), procs(), "busy"), mem, "2026-12-14T00:00:10.000Z")
-    assert first.since == later.since == "2026-12-14T00:00:00.000Z"
+    assert first.since is None and later.since is None  # already busy at the first look
     moved = w.describe(SeatInput("claude-opus", True, pane(pid=200), procs(shell_pid=200), "busy"), mem,
                        "2026-12-14T00:00:12.000Z")
-    assert moved.since == "2026-12-14T00:00:12.000Z"
+    assert moved.since == "2026-12-14T00:00:12.000Z"  # the relaunch was watched
+
+
+# ── cc-worker-idle-since: a duration only from a witnessed change or a measured start ──
+
+def at(n):
+    return f"2026-12-14T00:00:{n:02d}.000Z"
+
+
+def look(mem, screen, n, table="default", provider="claude"):
+    table = procs(provider) if table == "default" else table
+    return w.describe(SeatInput(LABEL[provider], True, pane(receipt=LABEL[provider]), table, screen), mem, at(n))
+
+
+@pytest.mark.parametrize("provider,screen", [
+    ("claude", "idle"), ("claude", "busy"), ("claude", "agents"), ("claude", "dialog_permission"),
+    ("claude", "dialog_question"), ("codex", "idle"), ("codex", "busy"), ("codex", "bg")])
+def test_first_seen_state_has_no_since_for_every_pre_existing_state(provider, screen):
+    mem = SeatMemory()
+    for n in (0, 10, 20):
+        a = look(mem, screen, n, provider=provider)
+        assert a.state in ("idle", "working", "at_prompt") and a.since is None, (provider, screen, n)
+
+
+def test_working_then_idle_since_is_the_transition_time():
+    mem = SeatMemory()
+    assert look(mem, "busy", 0).since is None
+    assert look(mem, "idle", 7).since == at(7)
+    assert look(mem, "idle", 30).since == at(7)  # holds while the state holds, as before
+    assert look(mem, "busy", 40).since == at(40)  # and the next change is witnessed too
+
+
+def test_restart_like_fresh_memory_drops_since():
+    """C1: a backend restart forgets every witnessed start; no seat shows the restart time."""
+    before = SeatMemory()
+    look(before, "busy", 0)
+    assert look(before, "idle", 5).since == at(5)
+    for screen in ("idle", "busy", "dialog_permission"):
+        assert look(SeatMemory(), screen, 9).since is None
+
+
+def test_background_command_keeps_its_process_start_on_first_look():
+    a = look(SeatMemory(), "idle", 0, table=procs(work=T0 + 5))
+    assert state(a) == ("working", "background", None) and a.since == w.iso(T0 + 5)
+
+
+def test_change_out_of_no_live_reading_is_not_witnessed():
+    mem = SeatMemory()
+    look(mem, "busy", 0)
+    assert look(mem, "idle", 5).since == at(5)
+    assert look(mem, "unknown", 10).state == "unconfirmed"
+    assert look(mem, "idle", 15).since is None  # it may have been idle all along
+
+
+def test_a_seat_seen_gone_then_relaunched_is_witnessed():
+    mem = SeatMemory()
+    gone = w.describe(SeatInput("claude-opus", True, None, procs(), "unknown"), mem, at(0))
+    assert gone.state == "not_running"
+    assert look(mem, "idle", 4).since == at(4)
 
 
 @pytest.mark.parametrize("provider", ["claude", "codex"])
