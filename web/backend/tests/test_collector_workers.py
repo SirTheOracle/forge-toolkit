@@ -220,3 +220,42 @@ def test_read_panes_contract_is_unchanged():
     import inspect
     assert list(inspect.signature(panes.read_panes).parameters) == ["cfg", "session_id"]
     assert "worker" not in inspect.getsource(panes)
+
+
+# ── cc-worker-idle-since R1: an inventory outage is not a witnessed period ──
+
+SCREENS = Path(__file__).parent / "fixtures" / "worker_screens" / "claude"
+
+
+def _slot(c, live, n, screens_by_label):
+    """One deterministic worker slot through the real plan/compute/publish path."""
+    at = f"2026-12-14T00:00:{n:02d}.000Z"
+    ok = screens_by_label is not None
+    rows = rows_for(live.session_id) if ok else None
+    plan = c._worker_plan([live], rows)
+    screens = {}
+    if ok:
+        for r in rows:
+            screens[r.pane_id] = (SCREENS / f"{screens_by_label.get(r.receipt, 'idle')}-2.1.346-1.txt").read_text()
+    computed = c._compute_workers(plan, ok, proc_table() if ok else None, screens, at)
+    c._publish_workers(computed, at)
+    block = computed[live.root + live.identity_version]
+    return {s.label: s for s in block[2]}
+
+
+def test_inventory_outage_drops_every_start_until_a_witnessed_change(checkout, root):
+    live = sess(root)
+    c = collector(checkout)
+    c._publish(Inventory(sessions=[live]))
+    _slot(c, live, 0, {"claude-opus": "busy", "claude-sonnet": "busy"})
+    seen = _slot(c, live, 2, {"claude-opus": "idle", "claude-sonnet": "busy"})
+    assert seen["claude-opus"].state == "idle" and seen["claude-opus"].since == "2026-12-14T00:00:02.000Z"
+    for n in (4, 6, 8):                                   # list-panes fails for several slots
+        out = _slot(c, live, n, None)
+        assert all(s.state == "unconfirmed" and s.since is None for s in out.values())
+    after = _slot(c, live, 10, {"claude-opus": "idle", "claude-sonnet": "idle"})
+    assert after["claude-opus"].state == "idle" and after["claude-opus"].since is None      # same state
+    assert after["claude-sonnet"].state == "idle" and after["claude-sonnet"].since is None  # changed unseen
+    later = _slot(c, live, 12, {"claude-opus": "idle", "claude-sonnet": "busy"})
+    assert later["claude-opus"].since is None
+    assert later["claude-sonnet"].state == "working" and later["claude-sonnet"].since == "2026-12-14T00:00:12.000Z"

@@ -422,6 +422,12 @@ def describe(seat: SeatInput, mem: SeatMemory, observed_at: str) -> WorkerActivi
     return out("unconfirmed", reason="screen_unreadable", line=LINES["screen_unreadable"])
 
 
+def forget_witness(mem: SeatMemory) -> None:
+    """A slot published as "No live reading" without describe() (the cycle's list-panes failed):
+    the seat may have changed state unseen, so its next state's start is not witnessed."""
+    mem.key, mem.first_obs, mem.last_state, mem.witnessed = None, None, "unconfirmed", False
+
+
 def unconfirmed_seat(label: str, pane: int, observed_at: str) -> WorkerActivity:
     """Row 1 for a seat of a session whose cycle `list-panes` failed this slot."""
     return WorkerActivity(pane=pane, label=label, agent=SEAT_PROVIDER.get(label, "unknown"),
