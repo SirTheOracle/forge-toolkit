@@ -82,6 +82,15 @@ def _continued(line):
     return bool(re.match(r'^[ │]+\S', line))
 
 
+def _is_border(line):
+    """True for a row drawn entirely in box-drawing characters: the
+    horizontal rule a real composer's border/footer chrome always is, and
+    an echoed line's own wrapped continuation text never is.
+    """
+    stripped = line.strip()
+    return bool(stripped) and not stripped.translate(BOX).strip()
+
+
 def _menu_run(matches, lines, first, stops):
     """Walk a consecutive option run, allowing at most three wrapped rows per gap."""
     options = [first]
@@ -194,11 +203,14 @@ def _family(lines, width, table, redact):
         return Verdict('busy')
     # A composer match only means the pane is idle when it sits at the true bottom
     # of the buffer (nothing after it, or immediately followed by its own border/
-    # footer chrome). An echoed prior-turn line uses the same cursor glyph but is
-    # always followed by a blank line before whatever comes next, so it must not
-    # stand in for a live composer when something else occupies the real bottom.
+    # footer chrome — every real capture draws that chrome as a row of
+    # box-drawing characters with zero gap below the composer). An echoed
+    # prior-turn line uses the same cursor glyph but, when it wraps, its own
+    # continuation row is ordinary prose glued below it with the same zero
+    # gap — non-blank just like real chrome, but never built from box-drawing
+    # characters — so a border check, not a blankness check, must gate this.
     bottom = len(lines) - 1
-    if any(idx == bottom or lines[idx + 1].strip() for idx in composing.intersection(tail8)):
+    if any(idx == bottom or _is_border(lines[idx + 1]) for idx in composing.intersection(tail8)):
         return Verdict('idle')
     return _other(lines, 'unknown', width, redact)
 

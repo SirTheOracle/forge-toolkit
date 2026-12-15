@@ -111,6 +111,35 @@ class TestDetector(unittest.TestCase):
                 legit = f'{cursor} prior turn\n\nresponse\n\n{cursor} \n{"─" * 20}\n footer'
                 self.assertEqual(self.screen(legit, family).state, 'idle')
 
+    def test_wrapped_echoed_prior_turn_does_not_mask_a_later_dialog(self):
+        # F-006 regression: the F-001 fix only treated a composer match as idle
+        # when the row right below it was non-blank, reasoning that only real
+        # border/footer chrome sits there with no blank gap. An echoed prior-turn
+        # line long enough to wrap is just as non-blank on its own continuation
+        # row — ordinary prose glued below the glyph row with the same zero gap —
+        # so that heuristic alone reopened the identical false-negative via a
+        # different, equally ordinary precondition (any message long enough to
+        # wrap at the pane's width). This is boundary-sensitive by nature (per
+        # F-001 and F-006 both), so it's parametrized over how many continuation
+        # rows the wrap produces and how sparse the trailing dialog is.
+        for family, cursor in [('claude', '❯'), ('codex', '›')]:
+            for continuations in (1, 2, 3):
+                for dialog_lines in (1, 2):
+                    with self.subTest(family=family, continuations=continuations,
+                                       dialog_lines=dialog_lines):
+                        echo = [f'{cursor} prior turn start, wrapped across rows']
+                        echo += [f'continuation row {i} of the same echoed prose'
+                                 for i in range(continuations)]
+                        dialog = [f'unrecognised dialog line {i}' for i in range(dialog_lines)]
+                        buggy = '\n'.join(echo) + '\n\nresponse\n\n' + '\n'.join(dialog)
+                        self.assertEqual(self.screen(buggy, family).state, 'unknown')
+            with self.subTest(family=family, control='unwrapped-composer-still-idle'):
+                # Control: the original, unwrapped F-001 scenario (single-row echo,
+                # real border/footer chrome right after a genuine idle composer)
+                # is untouched by this stricter check.
+                legit = f'{cursor} prior turn\n\nresponse\n\n{cursor} \n{"─" * 20}\n footer'
+                self.assertEqual(self.screen(legit, family).state, 'idle')
+
     def test_unstamped_precedence_and_work_marker(self):
         text = '✻ Working… (12s)\nSelect a model\n  1. First\n› 2. Second'
         self.assertEqual(self.screen(text, None).state, 'prompt')
