@@ -430,5 +430,23 @@
     "expect": "idle",
     "persistent_row": false,
     "synthetic": false
+  },
+  {
+    "file": "codex-idle-0177-warning-w120.txt",
+    "family": "codex",
+    "height": 40,
+    "width": 120,
+    "expect": "idle",
+    "persistent_row": false,
+    "synthetic": false
+  },
+  {
+    "file": "codex-idle-0177-warning-postturn-w60.txt",
+    "family": "codex",
+    "height": 40,
+    "width": 60,
+    "expect": "idle",
+    "persistent_row": false,
+    "synthetic": false
   }
 ]

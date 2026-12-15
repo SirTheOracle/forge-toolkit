@@ -144,7 +144,10 @@ class TestDetector(unittest.TestCase):
         # ppv-idle-codex-false-positive: Codex 0.177 puts a blank row, a plain-text
         # status line and the "? for shortcuts" footer under the idle composer, with
         # no box-drawing border. Real captures from idle forgeB panes must be idle.
-        for name in ('codex-idle-0177-p3.txt', 'codex-idle-0177-p4.txt'):
+        # A freshly launched forge pane also ends the footer with a startup-warning hint.
+        for name in ('codex-idle-0177-p3.txt', 'codex-idle-0177-p4.txt',
+                     'codex-idle-0177-warning-w120.txt',
+                     'codex-idle-0177-warning-postturn-w60.txt'):
             screen = (CORPUS / name).read_text()
             for height in (25, 40, 50):
                 with self.subTest(file=name, height=height):
@@ -164,11 +167,20 @@ class TestDetector(unittest.TestCase):
                 buggy = f'{cursor} prior turn\n\nresponse\n\n{footer}'
                 self.assertEqual(self.screen(buggy, family).state, 'unknown')
             with self.subTest(family=family, case='too-many-rows-before-footer'):
+                # Ends in the real footer, so only the 4-row cap can reject it.
                 buggy = (f'{cursor} prior turn\n\n' + '\n'.join(
-                    f'dialog row {i}' for i in range(5)) + '\n  ? for shortcuts')
+                    f'dialog row {i}' for i in range(5)) + '\n  ← for agents · ? for shortcuts')
                 self.assertEqual(self.screen(buggy, family).state, 'unknown')
             with self.subTest(family=family, case='synthetic-idle'):
                 self.assertEqual(self.screen(f'{cursor} Ask\n\n{footer}', family).state, 'idle')
+            with self.subTest(family=family, case='synthetic-idle-warning-suffix'):
+                warned = f'{footer}      ⚠ 2 warnings · f2 to view'
+                self.assertEqual(self.screen(f'{cursor} Ask\n\n{warned}', family).state, 'idle')
+            with self.subTest(family=family, case='footer-then-other-text'):
+                # Only the literal warning hint may follow the footer.
+                tailed = f'{footer}   Approve edit? (y/n)'
+                self.assertEqual(self.screen(f'{cursor} Ask\n\n{tailed}', family).state,
+                                 'unknown')
 
     def test_unstamped_precedence_and_work_marker(self):
         text = '✻ Working… (12s)\nSelect a model\n  1. First\n› 2. Second'

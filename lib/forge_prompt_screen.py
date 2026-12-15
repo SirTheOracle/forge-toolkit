@@ -22,8 +22,11 @@ BOX = str.maketrans('', '', ''.join(chr(code) for code in range(0x2500, 0x2580))
 WITHHELD = '(prompt text withheld: redaction rules unavailable)'
 PRIORITY = ('prompt', 'unnumbered', 'busy', 'idle', 'unknown')
 # The keyboard-hint footer that closes a CLI's idle composer chrome (Codex 0.177:
-# "← for agents · ? for shortcuts"). Matched on the buffer's last row only.
-FOOTER = re.compile(r'(?:^|·\s*)\?\s+for shortcuts\s*$')
+# "← for agents · ? for shortcuts"). Matched on the buffer's last row only. A freshly
+# launched pane appends "⚠ 1 warning · f2 to view" until its first /clear; only that
+# literal hint may follow, so arbitrary trailing text still fails the match.
+FOOTER = re.compile(
+    r'(?:^|·\s*)\?\s+for shortcuts(?:\s+⚠\s*\d+\s+warnings?\s+·\s+f2 to view)?\s*$')
 
 
 class Verdict(NamedTuple):
