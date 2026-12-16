@@ -39,6 +39,8 @@ test("a project is browsed to, started twice, resumed by name and removed withou
   await addFixtureProject(page);
   const project = page.getByRole("button", { name: "Show only fixture" });
   await expect(project).toHaveText(/fixture\s*0$/);
+  // cc-start-session-picker: a project with no worktrees has nothing to resume and says where to go.
+  await expect(launch.locator("p.spawn-status")).toHaveText("Nothing to resume in fixture. Start a new one below.", { timeout: 15_000 });
 
   // C3: two starts in one project -> two sessions, two worktrees, both under the project.
   await launch.getByRole("button", { name: "Start session", exact: true }).click();
@@ -66,6 +68,21 @@ test("a project is browsed to, started twice, resumed by name and removed withou
   await launch.getByRole("button", { name: "Start session", exact: true }).click();
   await expect(page.getByText("Session fixture-2 is already running; nothing was started.")).toBeVisible({ timeout: 15_000 });
   expect(sessions().length).toBe(before);
+
+  // cc-start-session-picker: end fixture-1 again. Without typing anything the dialog lists it (and
+  // not the running fixture-2), and one click resumes the same worktree.
+  alterFixture({ sessions: sessions().filter((s) => s.name !== "fixture-1") });
+  await expect(page.getByRole("button", { name: /^fixture-1 · / })).toHaveCount(0, { timeout: 15_000 });
+  const notRunning = launch.getByRole("list", { name: "Sessions not running in fixture" });
+  const resumeOne = notRunning.getByRole("button", { name: "Resume fixture-1", exact: true });
+  await expect(resumeOne).toBeVisible({ timeout: 15_000 });
+  await expect(notRunning.getByRole("button", { name: "Resume fixture-2", exact: true })).toHaveCount(0);
+  await expect(notRunning.getByText("fixture-2", { exact: true })).toHaveCount(0);
+  await resumeOne.click();
+  await expect(page.getByText(/^Resumed existing worktree .*\/\.forge-worktrees\/fixture-fixture-1 for session fixture-1\.$/)).toBeVisible({ timeout: 15_000 });
+  await expect(badge(page, "fixture-1")).toHaveText("fixture", { timeout: 15_000 });
+  expect(sessions().find((s) => s.name === "fixture-1")!.root).toBe(firstRoot);
+  await expect(resumeOne).toHaveCount(0, { timeout: 15_000 });                    // live again: no longer listed
 
   // C4: removal, confirmed by name, removes the entry only; its sessions move to No project.
   await page.getByRole("navigation", { name: "Projects" }).getByRole("button", { name: "Manage projects" }).click();

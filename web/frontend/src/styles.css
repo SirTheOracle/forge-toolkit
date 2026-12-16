@@ -149,15 +149,52 @@ svg.lucide.fi-project-icon { color: var(--project, var(--muted)); }
   color: var(--warn); background: var(--warnBg); overflow-wrap: anywhere; }
 .fi-recover { flex: none; display: flex; flex-wrap: wrap; gap: 6px; padding: 12px 16px 0; }
 
-/* the launch form, in the New session popover (D7) */
+/* the launch form, in the New session popover (D7). cc-start-session-picker: two choices for the
+ * chosen project, separated by a hairline: resume a not-running session, or start a new one. The one
+ * moment of colour is the not-running row answering the pointer or focus (accentBg, filled ring).
+ * Existing tokens only; no cards, shadows or motion. The primary is `.spawn-start` by CLASS (it was
+ * `.spawn > button`, which would also have caught the row Resume and Try again buttons). */
 .spawn-title { margin: 0 0 10px; font-size: var(--fs-14); font-weight: 700; }
 .spawn label { display: block; color: var(--muted); font-size: var(--fs-12); margin-bottom: 10px; }
 .spawn select, .spawn input { display: block; width: 100%; margin-top: 4px; min-height: 32px; background: var(--bg);
   border: 1px solid var(--line); border-radius: 5px; padding: 0 8px; }
-.spawn > button { min-height: var(--tap); padding: 0 18px; border: 0; border-radius: var(--r-10); background: var(--btn);
+.spawn-start { min-height: var(--tap); padding: 0 18px; border: 0; border-radius: var(--r-10); background: var(--btn);
   color: #ffffff; font-weight: 600; }
 .spawn .card { margin: 12px 0 0; }
 .spawn-none { margin: 0 0 10px; color: var(--muted); font-size: var(--fs-13); }
+.spawn-zone { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+.spawn-zone h3 { margin: 0 0 8px; font-size: var(--fs-13); font-weight: 600; color: var(--text); }
+.spawn-zone-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.spawn-count { color: var(--muted); font-size: var(--fs-12); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.spawn-status, .spawn-note { margin: 0 0 8px; color: var(--muted); font-size: var(--fs-13); }
+.spawn-status { display: flex; align-items: center; min-height: 44px; }
+.spawn-hint { margin: -4px 0 10px; color: var(--muted); font-size: var(--fs-12); }
+.spawn-problem { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 0 0 8px; font-size: var(--fs-13); }
+.spawn-problem > p { margin: 0; flex: 1 1 12em; }
+.spawn-callout { margin: 0 0 10px; padding: 8px 12px; border-left: 3px solid var(--warn); background: var(--warnBg);
+  font-size: var(--fs-13); overflow-wrap: anywhere; }
+.spawn-list { display: grid; gap: 2px; margin: 0 0 8px; padding: 0; list-style: none; max-height: min(40vh, 320px); overflow-y: auto; }
+.spawn-list :focus-visible { outline-offset: -2px; }
+.spawn-row { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto; column-gap: 8px; row-gap: 2px; align-items: center;
+  min-height: 44px; padding: 6px 8px; border-radius: var(--r-8); scroll-margin: 4px; }
+.spawn-ring { grid-column: 1; grid-row: 1; width: 6px; height: 6px; border: 1.5px solid var(--muted); border-radius: 50%;
+  background: transparent; }
+.spawn-row[data-status="dormant"]:is(:hover, :focus-within) { background: var(--accentBg); }
+.spawn-row[data-status="dormant"]:is(:hover, :focus-within) .spawn-ring { border-color: var(--accent); background: var(--accent); }
+.spawn-row[data-status="not_resumable"] .spawn-ring { border-style: dashed; }
+.spawn-name { grid-column: 2; grid-row: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: var(--fs-13); font-weight: 600; color: var(--text); }
+.spawn-row > :is(.spawn-resume, .spawn-cant) { grid-column: 3; grid-row: 1 / span 2; }
+.spawn-cant { color: var(--muted); font-size: var(--fs-12); white-space: nowrap; }
+.spawn-meta { grid-column: 2; grid-row: 2; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 8px; min-width: 0;
+  color: var(--muted); font-size: var(--fs-12); }
+.spawn-branch { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.spawn-time { margin-left: auto; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.spawn-reason { grid-column: 2 / span 2; grid-row: 3; color: var(--muted); font-size: var(--fs-12); }
+@media (max-width: 520px) {
+  .spawn-meta { flex-direction: column; }
+  .spawn-time { margin-left: 0; }
+}
 
 /* ── session pane: header, activity banner, Context used, conversation or Details, docked composer ── */
 /* The conversation row (3) gives up space under pressure before anything else does, but it is
