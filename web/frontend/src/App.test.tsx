@@ -3,11 +3,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, it, expect, vi } from "vitest";
 import App from "./App";
 import * as api from "./api";
-import type { FleetSnapshot, SessionDetailView, OperationReceipt } from "./types";
+import type { DormantSession, DormantSessions, FleetSnapshot, SessionDetailView, OperationReceipt } from "./types";
 import { orchestrator } from "./test-fixtures";
 vi.mock("./api", async () => {
   const actual=await vi.importActual<typeof api>("./api");
-  return {...actual,getFleet:vi.fn(),getSession:vi.fn(),getOperation:vi.fn(),postAction:vi.fn(),postSpawn:vi.fn(),getTranscript:vi.fn()};
+  return {...actual,getFleet:vi.fn(),getSession:vi.fn(),getOperation:vi.fn(),postAction:vi.fn(),postSpawn:vi.fn(),getTranscript:vi.fn(),getDormantSessions:vi.fn()};
 });
 const PID="p-aaaaaaaaaaaa";
 const stage={session_pending_stage:null,session_pending_source:"",current_pending:null,concurrent_pending:[],parked:[],running:false,running_evidence:"",active_pipeline:"alpha",last_stage_completed:null,last_stage_status:null,last_worker:null,next_stage_intent:"qa",context_updated_at:null,board_stages:[],ambiguous:false,ambiguity_detail:"",status_excerpt:"context only status"};
@@ -28,7 +28,13 @@ beforeEach(()=>{
  vi.mocked(api.getFleet).mockResolvedValue(fleet());vi.mocked(api.getSession).mockImplementation(async key=>detail(key));
  vi.mocked(api.postAction).mockResolvedValue(receipt());vi.mocked(api.getOperation).mockResolvedValue(receipt("exited"));
  vi.mocked(api.getTranscript).mockResolvedValue({messages:[],has_older:false,older_cursor:null,coverage:"complete",coverage_note:"",transcript_revision:"r"});
+ vi.mocked(api.getDormantSessions).mockImplementation(async id=>dormantList([],id));
 });
+/** cc-start-session-picker: the dormant-sessions answer for a project. */
+function dormantList(items: DormantSession[], project_id=PID, over: Partial<DormantSessions> = {}): DormantSessions {
+ return {project_id,state:"ok",detail:"",items,inventory_revision:3,...over};
+}
+const drow=(name:string, over: Partial<DormantSession> = {}): DormantSession=>({name,branch:"forge/"+name,last_activity:null,status:"dormant",reason:null,...over});
 it("shows the brand mark beside the product name as decoration, and the name stays the text (command-center-logo)",async()=>{
  mount();const name=await screen.findByText("Forge Command Center");
  expect(name).toHaveClass("fi-brand");expect(name).toHaveTextContent(/^Forge Command Center$/);
@@ -692,4 +698,154 @@ it("a fleet poll alone moves a worker seat (cc-worker-live-activity): the detail
  await within(row).findByText("Working",{},{timeout:3000});
  expect(vi.mocked(api.getSession).mock.results.every(r=>(r.value as Promise<SessionDetailView>)!==undefined)).toBe(true);
  for (const call of await Promise.all(vi.mocked(api.getSession).mock.results.map(r=>r.value as Promise<SessionDetailView>))) expect(call.workers).toBeUndefined();
+});
+
+// ── cc-start-session-picker: the dialog lists the chosen project's not-running sessions ────────
+it("opening New session fetches the chosen project's not-running sessions, and only then",async()=>{
+ vi.mocked(api.getDormantSessions).mockResolvedValue(dormantList([drow("old-1")]));
+ mount();await screen.findByRole("button",{name:/^a · /});
+ await new Promise(r=>setTimeout(r,50));
+ expect(api.getDormantSessions).not.toHaveBeenCalled();                              // closed: no fetch
+ await openSpawn();
+ expect(await screen.findByRole("button",{name:"Resume old-1"})).toBeEnabled();
+ expect(api.getDormantSessions).toHaveBeenCalledWith(PID);
+});
+it("never fetches the list for an unlaunchable project",async()=>{
+ const f=fleet();f.projects.items=[{...f.projects.items[0]!,launchable:false,launch_blocker:"directory missing"}];vi.mocked(api.getFleet).mockResolvedValue(f);
+ mount();await screen.findByRole("button",{name:/^a · /});await openSpawn();
+ expect(await screen.findByText("demo can't start sessions: its folder is missing.")).toBeInTheDocument();
+ await new Promise(r=>setTimeout(r,50));
+ expect(api.getDormantSessions).not.toHaveBeenCalled();
+});
+it("Resume refreshes the list, then posts the unchanged spawn body with the row's name and a fresh request id",async()=>{
+ vi.mocked(api.getDormantSessions).mockResolvedValue(dormantList([drow("old-1")]));
+ vi.mocked(api.postSpawn).mockResolvedValue({...receipt(),action:"spawn",session_key:null});
+ vi.mocked(api.getOperation).mockResolvedValue(launched("spawned",{summary:"Resumed existing worktree /project/w for session old-1."},{launch_session:"old-1",worktree_resumed:true}));
+ mount();await screen.findByRole("button",{name:/^a · /});await openSpawn();
+ fireEvent.click(await screen.findByRole("button",{name:"Resume old-1"}));
+ await waitFor(()=>expect(api.postSpawn).toHaveBeenCalledTimes(1));
+ const callsAtPost=vi.mocked(api.getDormantSessions).mock.calls.length;
+ expect(callsAtPost).toBeGreaterThanOrEqual(2);                                      // refreshed before sending
+ const body=vi.mocked(api.postSpawn).mock.calls[0]![0];
+ expect(body).toEqual({request_id:expect.stringMatching(/^[0-9a-f-]{36}$/),revision:1,expected_server_instance:"instance",project_id:PID,name:"old-1"});
+ await screen.findByText("Resumed existing worktree /project/w for session old-1.");
+ expect(screen.queryByText(/could not be resumed/)).toBeNull();
+ await waitFor(()=>expect(screen.getByRole("button",{name:"Start session"})).toBeEnabled());
+ fireEvent.click(screen.getByRole("button",{name:"Start session"}));
+ await waitFor(()=>expect(api.postSpawn).toHaveBeenCalledTimes(2));
+ expect(vi.mocked(api.postSpawn).mock.calls[1]![0].request_id).not.toBe(body.request_id);
+ expect(vi.mocked(api.postSpawn).mock.calls[1]![0]).not.toHaveProperty("name");
+});
+it("a Resume whose row vanished on the refresh sends nothing and says the list was refreshed",async()=>{
+ vi.mocked(api.getDormantSessions).mockResolvedValueOnce(dormantList([drow("old-1")])).mockResolvedValue(dormantList([]));
+ mount();await screen.findByRole("button",{name:/^a · /});await openSpawn();
+ fireEvent.click(await screen.findByRole("button",{name:"Resume old-1"}));
+ expect(await screen.findByText("old-1 can no longer be resumed. The list has been refreshed.")).toBeInTheDocument();
+ expect(api.postSpawn).not.toHaveBeenCalled();
+ expect(screen.getByText("Nothing to resume in demo. Start a new one below.",{selector:"p.spawn-status"})).toBeInTheDocument();
+});
+it("a failed refresh before Resume sends nothing and shows the list error",async()=>{
+ vi.mocked(api.getDormantSessions).mockResolvedValueOnce(dormantList([drow("old-1")]))
+   .mockRejectedValue(new api.ApiProblem(409,{code:"project_store_unavailable",detail:"The project list can't be read right now.",revision:null,current_object_key:null}));
+ mount();await screen.findByRole("button",{name:/^a · /});await openSpawn();
+ fireEvent.click(await screen.findByRole("button",{name:"Resume old-1"}));
+ expect(await screen.findByText("Couldn't load this project's sessions. The project list can't be read right now.")).toBeInTheDocument();
+ expect(api.postSpawn).not.toHaveBeenCalled();
+});
+it("hides a dormant row whose name is live in the fleet, but never a not_resumable row",async()=>{
+ vi.mocked(api.getDormantSessions).mockResolvedValue(dormantList([drow("a"),drow("b",{status:"not_resumable",reason:"name_in_use"}),drow("old-1")]));
+ mount();await screen.findByRole("button",{name:/^a · /});await openSpawn();
+ await screen.findByRole("button",{name:"Resume old-1"});
+ expect(screen.queryByRole("button",{name:"Resume a"})).toBeNull();
+ expect(screen.getByText("A running session is already named b.")).toBeInTheDocument();
+ expect(within(screen.getByRole("list",{name:"Sessions not running in demo"})).getAllByRole("listitem")).toHaveLength(2);
+});
+it("switching project while a list is in flight never renders the old project's rows",async()=>{
+ const f=fleet();f.projects.items=[...f.projects.items,{id:"p-bbbbbbbbbbbb",name:"other",directory:"/other",origin:"user",members:[],launchable:true,launch_blocker:""}];
+ vi.mocked(api.getFleet).mockResolvedValue(f);
+ let releaseOld:(v:DormantSessions)=>void=()=>undefined;
+ vi.mocked(api.getDormantSessions).mockImplementation(id=>id===PID
+   ? new Promise<DormantSessions>(r=>{releaseOld=r;}) : Promise.resolve(dormantList([drow("other-1")],id)));
+ mount();await screen.findByRole("button",{name:/^a · /});await openSpawn();
+ await waitFor(()=>expect(api.getDormantSessions).toHaveBeenCalledWith(PID));
+ fireEvent.change(screen.getByLabelText("Spawn project"),{target:{value:"p-bbbbbbbbbbbb"}});
+ await screen.findByRole("button",{name:"Resume other-1"});
+ releaseOld(dormantList([drow("stale-1")],PID));
+ await new Promise(r=>setTimeout(r,50));
+ expect(screen.queryByRole("button",{name:"Resume stale-1"})).toBeNull();
+ expect(screen.getByRole("button",{name:"Resume other-1"})).toBeInTheDocument();
+});
+it("a project repointed under the same id refetches its list",async()=>{
+ vi.mocked(api.getDormantSessions).mockResolvedValue(dormantList([drow("before-1")]));
+ mount();await screen.findByRole("button",{name:/^a · /});await openSpawn();
+ await screen.findByRole("button",{name:"Resume before-1"});
+ const moved=fleet();moved.projects.items=[{...moved.projects.items[0]!,directory:"/moved"}];
+ vi.mocked(api.getDormantSessions).mockResolvedValue(dormantList([drow("after-1")]));
+ vi.mocked(api.getFleet).mockResolvedValue(moved);
+ expect(await screen.findByRole("button",{name:"Resume after-1"},{timeout:3000})).toBeInTheDocument();
+});
+it("a fleet tmux_state change refetches the list, and an unavailable fleet pauses Resume and Start",async()=>{
+ vi.mocked(api.getDormantSessions).mockResolvedValue(dormantList([drow("old-1")]));
+ mount();await screen.findByRole("button",{name:/^a · /});await openSpawn();
+ await screen.findByRole("button",{name:"Resume old-1"});
+ const before=vi.mocked(api.getDormantSessions).mock.calls.length;
+ const down=fleet();down.tmux_state="unavailable";vi.mocked(api.getFleet).mockResolvedValue(down);
+ await waitFor(()=>expect(vi.mocked(api.getDormantSessions).mock.calls.length).toBeGreaterThan(before),{timeout:3000});
+ await waitFor(()=>expect(screen.getByRole("button",{name:"Resume old-1"})).toBeDisabled());
+ expect(screen.getByRole("button",{name:"Start session"})).toBeDisabled();
+ expect(screen.getByText("Can't tell which sessions are running right now, so resuming is paused.",{selector:"p.spawn-status"})).toBeInTheDocument();
+ const during=vi.mocked(api.getDormantSessions).mock.calls.length;
+ vi.mocked(api.getFleet).mockResolvedValue(fleet());
+ await waitFor(()=>expect(vi.mocked(api.getDormantSessions).mock.calls.length).toBeGreaterThan(during),{timeout:3000});
+ await waitFor(()=>expect(screen.getByRole("button",{name:"Resume old-1"})).toBeEnabled());
+},15_000);
+it("a spawn receipt refetches the list",async()=>{
+ vi.mocked(api.postSpawn).mockResolvedValue({...receipt(),action:"spawn",session_key:null});
+ vi.mocked(api.getOperation).mockResolvedValue(launched("spawned"));
+ mount();await screen.findByRole("button",{name:/^a · /});await openSpawn();
+ await waitFor(()=>expect(api.getDormantSessions).toHaveBeenCalled());
+ const before=vi.mocked(api.getDormantSessions).mock.calls.length;
+ fireEvent.click(screen.getByRole("button",{name:"Start session"}));
+ await screen.findByText("Started a in a new worktree at /project.");
+ await waitFor(()=>expect(vi.mocked(api.getDormantSessions).mock.calls.length).toBeGreaterThan(before));
+});
+it("a lost Resume response renders the error and Reconcile same request in the rewritten form, replays the exact body, and the outcome refetches the list",async()=>{
+ vi.mocked(api.getDormantSessions).mockResolvedValue(dormantList([drow("old-1")]));
+ vi.mocked(api.postSpawn).mockRejectedValueOnce(new TypeError("network")).mockResolvedValue({...receipt(),action:"spawn",session_key:null});
+ vi.mocked(api.getOperation).mockResolvedValue(launched("spawned",{summary:"Resumed existing worktree /project/w for session old-1."},{launch_session:"old-1",worktree_resumed:true}));
+ mount();await screen.findByRole("button",{name:/^a · /});await openSpawn();
+ fireEvent.click(await screen.findByRole("button",{name:"Resume old-1"}));
+ const dialog=screen.getByRole("dialog",{name:"Start a new session"});
+ expect(await within(dialog).findByRole("alert")).toHaveTextContent("Response lost; reconcile this exact request before another action.");
+ const before=vi.mocked(api.getDormantSessions).mock.calls.length;
+ fireEvent.click(within(dialog).getByRole("button",{name:"Reconcile same request"}));
+ await waitFor(()=>expect(api.postSpawn).toHaveBeenCalledTimes(2));
+ expect(vi.mocked(api.postSpawn).mock.calls[1]).toEqual(vi.mocked(api.postSpawn).mock.calls[0]);
+ expect(vi.mocked(api.postSpawn).mock.calls[0]![0]).toMatchObject({project_id:PID,name:"old-1"});
+ await within(dialog).findByText("Resumed existing worktree /project/w for session old-1.");
+ await waitFor(()=>expect(vi.mocked(api.getDormantSessions).mock.calls.length).toBeGreaterThan(before));
+});
+it("a Resume that the launch had to start fresh says so above the backend sentence",async()=>{
+ vi.mocked(api.getDormantSessions).mockResolvedValue(dormantList([drow("old-1")]));
+ vi.mocked(api.postSpawn).mockResolvedValue({...receipt(),action:"spawn",session_key:null});
+ vi.mocked(api.getOperation).mockResolvedValue(launched("spawned",{summary:"Started old-1 in a new worktree at /project/w."},{launch_session:"old-1",worktree_resumed:false}));
+ mount();await screen.findByRole("button",{name:/^a · /});await openSpawn();
+ fireEvent.click(await screen.findByRole("button",{name:"Resume old-1"}));
+ const notice=await screen.findByText("old-1 could not be resumed, so a new session was started under that name.");
+ const sentence=screen.getByText("Started old-1 in a new worktree at /project/w.");
+ expect(notice.compareDocumentPosition(sentence) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+it("a typed start that created a new worktree shows no resume notice",async()=>{
+ vi.mocked(api.postSpawn).mockResolvedValue({...receipt(),action:"spawn",session_key:null});
+ vi.mocked(api.getOperation).mockResolvedValue(launched("spawned",{summary:"Started typed in a new worktree at /project/w."},{launch_session:"typed",worktree_resumed:false}));
+ mount();await screen.findByRole("button",{name:/^a · /});await openSpawn();
+ fireEvent.change(screen.getByLabelText("Spawn name"),{target:{value:"typed"}});fireEvent.click(screen.getByRole("button",{name:"Start session"}));
+ await screen.findByText("Started typed in a new worktree at /project/w.");
+ expect(screen.queryByText(/could not be resumed/)).toBeNull();
+});
+it("Escape closes New session and returns focus to its button",async()=>{
+ mount();await screen.findByRole("button",{name:/^a · /});await openSpawn();
+ fireEvent.keyDown(screen.getByLabelText("Spawn name"),{key:"Escape"});
+ await waitFor(()=>expect(screen.queryByRole("dialog",{name:"Start a new session"})).toBeNull());
+ expect(screen.getByRole("button",{name:"New session"})).toHaveFocus();
 });
