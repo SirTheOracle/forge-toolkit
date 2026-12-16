@@ -22,6 +22,14 @@ class Routes(unittest.TestCase):
         temp = tempfile.TemporaryDirectory(prefix="forge-p5-")
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
+        self.tmux_stub = self.root / "tmux"
+        self.tmux_stub.write_text(
+            "#!/bin/bash\n"
+            '[ "$*" = "show-environment -t =fixture FORGE_WORKERS" ] || exit 2\n'
+            'echo "unknown variable: FORGE_WORKERS" >&2\n'
+            "exit 1\n"
+        )
+        self.tmux_stub.chmod(0o755)
 
     def history(self, rows):
         path = self.root / ".dev/proposals/sample/forge-log.yml"
@@ -33,8 +41,10 @@ class Routes(unittest.TestCase):
         return dict(to=to, stage=stage, timestamp=timestamp, response=response)
 
     def cli(self, *args, rollout="contain"):
+        env = {**os.environ, "FORGE_CODEX_ROLLOUT": rollout}
+        env.pop("TMUX_PANE", None)
         return subprocess.run([str(TREE / "bin/forge"), "route", "--root", str(self.root), *args],
-                              env={**os.environ, "FORGE_CODEX_ROLLOUT": rollout}, text=True, capture_output=True)
+                              env=env, text=True, capture_output=True)
 
     def test_build_and_fix_routes_are_host_independent(self):
         expected = {s: "claude-opus" for s in FIX}
@@ -210,7 +220,10 @@ class Routes(unittest.TestCase):
         source = (TREE / "bin/forge-bridge").read_text()
         body = re.search(r"^" + name + r"\(\).*?^\}", source, re.M | re.S)[0]
         stubs = '''
-require_identity() { :; }
+require_identity() {
+    SESSION=fixture
+    _FORGE_ID_ROSTER=claude-opus,claude-sonnet,codex-a,codex-b
+}
 _require_root_cwd() { :; }
 _orchestrator_admission() { :; }
 canonical_pane_name() { printf '%s' "$1"; }
@@ -231,6 +244,7 @@ _initiative_scaffold() { :; }
 _initiative_plan_check() { return 0; }
 '''
         env = {**os.environ, "ROOT": str(self.root), "FORGE_FORGE_BIN": str(TREE / "bin/forge"),
+               "FORGE_TMUX_BIN": str(self.tmux_stub),
                "FORGE_PROMPTS_DIR": str(TREE / "prompts"), "FORGE_CODEX_ROLLOUT": "contain",
                "FORGE_INFRA_GUARD_MODE": "enforce", "FORGE_ASSETS_REQUIRED": "0", **overrides}
         return subprocess.run(["bash", "-c", body + '\n' + stubs + setup + '\n' + invocation],

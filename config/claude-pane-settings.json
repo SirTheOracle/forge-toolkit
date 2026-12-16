@@ -1,0 +1,22 @@
+{
+  "statusLine": {
+    "type": "command",
+    "command": "\"$HOME/.config/forge/claude-statusline.sh\"",
+    "padding": 0
+  },
+  "env": {
+    "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "1"
+  },
+  "permissions": {
+    "allow": [
+      "Bash(forge *)",
+      "Bash(forge-bridge *)",
+      "Bash(~/bin/forge *)",
+      "Bash(~/bin/forge-bridge *)",
+      "Bash(FORGE_*=* forge *)",
+      "Bash(FORGE_*=* forge-bridge *)",
+      "Bash(FORGE_*=* ~/bin/forge *)",
+      "Bash(FORGE_*=* ~/bin/forge-bridge *)"
+    ]
+  }
+}

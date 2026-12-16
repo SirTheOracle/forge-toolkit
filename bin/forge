@@ -2422,6 +2422,10 @@ print(json.dumps(cmd) if sys.argv[2] == "json" else "\n".join(cmd))
 PY
 }
 
+_spawn_claude_only_unsupported() {
+    printf 'forge: spawn: CLAUDE_ONLY_UNSUPPORTED qualified root %s; start without the Codex orchestrator registration or install Codex\n' "$1" >&2
+}
+
 # ── spawn (mini-spec 5) — ensure-semantics 5-pane session for a root ──────────
 # Positional NAME overrides the derived session name; identity is session_path,
 # the name is cosmetic. Substrate first (detached, session-wide -e stamps); tmux's
@@ -2453,13 +2457,24 @@ cmd_spawn() {
     if [ -z "$root" ]; then root="$(pwd -P)"; fi
     root="$(cd "$root" 2>/dev/null && pwd -P)" || die "spawn: no such root '$root'"
 
-    local host_backend="$(_toolkit_root)/bin/forge-orchestrator-host" host_mode="legacy"
+    local toolkit host_backend host_mode="legacy" install_mode
+    toolkit="$(_toolkit_root)"
+    host_backend="$toolkit/bin/forge-orchestrator-host"
+    install_mode="$(python3 "$toolkit/lib/forge_panes.py" install-mode)" || return $?
+    if [ "$install_mode" = claude-only ] && [ "$orchestrator" = codex ]; then
+        _spawn_claude_only_unsupported "$root"
+        return 3
+    fi
     if [ "${orchestrator:-}" = codex ] || git -C "$root" rev-parse --git-dir >/dev/null 2>&1; then
         local -a provider_request=()
         [ "$orchestrator_explicit" = 0 ] || provider_request=(--provider "$orchestrator")
         host_mode="$(/usr/bin/python3 -I "$host_backend" route --root "$root" ${provider_request[@]+"${provider_request[@]}"})" || return $?
     fi
     if [ "$host_mode" = qualified ]; then
+        if [ "$install_mode" = claude-only ]; then
+            _spawn_claude_only_unsupported "$root"
+            return 3
+        fi
         [ "$no_populate" = false ] || die "spawn: qualified launches cannot skip population/observation"
         billing_preflight "$root" "$allow" || return $?
         if [ -z "$name" ]; then name="forge-$(registry_alias_for "$root")-$(basename "$root")"; fi
@@ -2676,15 +2691,25 @@ _spawn_ready_reconcile() {
 # (FORGE_ROLE= prefixes on panes 0-2) for a session `forge spawn` created, plain form (no prefix;
 # forge-start HC4/HC5 keep plain sessions stamp-free) for a plain `forge-start` session. Codex
 # lines carry the physical Git root, as forge-start's $PHYSICAL_ROOT does.
-_relaunch_line() {   # _relaunch_line <pane> <physical-root> <session> <populate:0|1>
-    local rp0="" rpw=""
+_session_workers() {
+    FORGE_TMUX_BIN="$FORGE_TMUX_BIN" python3 "$(_toolkit_root)/lib/forge_panes.py" roster "$1"
+}
+
+_relaunch_line() {   # _relaunch_line <pane> <physical-root> <session> <populate:0|1> <worker-roster>
+    local rp0="" rpw="" settings=""
     if [ "${4:-0}" = 1 ]; then rp0="FORGE_ROLE=orchestrator "; rpw="FORGE_ROLE=worker "; fi
+    if [ "$1" -le 2 ]; then settings="$(python3 "$(_toolkit_root)/lib/forge_panes.py" settings-arg)" || return $?; fi
     case "$1" in
-        0) printf '%s\n' "${rp0}claude --model claude-opus-5-5" ;;
-        1) printf '%s\n' "${rpw}claude --model claude-opus-5-5 --permission-mode acceptEdits" ;;
-        2) printf '%s\n' "${rpw}claude --model claude-sonnet-5 --permission-mode acceptEdits" ;;
-        3) printf '%s\n' "forge codex-launch --root '$2' --session '$3' --pane 3 --effort high" ;;
-        4) printf '%s\n' "forge codex-launch --root '$2' --session '$3' --pane 4 --effort medium" ;;
+        0) printf '%s\n' "${rp0}claude --model claude-opus-5-5${settings}" ;;
+        1) printf '%s\n' "${rpw}claude --model claude-opus-5-5 --permission-mode acceptEdits${settings}" ;;
+        2) printf '%s\n' "${rpw}claude --model claude-sonnet-5 --permission-mode acceptEdits${settings}" ;;
+        3|4)
+            local worker=codex-a effort=high
+            if [ "$1" = 4 ]; then worker=codex-b; effort=medium; fi
+            case ",$5," in
+                *",$worker,"*) printf '%s\n' "forge codex-launch --root '$2' --session '$3' --pane $1 --effort $effort" ;;
+                *) printf '%s\n' "forge seat-absent $worker" ;;
+            esac ;;
         *) return 1 ;;
     esac
 }
@@ -2702,7 +2727,7 @@ _relaunch_line() {   # _relaunch_line <pane> <physical-root> <session> <populate
 # from any shell, seat or orchestrator.
 cmd_pane_relaunch() {
     local session="" pane="" print_only=0 root="" phys="" line="" provider="" populate=0 initiative="" reasons=""
-    local orch_idx=0
+    local orch_idx=0 workers
     while [ $# -gt 0 ]; do case "$1" in
         --session) [ $# -ge 2 ] || die "pane-relaunch: --session requires a value"; session="$2"; shift 2 ;;
         --pane) [ $# -ge 2 ] || die "pane-relaunch: --pane requires a value"; pane="$2"; shift 2 ;;
@@ -2720,7 +2745,8 @@ cmd_pane_relaunch() {
     # never piped into grep -q (pipefail + an early grep exit races the writer).
     initiative="$("$FORGE_TMUX_BIN" show-environment -t "$session" FORGE_INITIATIVE 2>/dev/null || true)"
     if [ -n "$(printf '%s\n' "$initiative" | sed -n 's/^FORGE_INITIATIVE=//p')" ]; then populate=1; fi
-    line="$(_relaunch_line "$pane" "$phys" "$session" "$populate")"
+    workers="$(_session_workers "$session")" || return $?
+    line="$(_relaunch_line "$pane" "$phys" "$session" "$populate" "$workers")" || return $?
     if [ "$print_only" = 1 ]; then printf '%s\n' "$line"; return 0; fi
     # Pane 0 is the orchestrator seat; a variable target, never a literal pane-0 target
     # (forge-bridge alias-self-test refuses raw pane targets in bin/forge).
@@ -2735,6 +2761,9 @@ cmd_pane_relaunch() {
         || die "pane-relaunch: REFUSED — pane $pane of $session has work in flight: $(printf '%s' "$reasons" | tr '\n' ';')"
     "$FORGE_TMUX_BIN" respawn-pane -k -t "$session:0.$pane" -c "$root" || die "pane-relaunch: respawn-pane failed for $session pane $pane"
     "$FORGE_TMUX_BIN" send-keys -t "$session:0.$pane" "$line" Enter || die "pane-relaunch: could not type the launch line into $session pane $pane"
+    if [[ "$line" == 'forge seat-absent '* ]]; then
+        "$FORGE_TMUX_BIN" set-option -p -t "$session:0.$pane" @forge-absent 1 || return $?
+    fi
     echo "RELAUNCHED @$session pane $pane: $line"
     local t="${FORGE_SPAWN_READY_TIMEOUT_S:-60}"
     case "$t" in ''|*[!0-9]*) t=60 ;; esac
@@ -3989,8 +4018,32 @@ cmd_codex_lane() {
 }
 
 cmd_route() {
-    local toolkit; toolkit="$(_toolkit_root)"
-    python3 "$toolkit/lib/forge_assets.py" select "$@"
+    local toolkit session="" workers worker
+    local -a args=()
+    toolkit="$(_toolkit_root)"
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --session) [ $# -ge 2 ] && [ -n "$2" ] || die "route: --session requires a value"; session="$2"; shift 2 ;;
+            --absent|--absent=*) die "route: absent workers come from the session roster" ;;
+            *) args+=("$1"); shift ;;
+        esac
+    done
+    if [ -n "$session" ]; then
+        workers="$(_session_workers "$session")" || return $?
+    else
+        workers="$(FORGE_TMUX_BIN="$FORGE_TMUX_BIN" python3 "$toolkit/lib/forge_panes.py" current-roster)" || return $?
+    fi
+    for worker in claude-opus claude-sonnet codex-a codex-b; do
+        case ",$workers," in *",$worker,"*) ;; *) args+=(--absent "$worker") ;; esac
+    done
+    python3 "$toolkit/lib/forge_assets.py" select ${args[@]+"${args[@]}"}
+}
+
+cmd_seat_absent() {
+    [ $# -eq 1 ] || die "seat-absent: expected codex-a or codex-b"
+    case "$1" in codex-a|codex-b) ;; *) die "seat-absent: expected codex-a or codex-b" ;; esac
+    printf "%s\n" "Codex is not in this session (Claude-only). See README 'Adding Codex later'."
+    while :; do sleep 86400; done
 }
 
 cmd_codex_doctor() {
@@ -4293,6 +4346,7 @@ PY
     parked)    shift; cmd_parked "$@" ;;
     panes-ready) shift; cmd_panes_ready "$@" ;;
     pane-relaunch) shift; cmd_pane_relaunch "$@" ;;
+    seat-absent) shift; cmd_seat_absent "$@" ;;
     cli-drift) shift; cmd_cli_drift "$@" ;;
     -h|--help|help) sed -n '2,62p' "$0" | sed 's/^# \{0,1\}//' ;;
     *) die "unknown verb '$1' (try: dispatch reply spawn ask asks preflight register worktree root-assets status board tasks gc recover end parked panes-ready pane-relaunch cli-drift codex-broker web-contract-version)" ;;

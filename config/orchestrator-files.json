@@ -80,6 +80,8 @@
     "commands/forge.md",
     "config/claude-cc-hooks.json",
     "config/claude-hooks.json",
+    "config/claude-pane-settings.json",
+    "config/claude-statusline.sh",
     "config/codex-cc-hooks.json",
     "config/codex-forge-runtime.json",
     "config/codex-forge.config.toml",
@@ -240,6 +242,7 @@
     "skills/forge-orchestrator/references/pr-review.md",
     "skills/forge-orchestrator/references/stall-detection.md",
     "skills/forge-orchestrator/references/technical.md",
-    "skills/forge-orchestrator/references/workflow-routes.md"
+    "skills/forge-orchestrator/references/workflow-routes.md",
+    "skills/proposal-reviewer/SKILL.md"
   ]
 }

@@ -26,9 +26,104 @@ class Assets(unittest.TestCase):
         for stage, route in assets.manifest()["stages"].items():
             for provider in route["providers"]:
                 root = TREE / ("skills" if provider == "claude" else "codex-skills")
-                selected = assets.route(stage, provider, skill_root=root)
+                absent = ("codex-a", "codex-b") if stage == "review" and provider == "claude" else ()
+                selected = assets.route(stage, provider, skill_root=root, absent=absent)
                 if route["skill"]:
                     self.assertEqual(selected, str(root / route["skill"] / "SKILL.md"))
+
+    def test_route_selection_and_admission_match_supported_rosters(self):
+        absence = ("codex-a", "codex-b")
+        for absent in ((), absence):
+            for stage in assets.manifest()["stages"]:
+                with self.subTest(absent=absent, stage=stage):
+                    if stage in ("proposal-lite", "coding-fix"):
+                        # Existing source templates do not advertise a capability for selection.
+                        with self.assertRaisesRegex(ValueError, "capability-unknown"):
+                            assets.select_route(stage, absent=absent)
+                        assets.route(stage, "claude-opus", absent=absent, skill_root=TREE / "skills")
+                        continue
+                    result = assets.select_route(stage, absent=absent, qa_worker="claude-sonnet")
+                    if stage == "proposal":
+                        self.assertEqual(result["status"], "local-prerequisites")
+                        continue
+                    self.assertEqual(result["status"], "selected")
+                    worker = result["selected_worker"]
+                    self.assertNotIn(worker, absent)
+                    for eligible in result["eligible_workers"]:
+                        root = TREE / ("skills" if eligible.startswith("claude") else "codex-skills")
+                        assets.route(stage, eligible, absent=absent, skill_root=root)
+                    for missing in absent:
+                        with self.assertRaises(assets.AbsentWorker):
+                            assets.route(stage, missing, absent=absent)
+        self.assertEqual(assets.select_route("implementation", absent=absence)["selected_worker"], "claude-opus")
+        self.assertEqual(assets.select_route("review")["selected_worker"], "codex-a")
+        self.assertEqual(assets.select_route("review", unavailable=("codex-a",))["status"], "wait")
+        self.assertEqual(assets.select_route("review", absent=absence)["selected_worker"], "claude-opus")
+        for target in ("worker", "assigned"):
+            denied = assets.select_route("review", absent=absence, **{target: "codex-a"})
+            self.assertEqual((denied["status"], denied["reason"]), ("refused", "worker-absent"))
+        with self.assertRaisesRegex(ValueError, "unsupported worker route"):
+            assets.route("review", "claude-opus", skill_root=TREE / "skills")
+
+    def test_roster_reads_exact_sessions_and_refuses_unreadable(self):
+        tmux = self.root / "tmux"
+        tmux.write_text('''#!/bin/bash
+[ "$1 $2 $4" = 'show-environment -t FORGE_WORKERS' ] || exit 77
+case "$3" in
+    =two) echo FORGE_WORKERS=claude-opus,claude-sonnet ;;
+    =four) echo FORGE_WORKERS=claude-opus,claude-sonnet,codex-a,codex-b ;;
+    =legacy) echo "unknown variable: FORGE_WORKERS" >&2; exit 1 ;;
+    =empty) echo FORGE_WORKERS= ;;
+    =duplicate) echo FORGE_WORKERS=claude-opus,claude-opus ;;
+    =unexpected) echo FORGE_WORKERS=claude-opus,cats ;;
+    *) echo "no server running" >&2; exit 1 ;;
+esac
+''')
+        tmux.chmod(0o755)
+        env = {**os.environ, "FORGE_TMUX_BIN": str(tmux), "FORGE_WORKERS": "codex-b"}
+        for session, expected in (("two", "claude-opus"), ("four", "codex-a"), ("legacy", "codex-a")):
+            result = subprocess.run([str(TREE / "bin/forge"), "route", "--session", session, "--stage", "review"],
+                                    env=env, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)["selected_worker"], expected)
+        for session in ("empty", "duplicate", "unexpected", "unreadable"):
+            result = subprocess.run([str(TREE / "bin/forge"), "route", "--session", session, "--stage", "review"],
+                                    env=env, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 3, result.stderr)
+            self.assertIn("ROSTER_INVALID " + session, result.stderr)
+
+    def test_review_hooks_leave_queue_and_skip_unrostered_reviewers(self):
+        home = self.root / "fresh home"
+        (home / "bin").mkdir(parents=True)
+        commands = home / "calls"
+        for binary in ("forge-bridge", "gh"):
+            path = home / "bin" / binary
+            path.write_text('#!/bin/bash\nprintf "%s\n" "$0 $*" >> "$CALLS"\nexit 99\n')
+            path.chmod(0o755)
+        tmux = home / "bin/tmux"
+        tmux.write_text('''#!/bin/bash
+case "$1" in
+    list-sessions) exit 0 ;;
+    display-message) echo two ;;
+    show-environment) [ "$3" = =two ] || exit 11; echo FORGE_WORKERS=claude-opus,claude-sonnet ;;
+    *) exit 12 ;;
+esac
+''')
+        tmux.chmod(0o755)
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        queued = self.root / ".dev/reviews/pending/one.review"
+        queued.parent.mkdir(parents=True)
+        queued.write_text('short: abc123\ncommitter_ident: "claude-opus"\n')
+        env = {**os.environ, "HOME": str(home), "PATH": str(home / "bin") + os.pathsep + os.environ["PATH"],
+               "TMUX_PANE": "%6", "FORGE_TMUX_BIN": str(tmux), "CALLS": str(commands)}
+        for hook, expected in (("forge-dispatch-review", "codex-a"), ("forge-dispatch-pr-review", "codex-b")):
+            result = subprocess.run([str(TREE / "bin" / hook)], cwd=self.root, env=env, text=True,
+                                    input='{"tool_input":{"command":"gh pr create --fill"}}', capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.splitlines(), [f"{hook}: reviewer {expected} absent from session roster; skipping"])
+        self.assertTrue(queued.is_file())
+        self.assertFalse(commands.exists())
+        self.assertFalse((self.root / ".dev/forge-tmp").exists())
 
     def test_unsupported_worker_never_borrows_other_provider_skill(self):
         for stage in ("fix-qa", "fix-plan", "fix-reproduce", "fix-investigate"):
@@ -140,6 +235,10 @@ _emit_event() { :; }
         for args in ((), (), ("--check-drift",)):
             result = self.install(*args)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        installed_skills = self.root / ".claude/skills"
+        self.assertEqual(assets.route("review", "claude-opus", skill_root=installed_skills,
+                                      absent=("codex-a", "codex-b")),
+                         str(installed_skills / "proposal-reviewer/SKILL.md"))
         claude = self.root / ".claude/skills/forge-coder/SKILL.md"
         codex = self.root / ".codex/skills/fix-coder/SKILL.md"
         digest = self.root / ".config/forge/digests/verify.txt"

@@ -1,7 +1,7 @@
 {
   "schema": "forge-orchestrator-assets/1",
   "providers": {
-    "claude": ["forge-orchestrator", "forge-coder", "forge-fix-runner", "fix-coder", "adversarial-proposal", "adversarial-lite", "adversarial-implementation", "adversarial-qa", "adversarial-verify", "docs-refresh", "command-center", "fix-reproducer", "adversarial-investigate", "adversarial-fix-plan", "fix-plan-reviewer", "adversarial-fix-qa"],
+    "claude": ["forge-orchestrator", "forge-coder", "forge-fix-runner", "fix-coder", "adversarial-proposal", "adversarial-lite", "adversarial-implementation", "adversarial-qa", "adversarial-verify", "docs-refresh", "proposal-reviewer", "command-center", "fix-reproducer", "adversarial-investigate", "adversarial-fix-plan", "fix-plan-reviewer", "adversarial-fix-qa"],
     "codex": ["forge-orchestrator", "forge-coder", "fix-coder", "adversarial-proposal", "adversarial-lite", "adversarial-implementation", "adversarial-qa", "adversarial-verify", "docs-refresh", "proposal-reviewer"]
   },
   "required": ["skills/forge-orchestrator/SKILL.md", "skills/forge-orchestrator/references/claude.md", "skills/forge-orchestrator/references/codex.md", "codex-skills/forge-orchestrator/SKILL.md", "agents/forge-orchestrator.md", "commands/forge.md", "commands/forge-orchestrator.md", "commands/forge-status.md", "lib/forge_orchestrator.py", "lib/forge_assets.py"],
@@ -10,7 +10,7 @@
   "stages": {
     "proposal": {"skill": "adversarial-proposal", "providers": ["claude", "codex"], "local": true, "artifacts": ["proposals/{slug}/final-plan.md"]},
     "proposal-lite": {"skill": "adversarial-lite", "providers": ["claude", "codex"], "artifacts": ["proposals/{slug}/final-plan.md"]},
-    "review": {"skill": "proposal-reviewer", "providers": ["codex"], "artifacts": ["proposals/{slug}/review-feedback.md"]},
+    "review": {"skill": "proposal-reviewer", "providers": ["codex", "claude"], "strict_provider_order": true, "artifacts": ["proposals/{slug}/review-feedback.md"]},
     "incorporate": {"skill": null, "providers": ["claude", "codex"], "artifacts": ["proposals/{slug}/incorporate-report.md", "proposals/{slug}/final-plan.md"]},
     "implementation": {"skill": "adversarial-implementation", "providers": ["claude", "codex"], "artifacts": ["proposals/{slug}/implementation.md"]},
     "impl-review": {"skill": null, "providers": ["claude", "codex"], "artifacts": ["proposals/{slug}/impl-review.md"]},

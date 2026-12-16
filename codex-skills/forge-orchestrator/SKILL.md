@@ -17,3 +17,6 @@ An app message that answers a question you raised: run forge asks close <id> --d
 Reload both files with native file-read tools after reinvocation, compaction,
 resume and restart. Preserve session ownership and pending callback identity.
 Use native isolated children, not shell-launched providers or parent execution.
+
+In a Claude-only session the roster has no Codex workers. Both `review`
+and `implementation` select `claude-opus`. Never wait on an absent worker.

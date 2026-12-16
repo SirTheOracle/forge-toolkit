@@ -1802,6 +1802,29 @@ test -s "$TDIR/deadline.log" && python3 -c 'import sys; assert float(sys.argv[1]
   && ok "4e aggregate budget bounds the board poll (${bel}s for 10 stalled panes, unbounded would be ~20s)" \
   || bad "4e capture pass blew the aggregate budget: ${bel}s"
 
+echo "── SCREEN-SCAN-ABSENT: stamped placeholders are outside the capture pass ──"
+new_env tabsent
+R=$(mk_root proj); live_session forge-1 "$R"; live_session forge-2 "$R"
+STUBD="$TDIR/stub-tmux"; mkdir -p "$STUBD"
+cat > "$STUBD/tmux" <<'SHTMUX'
+#!/bin/bash
+if [ "$1" = -u ]; then shift; fi
+case "$1" in
+  list-panes)
+    printf 'forge-1\t0\t1\t%%1\t11\t100\tclaude\tclaude-opus\t\t\n'
+    printf 'forge-1\t0\t3\t%%3\t11\t100\tbash\tcodex-a\t\t1\n'
+    printf 'forge-2\t0\t3\t%%8\t11\t100\tcodex\tcodex-a\t\t\n'
+    ;;
+  capture-pane) printf '%s\n' "$3" >> "$ABSENT_SCAN_LOG"; printf 'idle\n' ;;
+  *) exit 1 ;;
+esac
+SHTMUX
+chmod +x "$STUBD/tmux"
+env -u FORGE_WATCH_TMUX_PANES PATH="$STUBD:$PATH" ABSENT_SCAN_LOG="$TDIR/captures" "$WATCH" status --board > "$TDIR/board"
+{ [ "$(sort "$TDIR/captures")" = "$(printf '%%1\n%%8')" ] && [ -s "$TDIR/board" ]; } \
+  && ok "SCREEN-SCAN-ABSENT skips only absent pane on mixed sessions" \
+  || bad "SCREEN-SCAN-ABSENT unexpected capture targets: $(cat "$TDIR/captures")"
+
 echo "── episodes 5: reopen → two episodes, historical tagging, one condition ──"       # +2
 new_env tep5
 R=$(mk_root proj); live_session forge-1 "$R"

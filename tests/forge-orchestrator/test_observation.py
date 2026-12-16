@@ -231,6 +231,7 @@ _observe_pane1 "$TEST_ROOT"
 _orchestrator_provider() { printf '%s' "$TEST_PROVIDER"; }
 require_identity() { :; }
 _print_identity_block() { :; }
+_session_workers() { printf '%s\n' claude-opus,claude-sonnet,codex-a,codex-b; }
 _resolve_project_root() { echo "$TEST_ROOT"; }
 tmux() {
     case "$1" in

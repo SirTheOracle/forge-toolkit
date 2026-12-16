@@ -28,9 +28,6 @@ SKILL_NAMES=(
     fix-reproducer adversarial-investigate adversarial-fix-plan
     fix-plan-reviewer adversarial-fix-qa
 )
-# NOTE: proposal-reviewer ships via codex-skills/ ONLY (no skills/ counterpart);
-# the Claude-side uninstall loop no-ops on it by the -d guard. Kept in the list
-# so the Codex-side uninstall removes it.
 
 # Operator files symlinked into ~/.claude (same anti-drift pattern as bins):
 # "<repo-relative-src>:<dst-under-$HOME/.claude>"
@@ -169,10 +166,8 @@ if [ "${1:-}" = "--check-drift" ]; then
     # FORWARD: walk the DECLARED inventory, not the shipped directories. A glob over
     # skills/*/ cannot report a skill that ships NOWHERE — it is blind to a missing skill
     # BY CONSTRUCTION, which is how five fix-pipeline skills stayed absent from this repo
-    # while --check-drift reported green. proposal-reviewer is the one documented
-    # codex-only deviation (see the note beside SKILL_NAMES) and is skipped here by name.
+    # while --check-drift reported green.
     for skill_name in "${SKILL_NAMES[@]}"; do
-        [ "$skill_name" = proposal-reviewer ] && continue
         skill_dir="$SCRIPT_DIR/skills/$skill_name"; dst="$CLAUDE_SKILLS_DIR/$skill_name"
         if [ ! -d "$skill_dir" ]; then err "  skills/$skill_name — DECLARED in SKILL_NAMES but no source directory in the repo"; DRIFT=1
         elif [ ! -d "$dst" ]; then err "  skills/$skill_name — not installed (claude)"; DRIFT=1
@@ -345,7 +340,6 @@ for script in "${BIN_SCRIPTS[@]}"; do
     owned link "$SCRIPT_DIR/bin/$script" "$BIN_DIR/$script"
 done
 for skill in "${SKILL_NAMES[@]}"; do
-    [ "$skill" = proposal-reviewer ] && continue
     owned copy "$SCRIPT_DIR/skills/$skill" "$CLAUDE_SKILLS_DIR/$skill"
 done
 if [ -d "$HOME/.codex" ]; then

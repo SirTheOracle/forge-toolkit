@@ -43,6 +43,7 @@ class Fixture:
         for name in ("forge-start", "forge-orchestrator-host", "forge-broker", "forge-bridge"):
             shutil.copy2(ROOT / "bin" / name, self.package / "bin" / name)
         shutil.copy2(ROOT / "lib/forge_orchestrator.py", self.package / "lib/forge_orchestrator.py")
+        shutil.copy2(ROOT / "lib/forge_panes.py", self.package / "lib/forge_panes.py")
         source = self.base / "provider.c"
         source.write_text('#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <unistd.h>\n'
                           'int main(int argc,char **argv){if(argc>1 && !strcmp(argv[1],"--version")){'

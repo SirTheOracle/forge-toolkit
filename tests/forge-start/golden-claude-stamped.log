@@ -1,0 +1,27 @@
+has-session -t only
+list-panes -t only -F #{pane_index}
+display-message -p -t only #{session_path}
+show-environment -t only TMUX_SESSION
+set-environment -t only FORGE_WORKERS claude-opus,claude-sonnet
+show-environment -t only FORGE_WORKERS
+display-message -p -t only #{session_created}
+split-window -v -t only:.0 -c __DIR__ -p 60
+split-window -h -t only:.1 -c __DIR__ -p 50
+split-window -v -t only:.1 -c __DIR__ -p 50
+split-window -v -t only:.3 -c __DIR__ -p 50
+set -g mouse on
+send-keys -t only:.0 FORGE_ROLE=orchestrator claude --model claude-opus-5-5 --settings __SETTINGS__ Enter
+send-keys -t only:.1 FORGE_ROLE=worker claude --model claude-opus-5-5 --permission-mode acceptEdits --settings __SETTINGS__ Enter
+send-keys -t only:.2 FORGE_ROLE=worker claude --model claude-sonnet-5 --permission-mode acceptEdits --settings __SETTINGS__ Enter
+send-keys -t only:.3 forge seat-absent codex-a Enter
+send-keys -t only:.4 forge seat-absent codex-b Enter
+list-panes -t only -F #{pane_index} #{pane_left} #{pane_top} #{pane_width} #{window_width}
+set-option -p -t only:.0 @forge-worker claude
+set-option -p -t only:.1 @forge-worker claude-opus
+set-option -p -t only:.2 @forge-worker claude-sonnet
+set-option -p -t only:.3 @forge-worker codex-a
+set-option -p -t only:.4 @forge-worker codex-b
+set-option -p -t only:.3 @forge-absent 1
+set-option -p -t only:.4 @forge-absent 1
+set-environment -t only FORGE_LAYOUT 2
+select-pane -t only:.0
