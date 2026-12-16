@@ -395,19 +395,13 @@ for e in errs:
 sys.exit(1 if errs else 0)
 PY
 
-# ---- D4 · T-SKILL-SCRUB: publication scrub standing gate (public repo) ----
-# C10 moved 34 previously machine-local files into a PUBLIC repo in one commit — the
-# largest publication-surface change in this fix. A scrub failure SURVIVES A REVERT in git
-# history, so the one-time pre-`git add` scan is not enough: this makes it standing, and
-# it also covers a LATER edit to any of the five newly vendored skills.
-# --cached --others --exclude-standard, not plain ls-files: a file that is STAGED-BUT-
-# NOT-YET-COMMITTED, or newly added and not yet staged, is exactly the file this gate must
-# see. Plain `git ls-files` would pass vacuously on the very commit that introduces a leak.
-_scrub_hits="$(cd "$ROOT" && git ls-files -z --cached --others --exclude-standard skills codex-skills 2>/dev/null \
-  | xargs -0 grep -nIE '/Users/|\$HOME|promptlol|anim8e2e|feedmint|goparent' 2>/dev/null || true)"
-[ -z "$_scrub_hits" ] \
-  && ok "T-SKILL-SCRUB no absolute home path or private project name in any tracked skills/ or codex-skills/ file" \
-  || bad "T-SKILL-SCRUB publication leak in a PUBLIC repo (a revert does NOT remove it from history): $(printf '%s' "$_scrub_hits" | head -5 | tr '\n' ' ')"
+# ---- T-SKILL-SCRUB: standing gate for the entire publication tree ----
+python3 "$ROOT/lib/forge_scrub.py" --publication  \
+    && ok "T-SKILL-SCRUB publication inventory has no detected leaks"  \
+    || bad "T-SKILL-SCRUB publication inventory has a path or private-name hit"
+python3 "$ROOT/tests/forge-bridge/test_fresh_publication.py"  \
+    && ok "T-SKILL-SCRUB scanner and issue-sync fixture checks"  \
+    || bad "T-SKILL-SCRUB scanner or issue-sync fixture check failed"
 
 # ---- #77b · the operator's answer joins the question it answered (T-ANS-*) ----
 _ans_err=""

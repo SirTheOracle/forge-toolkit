@@ -140,6 +140,17 @@ class TestDetector(unittest.TestCase):
                 legit = f'{cursor} prior turn\n\nresponse\n\n{cursor} \n{"─" * 20}\n footer'
                 self.assertEqual(self.screen(legit, family).state, 'idle')
 
+    def test_scrubbed_idle_capture_widths(self):
+        baselines = {
+            "codex-idle-0177-p3.txt": [92, 0, 89, 90, 80, 0, 0, 26, 0, 93, 32],
+            "codex-idle-0177-p4.txt": [0, 28, 82, 0, 0, 0, 0, 0, 0, 0, 0, 26, 0, 80, 47, 32],
+        }
+        for name, widths in baselines.items():
+            with self.subTest(file=name):
+                screen = (CORPUS / name).read_text()
+                self.assertEqual([len(line) for line in screen.splitlines()], widths)
+                self.assertEqual(self.screen(screen, "codex").state, "idle")
+
     def test_codex_0177_idle_footer_is_idle_but_not_a_mask(self):
         # ppv-idle-codex-false-positive: Codex 0.177 puts a blank row, a plain-text
         # status line and the "? for shortcuts" footer under the idle composer, with

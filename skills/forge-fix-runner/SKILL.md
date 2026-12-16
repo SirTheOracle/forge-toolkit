@@ -30,7 +30,7 @@ here is ambiguous). **Queue logic:** `scripts/queue.py` (deterministic, tested) 
 run it with no `--repo` flag; a project copy already points at its own repo.
 
 **Classifier:** issues bucket by a configurable label prefix — `service:*` by
-default, but a project may use another (FeedMint uses `area:*`). This document
+default, but a project may use another, such as `area:*`. This document
 says "service"; read that as whatever `CLASSIFIER_PREFIX` your project copy sets.
 
 ## Non-negotiable invariants
@@ -64,7 +64,7 @@ says "service"; read that as whatever `CLASSIFIER_PREFIX` your project copy sets
 > database and per-worktree ports, which are deliberately out of scope. **The
 > delivered value is distribution automation** — nobody hand-deals `g1 … g7` every
 > morning — not throughput. `infra_required` is therefore `True`-only in practice on
-> GoParent today.
+> a project with no infra-free patterns.
 
 ## The actionable predicate (what you may pick up)
 
@@ -123,7 +123,7 @@ Either way the scout reads each issue body + the implicated code and produces **
 each a cluster (several issues, ONE shared root cause) or a singleton. A cluster means
 *one fix resolves all covered issues* — shared root cause, NOT shared service or shared
 symptom wording. Derive groups from evidence; never assume a service is one cluster.
-(Live caution from GoParent: one service's queue mixed "section empty" and "code
+(In one project, one service's queue mixed "section empty" and "code
 showing" symptoms that turned out to have entirely different causes.)
 
 **Multi-cause issues (many-to-many):** an issue can have several causes, and a cause can
@@ -335,7 +335,7 @@ step 1.
    #   print the remediation and STOP. Never execute a queue you cannot verify.
    ```
 
-   The readiness check is not a formality. On GoParent it exercises `pytest`, whose
+   The readiness check is not a formality. In one project it exercises `pytest`, whose
    `conftest.py` runs a session-scoped autouse fixture that terminates every other
    connection to the shared test database. Running it **before** claiming and
    **outside** the lock would perform the exact cross-session collision this design
@@ -507,7 +507,7 @@ For each bucket, by tier:
 This step runs `required_tests` **inline in your own session**, with no dispatch
 and no `wait` to key off — so it takes **Shape B**
 (`forge-orchestrator/SKILL.md`, Hard Rule 23). It is not bookkeeping: this is
-where the backend suites actually execute, and GoParent's
+where the backend suites actually execute, and a project's
 `backend/tests/conftest.py` runs a **session-scoped autouse** fixture that
 `pg_terminate_backend()`s every other connection to the shared
 the shared test database. Two sessions verifying at once corrupt each
@@ -590,8 +590,8 @@ Never let a silent `Closes` close an unfixed bug.
   `fix/*` branch each protect the label. **Elapsed time never does** — a full-tier
   bucket can legitimately run for a day. A foreign-host claim is reported, never
   auto-removed: its liveness is unverifiable from here.
-  Write the plain label `in-progress` in **every** project; FeedMint's
-  `status:in-progress` is an inbound mirror owned by the QA sync and is read-only to
+  Write the plain label `in-progress` in **every** project; a project's
+  `status:in-progress` mirror may be owned by its QA sync and is read-only to
   the runner.
 - Run state lives in the sealed artifact (`approval_status`, drops) plus GitHub.
   Reruns read both; nothing else is authoritative.

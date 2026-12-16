@@ -157,9 +157,9 @@ seedshape demoproj \
   'mkdir -p "$SRC/backend/.venv" "$SRC/frontend/node_modules"; echo mk > "$SRC/backend/.venv/marker"; echo env > "$SRC/backend/.env"' \
   '[{"path":"backend/.env","mode":"symlink","required":true},{"path":"backend/.venv","mode":"symlink","required":true},{"path":"frontend/node_modules","mode":"symlink","required":true}]' \
   backend/.venv
-# feedforge's backend/.env is itself a SYMLINK to the root .env, so the fixture must
+# This backend/.env is itself a SYMLINK to the root .env, so the fixture must
 # be a symlink-to-a-symlink — that is the real shape under test.
-seedshape feedforge \
+seedshape linked-config \
   'mkdir -p "$SRC/backend/.venv" "$SRC/frontend/node_modules"; echo mk > "$SRC/backend/.venv/marker"; echo e > "$SRC/.env"; ln -sf "$SRC/.env" "$SRC/backend/.env"' \
   '[{"path":".env","mode":"symlink","required":true},{"path":"backend/.env","mode":"symlink","required":true},{"path":"backend/.venv","mode":"symlink","required":true},{"path":"frontend/node_modules","mode":"symlink","required":true}]' \
   backend/.venv

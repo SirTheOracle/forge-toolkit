@@ -7,6 +7,8 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 
@@ -213,13 +215,26 @@ def template(path, prompts, spec):
     return text
 
 
+def source_inventory(tree, directories):
+    tree = Path(tree).resolve()
+    git = shutil.which("git")
+    top = (subprocess.run([git, "-C", str(tree), "rev-parse", "--show-toplevel"],
+                          capture_output=True) if git else None)
+    if top and top.returncode == 0 and Path(os.fsdecode(top.stdout.rstrip(b"\n"))).resolve() == tree:
+        listed = subprocess.check_output([git, "-C", str(tree), "ls-files", "-z", "--cached",
+                                          "--others", "--exclude-standard", "--", *directories])
+        return {os.fsdecode(name) for name in listed.split(b"\0") if name}
+    return {str(path.relative_to(tree)) for base in directories for path in (tree / base).rglob("*")
+            if (path.is_file() or path.is_symlink()) and "__pycache__" not in path.parts
+            and path.name != ".DS_Store"}
+
+
 def inventory(tree=TREE):
     spec = manifest(tree)
     errors = []
     closure = json.loads((tree / "config/orchestrator-files.json").read_text())
     expected = set(closure["files"])
-    actual = {str(p.relative_to(tree)) for base in closure["directories"] for p in (tree / base).rglob("*")
-              if (p.is_file() or p.is_symlink()) and "__pycache__" not in p.parts and p.name != ".DS_Store"}
+    actual = source_inventory(tree, closure["directories"])
     errors += ["undeclared source asset: " + name for name in sorted(actual - expected)]
     for name in sorted(expected):
         try:

@@ -10,18 +10,23 @@ drafts.json is a list of:
 
 Run it daily or by hand. `scan` is silent and exits 0 when there is nothing new.
 """
+import argparse
 import json, os, re, subprocess, sys
+from pathlib import Path
 
-REPO = "SirTheOracle/forge-toolkit"
-MEM = os.path.expanduser(
-    "~/.claude/projects/-Users-sirdrafton-sirtheoracle-automation-forge-toolkit/memory")
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+from forge_scrub import PARTIAL, load_names, private_names_path, scan_text
+
+REPO = ""
+MEM = ""
+PRIVATE_NAMES = ()
 KINDS = {"bug", "pipeline-work", "live-gate", "unlanded", "known-gap"}
 COMPONENTS = {"bridge", "watch", "cc-hook", "start", "recover",
               "broker", "skills", "swiftbar", "install"}
 SEVERITIES = {"critical", "high", "medium", "low"}  # queue.py reads severity:*
 ORIGINS = {"operator", "pipeline"}   # provenance: who surfaced it
 # Never publish these to a public repo.
-DENY = ("/Users/", "goparent", "feedforge", "promptlol", "headless", "feedmint", "sk-")
+DENY = ("/Users/", "headless", "sk-")
 TRACKED = "**Tracked as**"
 
 
@@ -46,11 +51,15 @@ def cmd_scan():
     return 0
 
 
-def leak_check(text, where):
+def leak_check(text):
     low = text.lower()
     for bad in DENY:
         if bad.lower() in low:
-            sys.exit(f"LEAK: {where} contains {bad!r} — refusing (public repo)")
+            sys.exit(f"LEAK: contains {bad!r} — refusing (public repo)")
+    if any(name in low for name in PRIVATE_NAMES):
+        sys.exit("LEAK: private-name — refusing (public repo)")
+    for _, rule in scan_text(text, PRIVATE_NAMES):
+        sys.exit(f"LEAK: {rule} — refusing (public repo)")
 
 
 def body_of(d):
@@ -86,7 +95,7 @@ def cmd_file(path, write):
                          ("severity", SEVERITIES), ("origin", ORIGINS)):
             if d[f] not in valid:
                 sys.exit(f"draft {d['source']}: bad {f}={d[f]!r}")
-        leak_check(d["title"] + body_of(d), d["source"])
+        leak_check(d["title"] + body_of(d))
         if d["source"] in seen:
             print(f"  DUP  #{seen[d['source']]:<4} {d['title']}")
         else:
@@ -138,10 +147,52 @@ def backlink(filed):
     return done
 
 
+def main():
+    global REPO, MEM, PRIVATE_NAMES
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("command", choices=("scan", "file"))
+    parser.add_argument("drafts", nargs="?")
+    parser.add_argument("--repo")
+    parser.add_argument("--memory-dir")
+    parser.add_argument("-w", "--write", action="store_true")
+    args = parser.parse_intermixed_args()
+    if args.command == "file" and not args.drafts:
+        parser.error("file requires a drafts JSON file")
+    if args.command == "scan" and (args.drafts or args.write):
+        parser.error("scan accepts no drafts file or --write")
+
+    REPO = args.repo
+    source = "explicit"
+    if not REPO:
+        source = "inferred"
+        result = subprocess.run(["gh", "repo", "view", "--json", "nameWithOwner"],
+                                capture_output=True, text=True)
+        if result.returncode == 0:
+            try:
+                REPO = json.loads(result.stdout)["nameWithOwner"]
+            except (KeyError, TypeError, ValueError):
+                pass
+    if not isinstance(REPO, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", REPO):
+        sys.exit("issue-sync: cannot resolve repository; pass --repo owner/name")
+    inferred_slug = re.sub(r"[^A-Za-z0-9]", "-", os.getcwd())
+    memory = args.memory_dir or os.environ.get("FORGE_ISSUE_SYNC_MEMORY_DIR")
+    MEM = os.path.expanduser(memory) if memory else str(
+        Path.home() / ".claude/projects" / inferred_slug / "memory"
+    )
+    if not os.path.isdir(MEM):
+        sys.exit("issue-sync: cannot resolve memory directory; pass --memory-dir")
+    print(f"issue-sync: target repo={REPO} source={source}", flush=True)
+    names = load_names(private_names_path())
+    if names is None and args.write:
+        sys.exit("issue-sync: REFUSED private-name check unavailable")
+    if names is None:
+        print(PARTIAL, file=sys.stderr)
+    PRIVATE_NAMES = names or ()
+    return cmd_scan() if args.command == "scan" else cmd_file(args.drafts, args.write)
+
+
 if __name__ == "__main__":
-    a = sys.argv[1:]
-    if a[:1] == ["scan"]:
-        sys.exit(cmd_scan())
-    if a[:1] == ["file"] and len(a) >= 2:
-        sys.exit(cmd_file(a[1], "-w" in a or "--write" in a))
-    sys.exit(__doc__)
+    try:
+        sys.exit(main())
+    except (OSError, subprocess.CalledProcessError) as exc:
+        sys.exit(f"issue-sync: {exc}")

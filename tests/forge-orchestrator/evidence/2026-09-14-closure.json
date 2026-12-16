@@ -92,8 +92,8 @@
       "agent_id": "abf0c240db1b336ba",
       "artifact": {
         "mode": 420,
-        "path": "/Users/sirdrafton/sirtheoracle/automation/forge-toolkit/.forge-worktrees/forge-toolkit-forgetoolB/.dev/forge-p1/closure-20260914-01/workspaces/linked/.dev/p1-digest-only.txt",
-        "resolved_path": "/Users/sirdrafton/sirtheoracle/automation/forge-toolkit/.forge-worktrees/forge-toolkit-forgetoolB/.dev/forge-p1/closure-20260914-01/workspaces/linked/.dev/p1-digest-only.txt",
+        "path": "<checkout>/.dev/forge-p1/closure-20260914-01/workspaces/linked/.dev/p1-digest-only.txt",
+        "resolved_path": "<checkout>/.dev/forge-p1/closure-20260914-01/workspaces/linked/.dev/p1-digest-only.txt",
         "sha256": "d8e9f242243cfcea133aebdc16cfb9b027da98244cc4917231f8cd8f7db37a9b"
       },
       "exact_path_only_agent_input": true,
@@ -174,7 +174,7 @@
       "Native messages remain opaque. No hidden reasoning or encrypted message body is exported."
     ],
     "package": {
-      "path": "/Users/sirdrafton/sirtheoracle/automation/forge-toolkit/.forge-worktrees/forge-toolkit-forgetoolB/.dev/forge-p1/closure-20260914-01/package.json",
+      "path": "<checkout>/.dev/forge-p1/closure-20260914-01/package.json",
       "sha256": "8c3bce40315084255aa95ccbccf592776cd77b60f1b31bb3e864b45aaf8e56c3"
     },
     "permission_hook_results": {

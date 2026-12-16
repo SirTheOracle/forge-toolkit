@@ -2560,7 +2560,7 @@ assert_status_has "last: Done bold with code and plan.md" "MD1 episode snippet s
 stopf "$R" forge-1 60 'committed **`fix.py`** as `abc123`'
 assert_status_has "done: committed fix.py as abc123" "MD2 session-done snippet stripped"
 # MD3: a snip()-truncated link tail degrades to its link text
-wstopf "$R" forge-1 3 30 ptask-md3 claude 'artifact: [diagnosis.md](/Users/x/sirtheoracle/au'
+wstopf "$R" forge-1 3 30 ptask-md3 claude 'artifact: [diagnosis.md](/Users/x/projects/au'
 assert_status_has "p3 — in progress · 1 turn(s) · last: artifact: diagnosis.md" "MD3 truncated link → text"
 # MD4: non-markdown lookalikes survive (globs, math, #refs, dunders)
 wstopf "$R" forge-1 2 30 ptask-md4 claude 'keep *.json globs, 2 * 3, #192 and __init__.py'

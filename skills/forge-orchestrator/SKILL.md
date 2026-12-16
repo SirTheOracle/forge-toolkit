@@ -1674,7 +1674,7 @@ Background agent failures follow this protocol:
 
     **The contended resource is the shared test DATABASE, not only the fixed
     ports.** A bound port fails loudly; a second `pytest` against the shared test
-    database fails *quietly*. GoParent's `backend/tests/conftest.py` derives one
+    database fails *quietly*. a project's `backend/tests/conftest.py` derives one
     shared test-database URL from `settings.DATABASE_URL` and runs a
     **session-scoped autouse** fixture that `pg_terminate_backend()`s every other
     connection to it, so a second worktree starting `pytest` deterministically
