@@ -8,8 +8,9 @@ worker seats, re-read every WORKER_PERIOD_S from two witnesses measured reliable
 No hook journal, no CPU (C10), no Codex session-log reader (C11). Whenever the backend cannot
 read a seat, the seat says "No live reading" rather than guess (C8, C10). The provider-specific
 values come from Step 0a (step0a-report.md; Claude Code 2.1.346, codex-cli 0.177.1). `describe`
-is pure apart from the SeatMemory it is handed (the pane generation and the first observation
-of the current state, for `since`). Granted limits: C7 (turns under ~4 s, a model hung behind its
+is pure apart from the SeatMemory it is handed (the pane generation and the time the backend
+watched the seat change into its current state, for `since`; a state the seat was already in at
+the backend's first look has no `since`). Granted limits: C7 (turns under ~4 s, a model hung behind its
 own spinner, a background command briefly outliving its command), C9 (a deliberately detached
 `nohup`/`disown` command is not the worker's work), C11 (Codex sub-agent work after the turn
 closed shows only while it runs a command).
@@ -332,6 +333,8 @@ class SeatMemory:
     generation: tuple[str, int] | None = None
     key: tuple[Any, ...] | None = None
     first_obs: str | None = None
+    last_state: str | None = None
+    witnessed: bool = False
 
 
 @dataclass(frozen=True)
@@ -363,10 +366,14 @@ def describe(seat: SeatInput, mem: SeatMemory, observed_at: str) -> WorkerActivi
             witness: str = "none", since_hint: str | None = None, ident: Any = None) -> WorkerActivity:
         key = (state, kind, reason, ident)
         if key != mem.key:
+            # A change is witnessed only from a known prior state: never on the first look
+            # (fresh memory = backend start) and never out of "No live reading".
+            mem.witnessed = mem.last_state not in (None, "unconfirmed")
             mem.key, mem.first_obs = key, observed_at
+        mem.last_state = state
         since = None
         if state in ("working", "at_prompt", "idle"):
-            since = since_hint if since_hint is not None else mem.first_obs
+            since = since_hint if since_hint is not None else (mem.first_obs if mem.witnessed else None)
         return WorkerActivity(pane=pane_no, label=seat.label[:64], agent=agent, state=state,
                               kind=kind, reason=reason, line=line[:160], since=since,
                               observed_at=observed_at, witness=witness)
@@ -413,6 +420,12 @@ def describe(seat: SeatInput, mem: SeatMemory, observed_at: str) -> WorkerActivi
         return out("idle", witness="screen")
     # 10: the screen cannot be read — "No live reading" for as long as that lasts (C10).
     return out("unconfirmed", reason="screen_unreadable", line=LINES["screen_unreadable"])
+
+
+def forget_witness(mem: SeatMemory) -> None:
+    """A slot published as "No live reading" without describe() (the cycle's list-panes failed):
+    the seat may have changed state unseen, so its next state's start is not witnessed."""
+    mem.key, mem.first_obs, mem.last_state, mem.witnessed = None, None, "unconfirmed", False
 
 
 def unconfirmed_seat(label: str, pane: int, observed_at: str) -> WorkerActivity:

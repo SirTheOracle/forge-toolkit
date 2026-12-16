@@ -397,6 +397,11 @@ class Collector:
                 out[key] = None if prior is None else (
                     observed_at, False, [w.unconfirmed_seat(x.label, x.pane, observed_at) for x in prior.seats])
                 alive.update((key, x.label) for x in (prior.seats if prior else []))
+                # The outage is not a witnessed period: no start carries across it.
+                for x in (prior.seats if prior else []):
+                    mem = self._worker_mem.get((key, x.label))
+                    if mem is not None:
+                        w.forget_witness(mem)
                 continue
             if seats is None:
                 out[key] = None

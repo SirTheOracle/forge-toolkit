@@ -48,6 +48,21 @@ describe("WorkerRow", () => {
     expect(titleOf("codex-a")).toBe("Not running in its pane");
   });
 
+  it("cc-worker-idle-since: a seat with no since renders the bare state word and speaks no duration", () => {
+    render(<WorkerRow block={block(four([{ state: "idle", since: null }, { state: "working", kind: "turn", since: null },
+      { state: "idle", since: at(-120_000) }, { state: "at_prompt", reason: "permission", since: null }]))} />);
+    const seatOf = (label: string) => screen.getByText(label).closest(".worker-seat")!;
+    const titleOf = (label: string) => seatOf(label).querySelector(".worker-state")!.getAttribute("title");
+    expect(titleOf("claude-opus")).toBe("Idle");
+    expect(titleOf("claude-sonnet")).toBe("Working");
+    expect(titleOf("codex-a")).toBe("Idle · 2 min");
+    expect(titleOf("codex-b")).toBe("At a permission prompt");
+    const items = within(screen.getByRole("region", { name: "Workers" })).getAllByRole("listitem");
+    expect(items.map((li) => li.getAttribute("aria-label"))).toEqual([
+      "claude-opus: idle", "claude-sonnet: working", "codex-a: idle, 2 minutes", "codex-b: at a permission prompt"]);
+    for (const label of ["claude-opus", "claude-sonnet", "codex-b"]) expect(seatOf(label).textContent).not.toMatch(/\d/);
+  });
+
   it("only a fresh working turn moves; background and sub-agents are still", () => {
     render(<WorkerRow block={block(four([{ state: "working", kind: "background" }, { state: "working", kind: "agents" },
       { state: "working", kind: "turn" }, { state: "unconfirmed", reason: "unreadable" }]))} />);
