@@ -477,6 +477,32 @@ class DirectoryListing(Strict):
     shortcuts: list[dict[str, str]] = Field(default_factory=list)
 
 
+class DormantSession(Strict):
+    """One not-running session worktree of a project (cc-start-session-picker). Never a path."""
+
+    #: The POST /api/spawn name (status "dormant") or the worktree folder's leaf (not_resumable).
+    name: str
+    #: "feat/x", "detached at a41c9e2", or None when the worktree's HEAD cannot be read.
+    branch: str | None
+    #: ISO-8601 UTC "YYYY-MM-DDTHH:MM:SSZ" from file times (a proxy), None when unknown.
+    last_activity: str | None
+    status: Literal["dormant", "not_resumable"]
+    #: Set exactly when status is "not_resumable".
+    reason: Literal["name_in_use", "outside_layout", "unsupported_name"] | None = None
+
+
+class DormantSessions(Strict):
+    """GET /api/projects/{id}/dormant-sessions. `detail` is always one of a fixed set of public
+    sentences (dormant.py), never a path, an exception or YAML text. Non-ok states carry no items."""
+
+    project_id: ProjectId
+    state: Literal["ok", "unlaunchable", "tmux_unavailable", "layout_unreadable"]
+    detail: str = ""
+    items: list[DormantSession] = Field(default_factory=list)
+    #: The collector revision whose confirmed tmux inventory decided "not running".
+    inventory_revision: int = 0
+
+
 def _projects_not_loaded() -> "ProjectsView":
     return ProjectsView(state="unavailable", detail="projects not loaded yet")
 

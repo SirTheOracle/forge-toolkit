@@ -26,7 +26,7 @@ import subprocess
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from . import readers
@@ -142,6 +142,19 @@ def _unattributed_prompt_rows(board: dict[str, Any], fresh: bool) -> list[Unattr
     return notices
 
 
+@dataclass(frozen=True)
+class LiveInventory:
+    """The collector's last CONFIRMED raw tmux inventory (cc-start-session-picker), as
+    (name, realpath root) pairs, published with the snapshot of the same `revision`. Unlike
+    `fleet.sessions` (projection cards) it includes sessions the projector budget-deferred and
+    never carded. `state` "unavailable" means the latest inventory failed: the retained sessions
+    are diagnostics only and prove nothing about what is running. Never mutated after publish."""
+
+    state: str = "unavailable"
+    sessions: tuple[tuple[str, str], ...] = ()
+    revision: int = 0
+
+
 @dataclass
 class Snapshot:
     revision: int
@@ -210,6 +223,8 @@ class Collector:
         self._workers: dict[str, WorkersBlock | None] = {}
         #: The session set of the latest SUCCESSFUL inventory (retained when discovery fails).
         self._worker_sessions: list[LiveSession] = []
+        #: cc-start-session-picker: read-only view of the confirmed inventory (live_inventory()).
+        self._live_inventory = LiveInventory()
         self._worker_orch_panes: dict[str, str] = {}
         self._worker_mem: dict[tuple[str, str], workers_lib.SeatMemory] = {}
         self._worker_pool = ThreadPoolExecutor(max_workers=workers_lib.CAPTURE_CONCURRENCY + 2,
@@ -258,6 +273,12 @@ class Collector:
             return TranscriptPage(coverage="loading", coverage_note="Still loading retained history.",
                                   transcript_revision="0" * 16)
         return orchestrator.page(pub, self.handles, key, self.server_instance, cursor)
+
+    def live_inventory(self) -> LiveInventory:
+        """READ-ONLY: the last confirmed raw inventory (frozen; never a subprocess, never a
+        scan). The dormant-sessions listing decides "not running" from this, not from cards."""
+        with self._snap_lock:
+            return self._live_inventory
 
     def request_refresh(self) -> None:
         self.sampler.request_refresh(time.monotonic())
@@ -573,6 +594,8 @@ class Collector:
             self._snapshot.fleet.tmux_state = "unavailable"
             self._snapshot.fleet.tmux_detail = inventory.detail + "; retaining last successful inventory"
             self._snapshot.fleet.board = self._board_fresh.model_copy()
+            with self._snap_lock:
+                self._live_inventory = replace(self._live_inventory, state="unavailable")
             # Saved projects stay listed while tmux cannot be read (C1: a project does not
             # depend on live sessions); members come from the retained inventory.
             self.refresh_projects()
@@ -782,7 +805,9 @@ class Collector:
             if live and isinstance(live.get("tmux_pane"), str):
                 orch_panes[key] = live["tmux_pane"]
         self._worker_orch_panes = orch_panes
+        live_pairs = tuple((s.name, os.path.realpath(s.root)) for s in inventory.sessions)
         with self._snap_lock:
+            self._live_inventory = LiveInventory(state="ok", sessions=live_pairs, revision=self._revision)
             for card in cards:
                 block = self._workers.get(_worker_key(card.identity))
                 card.workers = block
