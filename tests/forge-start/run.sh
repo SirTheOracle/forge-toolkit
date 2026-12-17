@@ -551,6 +551,50 @@ printf '%s\n' "$out" | grep -q '^NOTICE: Codex' \
   || ok 'T-START-UPDATE-NOTICE populate mode (driven by forge spawn) stays silent; the board carries it'
 rm -rf "$UPD"
 
+echo "── T-START-REGISTER: plain starts register the project's hooks before any pane (new-project-hook-registration DC1) ──"
+# REAL: a never-registered scratch repo (no .claude/, no .codex/) started through the real
+# bin/forge must come up with forge-cc-hook in both hook files. This is the bug trigger.
+REGH="$WORK/reg-home"; mkdir -p "$REGH"
+REGUSERSITE="$(python3 -c 'import site; print(site.getusersitepackages())')"
+REGD="$(mktemp -d "${TMPDIR:-/tmp}/fsreg.XXXXXX")"; REGD="$(cd "$REGD" && pwd -P)"; git -C "$REGD" init -q
+TMLOG="$WORK/reg-real.log"; : > "$TMLOG"
+out=$( cd "$REGD" && TMLOG="$TMLOG" PATH="$SHIM:$PATH" FORGE_BIN="$ROOT/bin/forge" FORGE_BRIDGE_BIN="$FB" \
+    HOME="$REGH" PYTHONPATH="$REGUSERSITE" FORGE_REGISTRY_FILE="$WORK/reg-registry.yml" \
+    FORGE_SPAWN_READY_TIMEOUT_S=0 TMUX= bash "$START" --here --no-attach 2>&1 ); rc=$?
+{ [ "$rc" = 0 ] && grep -q 'forge-cc-hook' "$REGD/.claude/settings.json" 2>/dev/null \
+  && grep -q 'forge-cc-hook' "$REGD/.codex/hooks.json" 2>/dev/null; } \
+  && ok 'T-START-REGISTER-REAL: an unregistered repo gets forge-cc-hook in .claude/settings.json and .codex/hooks.json' \
+  || bad "T-START-REGISTER-REAL rc=$rc out=$out"
+rm -rf "$REGD"
+
+# FAIL: a refused registration launches nothing and exits 3.
+REGF="$WORK/fake-forge-regfail"
+cat > "$REGF" <<'SH'
+#!/bin/bash
+[ "$1" = register ] && { echo "forge: stub register refusal" >&2; exit 1; }
+exit 0
+SH
+chmod +x "$REGF"
+REGD="$(mktemp -d "${TMPDIR:-/tmp}/fsreg.XXXXXX")"; REGD="$(cd "$REGD" && pwd -P)"; git -C "$REGD" init -q
+TMLOG="$WORK/reg-fail.log"; : > "$TMLOG"
+out=$( cd "$REGD" && TMLOG="$TMLOG" PATH="$SHIM:$PATH" FORGE_BIN="$REGF" FORGE_BRIDGE_BIN="$FB" \
+    HOME="$WORK/h" bash "$START" --here 2>&1 ); rc=$?
+{ [ "$rc" = 3 ] && ! grep -qE '^(new-session|split-window|send-keys) ' "$TMLOG"; } \
+  && ok 'T-START-REGISTER-FAIL: a refused registration exits 3 with no tmux state' \
+  || bad "T-START-REGISTER-FAIL rc=$rc tmux log: $(cat "$TMLOG")"
+printf '%s\n' "$out" | grep -qF "forge-start: hook registration failed for $REGD; no panes were launched (run: forge register '$REGD')" \
+  && ok 'T-START-REGISTER-FAIL: the refusal names the directory and the repair command' \
+  || bad "T-START-REGISTER-FAIL diagnostic: $out"
+rm -rf "$REGD"
+
+# POPULATE: forge spawn already registered; populate must not register again.
+TMLOG="$WORK/reg-pop.log"; : > "$TMLOG"; : > "$RALOG"
+TMLOG="$TMLOG" PATH="$SHIM:$PATH" FAKE_HAS_RC=0 FAKE_PANES=1 FAKE_DISP="$WTD" FORGE_BIN="$RA" \
+    FORGE_BRIDGE_BIN="$FB" HOME="$WORK/h" bash "$START" --populate-existing regpop >/dev/null 2>&1
+! grep -q '^register ' "$RALOG" \
+  && ok 'T-START-REGISTER-POPULATE: --populate-existing never registers' \
+  || bad "T-START-REGISTER-POPULATE registered: $(cat "$RALOG")"
+
 echo
 echo "═══════════════════════════════════════"
 printf 'PASS: %d\nFAIL: %d\n' "$PASS" "$FAIL"
