@@ -484,3 +484,247 @@ def test_two_starts_in_one_project_give_two_sessions_in_two_worktrees(checkout, 
         grouped = wait_until(lambda: (f if len((f := fleet(client))["projects"]["items"][0]["members"]) == 2 else None),
                              "both members")
         assert {m["location"] for m in grouped["projects"]["items"][0]["members"]} == {"worktree"}
+
+
+# ── GET /api/projects/{id}/dormant-sessions (cc-start-session-picker) ─────────
+
+
+def dormant_get(client, project_id: str, **kwargs):
+    return client.get("/api/projects/%s/dormant-sessions" % project_id, **kwargs)
+
+
+def settled_listing(client, project_id: str) -> dict:
+    """The first answer that is not the pre-publish `tmux_unavailable`."""
+    return wait_until(lambda: (b if (b := dormant_get(client, project_id).json()).get("state") != "tmux_unavailable"
+                               else None), "a confirmed inventory")
+
+
+def session_worktree(repo: Path, name: str, branch: str | None = None) -> Path:
+    from launch_fixtures import git
+
+    path = repo / ".forge-worktrees" / ("%s-%s" % (repo.name, name))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    git("worktree", "add", "-q", "-b", branch or "forge/" + name, str(path), cwd=repo)
+    return Path(os.path.realpath(path))
+
+
+def test_dormant_sessions_lists_a_projects_not_running_worktrees_with_no_path(checkout, base, projects_file):
+    repo = git_project(base / "alpha")
+    session_worktree(repo, "s1", "feat/x")
+    with make_client(checkout) as client:
+        seeded(client)
+        project = client.post("/api/projects", json={"name": "alpha", "directory": str(repo)}).json()
+        response = dormant_get(client, project["id"])
+        assert response.status_code == 200
+        body = settled_listing(client, project["id"])
+        assert set(body) == {"project_id", "state", "detail", "items", "inventory_revision"}
+        assert (body["project_id"], body["state"], body["detail"]) == (project["id"], "ok", "")
+        assert body["inventory_revision"] >= 1
+        (item,) = body["items"]
+        assert item["name"] == "s1" and item["branch"] == "feat/x" and item["status"] == "dormant"
+        assert item["reason"] is None and item["last_activity"].endswith("Z")
+        assert str(base) not in dormant_get(client, project["id"]).text, "no absolute path on the wire"
+
+
+def test_dormant_sessions_unknown_and_malformed_ids_are_404(checkout, projects_file):
+    with make_client(checkout) as client:
+        seeded(client)
+        for project_id in ("p-" + "f" * 12, "nope", "p-AAAAAAAAAAAA"):
+            response = dormant_get(client, project_id)
+            assert (response.status_code, response.json()["code"]) == (404, "unknown_project"), project_id
+
+
+def test_dormant_sessions_is_host_guarded(checkout, projects_file):
+    with make_client(checkout) as client:
+        response = dormant_get(client, "p-aaaaaaaaaaaa", headers={"Host": "evil.example"})
+        assert (response.status_code, response.json()["code"]) == (403, "forbidden_host")
+
+
+def test_dormant_sessions_for_an_unlaunchable_project_names_the_reason_without_a_path(checkout, base, projects_file):
+    repo = git_project(base / "alpha")
+    with make_client(checkout) as client:
+        seeded(client)
+        project = client.post("/api/projects", json={"name": "alpha", "directory": str(repo)}).json()
+        (repo / ".claude" / "forge-project.yml").unlink()
+        response = dormant_get(client, project["id"])
+        assert response.status_code == 200
+        assert response.json() == {"project_id": project["id"], "state": "unlaunchable",
+                                   "detail": "It has no .claude/forge-project.yml.", "items": [],
+                                   "inventory_revision": 0}
+        assert str(repo) not in response.text and str(base) not in response.text
+
+
+def test_dormant_sessions_with_an_unreadable_store_is_409_with_a_fixed_sentence(checkout, base, projects_file):
+    projects_file.write_text("{broken")
+    with make_client(checkout) as client:
+        wait_until(lambda: fleet(client)["revision"] >= 1, "a publish")
+        response = dormant_get(client, "p-aaaaaaaaaaaa")
+        assert response.status_code == 409
+        assert response.json()["code"] == "project_store_unavailable"
+        assert response.json()["detail"] == "The project list can't be read right now."
+        assert str(base) not in response.text and "broken" not in response.text
+
+
+def test_dormant_sessions_with_malformed_yaml_is_layout_unreadable_without_yaml_text(checkout, base, projects_file):
+    repo = git_project(base / "alpha")
+    with make_client(checkout) as client:
+        seeded(client)
+        project = client.post("/api/projects", json={"name": "alpha", "directory": str(repo)}).json()
+        (repo / ".claude" / "forge-project.yml").write_text("forge: [unclosed-marker\n")
+        body = settled_listing(client, project["id"])
+        assert (body["state"], body["detail"], body["items"]) == (
+            "layout_unreadable", "Its .claude/forge-project.yml could not be read.", [])
+        text = dormant_get(client, project["id"]).text
+        assert "unclosed-marker" not in text and str(base) not in text and "YAML" not in text
+
+
+def test_dormant_sessions_an_unexpected_error_is_the_generic_sentence(checkout, base, projects_file, monkeypatch):
+    from forge_web import dormant
+
+    def boom(*_a, **_k):
+        raise RuntimeError("secret /private/path detail")
+
+    repo = git_project(base / "alpha")
+    with make_client(checkout) as client:
+        seeded(client)
+        project = client.post("/api/projects", json={"name": "alpha", "directory": str(repo)}).json()
+        settled_listing(client, project["id"])
+        monkeypatch.setattr(dormant, "scan", boom)
+        response = dormant_get(client, project["id"])
+        assert response.status_code == 200
+        assert (response.json()["state"], response.json()["detail"]) == (
+            "layout_unreadable", "Something went wrong reading its worktrees.")
+        assert "secret" not in response.text
+
+
+def test_dormant_sessions_is_tmux_unavailable_while_the_inventory_is_unconfirmed(checkout, base, projects_file, monkeypatch):
+    monkeypatch.setenv("FAKE_TMUX_RC", "3")
+    checkout.env["FAKE_TMUX_RC"] = "3"
+    repo = git_project(base / "alpha")
+    session_worktree(repo, "s1")
+    record = ProjectStore(projects_file).create("alpha", str(repo))
+    with make_client(checkout) as client:
+        wait_until(lambda: fleet(client)["tmux_state"] == "unavailable", "an unavailable inventory")
+        assert dormant_get(client, record.id).json() == {
+            "project_id": record.id, "state": "tmux_unavailable",
+            "detail": "tmux could not be read, so it is not known which sessions are running.",
+            "items": [], "inventory_revision": 0}
+
+
+def test_dormant_sessions_an_unprojected_live_occupant_still_hides_its_worktree(checkout, base, projects_file, monkeypatch):
+    """Review finding 3: liveness comes from the raw inventory, not from the projected cards."""
+    from forge_web import collector as collector_module
+
+    monkeypatch.setattr(collector_module, "REGULAR_PROJECTIONS_PER_TICK", 0)   # nothing is ever carded
+    repo = git_project(base / "alpha")
+    busy = session_worktree(repo, "busy")
+    session_worktree(repo, "idle")
+    record = ProjectStore(projects_file).create("alpha", str(repo))
+    checkout.set_sessions([("busy", str(busy), "$7", "1700000000")])
+    with make_client(checkout) as client:
+        body = settled_listing(client, record.id)
+        assert fleet(client)["sessions"] == [], "the projector deferred it"
+        assert [(i["name"], i["status"]) for i in body["items"]] == [("idle", "dormant")]
+
+
+def test_dormant_sessions_a_same_name_session_elsewhere_is_name_in_use(checkout, base, projects_file):
+    repo = git_project(base / "alpha")
+    other = git_project(base / "beta")
+    session_worktree(repo, "s1", "feat/s1")
+    record = ProjectStore(projects_file).create("alpha", str(repo))
+    checkout.set_sessions([("s1", str(other), "$7", "1700000000")])
+    with make_client(checkout) as client:
+        body = wait_until(lambda: (b if (b := dormant_get(client, record.id).json())["state"] == "ok"
+                                   and b["items"] and b["items"][0]["status"] == "not_resumable" else None),
+                          "the live name")
+        (item,) = body["items"]
+        assert (item["name"], item["status"], item["reason"], item["branch"]) == (
+            "s1", "not_resumable", "name_in_use", "feat/s1")
+        assert item["last_activity"] is not None
+
+
+def test_dormant_sessions_reads_the_store_once_per_request(checkout, base, projects_file, monkeypatch):
+    import threading
+
+    from forge_web import project_api
+
+    repo = git_project(base / "alpha")
+    record = ProjectStore(projects_file).create("alpha", str(repo))
+    loads: list[int] = []
+    handler_threads: list[int] = []
+    original_load, original_blocker = ProjectStore.load, project_api.launch_blocker
+
+    def counting_load(self):
+        loads.append(threading.get_ident())
+        return original_load(self)
+
+    def noting_blocker(rec):
+        handler_threads.append(threading.get_ident())
+        return original_blocker(rec)
+
+    def no_get(self, _project_id):
+        raise AssertionError("the listing must not re-read the store with get()")
+
+    monkeypatch.setattr(ProjectStore, "load", counting_load)
+    monkeypatch.setattr(ProjectStore, "get", no_get)
+    monkeypatch.setattr(project_api, "launch_blocker", noting_blocker)
+    with make_client(checkout) as client:
+        settled_listing(client, record.id)
+        loads.clear()
+        handler_threads.clear()
+        assert dormant_get(client, record.id).status_code == 200
+        (thread,) = handler_threads
+        assert loads.count(thread) == 1
+
+
+def test_dormant_sessions_answers_with_mutations_disabled(checkout, base, projects_file):
+    checkout.env["FORGE_WEB_MUTATIONS_ENABLED"] = "0"
+    repo = git_project(base / "alpha")
+    session_worktree(repo, "s1")
+    record = ProjectStore(projects_file).create("alpha", str(repo))
+    with make_client(checkout) as client:
+        body = settled_listing(client, record.id)
+        assert body["state"] == "ok" and [i["name"] for i in body["items"]] == ["s1"]
+
+
+def test_stale_resume_a_repointed_project_lists_its_new_directory(checkout, base, projects_file):
+    alpha, beta = git_project(base / "alpha"), git_project(base / "beta")
+    session_worktree(alpha, "a1")
+    session_worktree(beta, "b1")
+    with make_client(checkout) as client:
+        seeded(client)
+        project = client.post("/api/projects", json={"name": "alpha", "directory": str(alpha)}).json()
+        assert [i["name"] for i in settled_listing(client, project["id"])["items"]] == ["a1"]
+        assert client.patch("/api/projects/" + project["id"], json={"name": "alpha", "directory": str(beta)}).status_code == 200
+        assert [i["name"] for i in dormant_get(client, project["id"]).json()["items"]] == ["b1"]
+
+
+def test_a_listed_dormant_session_resumes_through_post_api_spawn(checkout, base, projects_file):
+    """Listing <-> launch contract over HTTP: start, end, list without typing, resume by the listed name."""
+    import uuid
+
+    install_launch_stub(checkout)
+    repo = git_project(base / "alpha")
+    with make_client(checkout) as client:
+        seeded(client)
+        project = client.post("/api/projects", json={"name": "alpha", "directory": str(repo)}).json()
+
+        def launch(**extra) -> dict:
+            first = client.post("/api/spawn", json={**spawn_body(fleet(client), project["id"], **extra),
+                                                    "request_id": str(uuid.uuid4())}).json()
+            return wait_until(lambda: (r if (r := client.get("/api/operations/" + first["operation_id"]).json())
+                                       ["state"] not in ("queued", "running") else None), "the launch")
+
+        started = launch()
+        name = started["components"]["launch_session"]
+        wait_until(lambda: any(s["identity"]["name"] == name for s in fleet(client)["sessions"]), "the session")
+        assert dormant_get(client, project["id"]).json()["items"] == [], "a running session is not listed"
+        checkout.set_sessions([])                                          # the session ends
+        body = wait_until(lambda: (b if (b := dormant_get(client, project["id"]).json())["items"] else None),
+                          "the dormant row")
+        assert [(i["name"], i["status"]) for i in body["items"]] == [(name, "dormant")]
+        resumed = launch(name=body["items"][0]["name"])
+        assert resumed["components"]["worktree_resumed"] is True
+        assert resumed["summary"].startswith("Resumed existing worktree ")
+        assert resumed["summary"].endswith(" for session %s." % name)
+        assert resumed["components"]["launch_root"] == started["components"]["launch_root"]

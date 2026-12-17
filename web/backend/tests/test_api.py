@@ -135,6 +135,58 @@ def test_read_handlers_never_spawn_a_subprocess(client, checkout):
     )
 
 
+def test_the_dormant_sessions_read_never_spawns_a_subprocess(checkout, tmp_path, monkeypatch):
+    """cc-start-session-picker: a POSITIVE case. The default TestClient Host is refused by the
+    project routes' loopback guard, which would make a zero-call assertion pass vacuously, so this
+    uses an allowed Host and proves the listing answered with the real row FIRST. Two guards: no
+    stubbed CLI call, and no subprocess.Popen whose stack passes through project_api.py or
+    dormant.py (stack-scoped, so the collector threads' own children cannot make it flaky)."""
+    import os
+    import subprocess
+    import time
+    import traceback
+
+    flagged: list[tuple] = []
+    real_popen = subprocess.Popen
+
+    class Spy(real_popen):                                     # type: ignore[misc, valid-type]
+        def __init__(self, *args, **kwargs):
+            if any(os.path.basename(frame.filename) in ("project_api.py", "dormant.py")
+                   for frame in traceback.extract_stack()):
+                flagged.append(args)
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", Spy)
+
+    from launch_fixtures import git, git_project
+
+    base = tmp_path.resolve()
+    repo = git_project(base / "alpha")
+    wt = repo / ".forge-worktrees" / "alpha-s1"
+    wt.parent.mkdir(parents=True)
+    git("worktree", "add", "-q", "-b", "forge/s1", str(wt), cwd=repo)
+    with TestClient(create_app(checkout.cfg()), base_url="http://127.0.0.1:8765") as client:
+        for _ in range(80):
+            if client.get("/api/fleet").json()["projects"]["state"] == "ok":
+                break
+            time.sleep(0.1)
+        project = client.post("/api/projects", json={"name": "alpha", "directory": str(repo)}).json()
+        path = "/api/projects/%s/dormant-sessions" % project["id"]
+        for _ in range(80):
+            body = client.get(path).json()
+            if body["state"] == "ok":
+                break
+            time.sleep(0.1)
+        assert body["state"] == "ok" and [(i["name"], i["status"]) for i in body["items"]] == [("s1", "dormant")]
+        quiet = lambda: [c for c in checkout.calls() if c[1:2] not in (["board"], ["web-contract-version"])]  # noqa: E731
+        before = quiet()
+        for _ in range(5):
+            response = client.get(path)
+            assert response.status_code == 200 and response.json()["items"][0]["name"] == "s1"
+        assert quiet() == before, "the dormant-sessions GET reads files only; it never runs a child"
+    assert flagged == [], "the listing route started a child process"
+
+
 def test_the_fleet_carries_projects_and_no_spawn_roots(client):
     fleet = wait_for_session(client)
     assert "spawn_roots" not in fleet

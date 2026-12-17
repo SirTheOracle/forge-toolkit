@@ -1,5 +1,6 @@
 import type {
   DirectoryListing,
+  DormantSessions,
   EndPreview,
   FleetSnapshot,
   LinkCheckResponse,
@@ -148,6 +149,11 @@ export const listDirectory = (path?: string | null, hidden = false) => {
   const suffix = query.toString();
   return request<DirectoryListing>(`/api/directories${suffix ? `?${suffix}` : ""}`);
 };
+
+/** cc-start-session-picker: the chosen project's not-running session worktrees. Read-only; the
+ * server answers 200 with an explicit `state` for every condition the dialog renders. */
+export const getDormantSessions = (projectId: string) =>
+  request<DormantSessions>(`/api/projects/${encodeURIComponent(projectId)}/dormant-sessions`);
 
 export const postRefresh = () =>
   request<{ coalesced: number; next_attempt_in_s: number }>("/api/refresh", { method: "POST" });

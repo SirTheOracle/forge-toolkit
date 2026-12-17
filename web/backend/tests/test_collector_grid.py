@@ -441,3 +441,59 @@ def test_a_budget_deferred_tick_keeps_the_initiative_with_stale_source_rows(chec
     _budgets(monkeypatch, regular_cap=8)
     c._publish(Inventory(sessions=[s]))
     assert _one(c)[0].initiative.done == 1
+
+
+# ── cc-start-session-picker: the read-only confirmed-inventory accessor (review finding 3) ──────
+
+
+def test_live_inventory_starts_unavailable_and_empty(checkout):
+    assert collector(checkout).live_inventory() == collector_module.LiveInventory(state="unavailable", sessions=(),
+                                                                                    revision=0)
+
+
+def test_live_inventory_includes_a_session_the_projector_deferred_and_never_carded(checkout, root, monkeypatch):
+    _budgets(monkeypatch, regular_cap=0)
+    s = sess(root, name="never-carded")
+    c = collector(checkout)
+    c._publish(Inventory(sessions=[s]))
+    assert c.snapshot().fleet.sessions == [], "no cached card, so the projection omits it"
+    inv = c.live_inventory()
+    assert inv.state == "ok" and inv.sessions == (("never-carded", os.path.realpath(s.root)),)
+
+
+def test_live_inventory_revision_is_the_published_snapshots(checkout, root):
+    c = collector(checkout)
+    for _ in range(3):
+        c._publish(Inventory(sessions=[sess(root)]))
+        assert c.live_inventory().revision == c.snapshot().revision == c.snapshot().fleet.revision
+
+
+def test_an_unavailable_tick_flips_live_inventory_to_unavailable_and_keeps_its_sessions(checkout, root):
+    c = collector(checkout)
+    c._publish(Inventory(sessions=[sess(root)]))
+    ok = c.live_inventory()
+    c._publish(Inventory(state="unavailable", detail="tmux timed out"))
+    flipped = c.live_inventory()
+    assert flipped.state == "unavailable" and flipped.sessions == ok.sessions and flipped.revision == ok.revision
+    assert ok.state == "ok", "a published value is never mutated"
+    c._publish(Inventory(sessions=[]))
+    assert c.live_inventory().state == "ok" and c.live_inventory().sessions == ()
+
+
+def test_the_accessor_changes_nothing_in_the_published_snapshot(checkout, root):
+    def dump(c) -> str:
+        fleet = c.snapshot().fleet.model_dump(mode="json")
+        fleet.pop("generated_at")
+        fleet["board"].pop("last_success_age_s", None)
+        for card in fleet["sessions"]:
+            card.pop("generated_at", None)
+        return json.dumps(fleet, sort_keys=True)
+
+    inv = Inventory(sessions=[sess(root), sess(root, name="forge-b", sid="$22")])
+    reading, quiet = collector(checkout), collector(checkout)
+    for _ in range(2):
+        reading._publish(inv)
+        reading.live_inventory()
+        quiet._publish(inv)
+    assert dump(reading) == dump(quiet)
+    assert "live_inventory" not in dump(reading)

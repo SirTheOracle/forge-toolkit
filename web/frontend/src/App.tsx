@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { ApiProblem, getFleet, getOperation, newRequestId, postAction, postSpawn, postEndPreview, postFinishEnd } from "./api";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { ApiProblem, getDormantSessions, getFleet, getOperation, newRequestId, postAction, postSpawn, postEndPreview, postFinishEnd } from "./api";
 import EndSession from "./components/EndSession";
 import EndNotices from "./components/EndNotices";
 import type { ActionBody } from "./api";
-import type { EndNotice, EndPreview, OperationReceipt } from "./types";
+import type { DormantSessions, EndNotice, EndPreview, OperationReceipt } from "./types";
 import Inbox from "./components/Inbox";
 import type { InboxFilter } from "./components/Inbox";
 import SessionDetail from "./components/SessionDetail";
@@ -31,6 +31,8 @@ interface Intent {
   receipt?: OperationReceipt; error?: string; retry?: boolean; uncertain?: boolean;
   /** Composer sends only: which draft, at which edit revision, and whether it was cleared. */
   draftKey?: string; draftRevision?: number; draftCleared?: boolean;
+  /** Spawns only (cc-start-session-picker): blank name, typed name, or a listed row's Resume. */
+  kind?: "new" | "typed" | "resume";
 }
 const STORE = "forge-web.intents";
 const REVS = "forge-web.draft-revisions";
@@ -60,6 +62,8 @@ export default function App() {
   const [projectId, setProjectId] = useState("");
   const [name, setName] = useState("");
   const [spawnOpen, setSpawnOpen] = useState(false);
+  // cc-start-session-picker: a Resume the refreshed list no longer offered (nothing was sent).
+  const [resumeNotice, setResumeNotice] = useState("");
   const spawnButton = useRef<HTMLButtonElement>(null);
   const theme = useTheme();
   const fleet = useQuery({ queryKey: ["fleet"], queryFn: getFleet, refetchInterval: 1000 });
@@ -318,6 +322,69 @@ export default function App() {
     && !snapshot.board.unavailable_reason && snapshot.board.last_success_age_s !== null);
   const chosenProject = projectItems.some(p => p.id === projectId) ? projectId
     : (projectItems.find(p => p.launchable) ?? projectItems[0])?.id ?? "";
+  // cc-start-session-picker: the chosen project's not-running sessions. Fetched only while the
+  // New session popover is open, for a launchable project; keyed by project AND directory, so a
+  // repoint under the same id refetches and an answer for another project is never rendered.
+  const queryClient = useQueryClient();
+  const chosen = projectItems.find(p => p.id === chosenProject);
+  const chosenDirectory = chosen?.directory ?? "";
+  const dormant = useQuery({
+    queryKey: ["dormant", chosenProject, chosenDirectory],
+    queryFn: () => getDormantSessions(chosenProject),
+    enabled: spawnOpen && !panels.sessions && Boolean(chosen?.launchable),
+    refetchInterval: 5000, retry: false,
+  });
+  // Self-correction against the 1 s fleet: a "dormant" row whose name has gone live is hidden.
+  // "not_resumable" rows are never hidden (they are promised visible).
+  const liveNames = useMemo(() => new Set((allSessions ?? snapshot)?.sessions.map(s => s.identity.name) ?? []),
+    [allSessions, snapshot]);
+  const dormantView = useMemo(() => dormant.data && {
+    ...dormant.data, items: dormant.data.items.filter(i => !(i.status === "dormant" && liveNames.has(i.name))),
+  }, [dormant.data, liveNames]);
+  // The fleet's tmux state changing (either way) refetches the list, so a recovered tmux
+  // re-enables Resume within one poll and a regression never leaves a 5 s-old "ok" list offered.
+  const fleetTmux = allSessions?.tmux_state;
+  const lastTmux = useRef(fleetTmux);
+  useEffect(() => {
+    if (lastTmux.current !== undefined && lastTmux.current !== fleetTmux) void queryClient.invalidateQueries({ queryKey: ["dormant"] });
+    lastTmux.current = fleetTmux;
+  }, [fleetTmux, queryClient]);
+  // A launch outcome (including the recovery of an original Resume body) refetches the list.
+  const spawnSettled = spawn?.receipt && !pending(spawn) ? `${spawn.receipt.operation_id}:${spawn.receipt.state}` : "";
+  useEffect(() => { if (spawnSettled) void queryClient.invalidateQueries({ queryKey: ["dormant"] }); }, [spawnSettled, queryClient]);
+  useEffect(() => { setResumeNotice(""); }, [chosenProject]);
+  // One body builder for every start: the same "spawn" intent, submit, pending and retry contracts.
+  const startSpawn = (nameArg: string | undefined, kind: NonNullable<Intent["kind"]>): boolean => {
+    if (!snapshot || !chosenProject) return false;
+    void submit({ owner: "spawn", action: "spawn", kind, instance: snapshot.server_instance,
+      body: { request_id: newRequestId(), revision: snapshot.revision, expected_server_instance: snapshot.server_instance, project_id: chosenProject, ...(nameArg ? { name: nameArg } : {}) } });
+    return true;
+  };
+  // Read after the pre-send await: the CURRENT project, directory, live names and body builder
+  // (so the Resume body carries the fleet revision of the moment it is sent).
+  const latest = useRef({ project: chosenProject, directory: chosenDirectory, liveNames, startSpawn });
+  latest.current = { project: chosenProject, directory: chosenDirectory, liveNames, startSpawn };
+  // Resume (orchestrator default 1): refresh the list first; send only if it still offers that row
+  // for the same project and directory. Resolves true when the start was sent.
+  const resumeRow = async (row: string): Promise<boolean> => {
+    if (!chosen || (spawn && pending(spawn))) return false;
+    const project = chosenProject, directory = chosenDirectory;
+    setResumeNotice("");
+    let fresh: DormantSessions;
+    try {
+      fresh = await queryClient.fetchQuery({ queryKey: ["dormant", project, directory],
+        queryFn: () => getDormantSessions(project), staleTime: 0 });
+    } catch { return false; }                          // the list shows its error state
+    if (latest.current.project !== project || latest.current.directory !== directory) return false;
+    const offered = fresh.state === "ok" && fresh.project_id === project && !latest.current.liveNames.has(row)
+      && fresh.items.some(i => i.name === row && i.status === "dormant");
+    if (!offered) { setResumeNotice(`${row} can no longer be resumed. The list has been refreshed.`); return false; }
+    return latest.current.startSpawn(row, "resume");
+  };
+  const spawnComps = spawn?.receipt?.components;
+  const receiptNotice = spawn?.kind === "resume" && spawn.receipt?.state === "exited" && spawnComps?.worktree_resumed === false
+    && (spawnComps.spawn_result === "spawned" || spawnComps.spawn_result === "partial")
+    ? `${String(spawn.body.name ?? "")} could not be resumed, so a new session was started under that name.` : "";
   const selectedIntent = selected ? intents[selected] : undefined;
   const draftKey = selected ? `${selected}:composer` : "";
   const retry = (i: Intent | undefined) => i?.retry && !i.uncertain && (
@@ -325,8 +392,9 @@ export default function App() {
   );
   const spawnForm = <SpawnForm snapshot={snapshot} projectId={chosenProject} onProject={setProjectId} name={name} onName={setName}
     busy={Boolean(spawn && pending(spawn))}
-    onStart={() => { if (snapshot && chosenProject) void submit({ owner: "spawn", action: "spawn", instance: snapshot.server_instance,
-      body: { request_id: newRequestId(), revision: snapshot.revision, expected_server_instance: snapshot.server_instance, project_id: chosenProject, ...(name ? { name } : {}) } }); }}
+    onStart={() => { setResumeNotice(""); startSpawn(name || undefined, name ? "typed" : "new"); }}
+    dormant={{ status: dormant.status, data: dormantView, error: dormant.error, refetch: () => { void dormant.refetch(); } }}
+    onResume={resumeRow} now={snapshot?.generated_at} resumeNotice={resumeNotice} receiptNotice={receiptNotice}
     receipt={spawn?.receipt} error={spawn?.error} recovery={retry(spawn)} />;
   // Scope changes reset the inbox filter (D9) and are announced, as in the approved mock.
   const changeScope = (next: Scope) => {

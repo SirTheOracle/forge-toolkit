@@ -7,12 +7,18 @@ is wiring only.
     DELETE /api/projects/{id}                      -> 204                 (store write only)
     PUT    /api/projects/assignments/{session} {project_id} -> 204        (store write only)
     DELETE /api/projects/assignments/{session}     -> 204                 (back to repository match)
+    GET    /api/projects/{id}/dormant-sessions     -> DormantSessions     (read-only, no subprocess)
 
 None of them runs a child process. Every write is gated on the LAUNCHER's mutation switch only
 (`cfg.mutations_enabled_at_launch`); they run no CLI, so the contract probe is not consulted.
 DELETE changes nothing but the projects file, its lock and its temp file: the directory, its
 worktrees and every running session are left as they are (C4). An assignment names a session
 handle from the CURRENT confirmed inventory (tmux answered); anything else is refused.
+
+DORMANT SESSIONS (cc-start-session-picker) are read with file reads only (dormant.py) against
+the collector's last confirmed raw inventory (`collector.live_inventory()`), are not gated on
+mutations, and answer 200 with an explicit `state` for every condition the dialog renders. Their
+`detail` is always a fixed public sentence: no path, exception or YAML text reaches the body.
 
 HOST GUARD. These are the first routes that return filesystem structure. The server binds
 127.0.0.1 and sends no CORS headers, so a cross-origin page cannot read them — but a
@@ -24,6 +30,7 @@ attack is defeated by the name alone.
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 from typing import Any
@@ -31,18 +38,22 @@ from typing import Any
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 
+from . import dormant, repo_identity
 from .directories import DirectoryError, list_directory
 from .models import (
     HANDLE_RE,
     PROJECT_ID_RE,
     AssignmentRequest,
     DirectoryListing,
+    DormantSessions,
     Problem,
     ProjectCreateRequest,
     ProjectUpdateRequest,
     ProjectView,
 )
-from .projects import ProjectError, ProjectStore
+from .projects import ProjectError, ProjectStore, launch_blocker
+
+log = logging.getLogger("forge_web.project_api")
 
 LOOPBACK_NAMES = ("127.0.0.1", "localhost")
 GUARDED_PREFIXES = ("/api/directories", "/api/projects")
@@ -151,6 +162,44 @@ def install(app: FastAPI, *, store: ProjectStore, collector: Any, cfg: Any) -> N
             return _problem(CREATE_STATUS.get(exc.code, 400), exc.code, exc.detail)
         collector.refresh_projects()
         return Response(status_code=204)
+
+    @app.get("/api/projects/{project_id}/dormant-sessions", response_model=DormantSessions)
+    def get_dormant_sessions(project_id: str):
+        if not re.match(PROJECT_ID_RE, project_id):
+            return _problem(404, "unknown_project", "no project %s" % project_id)
+        state, records, _detail = store.load()
+        if state == "unavailable":
+            return _problem(409, "project_store_unavailable", "The project list can't be read right now.")
+        record = next((r for r in records if r.id == project_id), None) if state == "ok" else None
+        if record is None:
+            return _problem(404, "unknown_project", "no project %s" % project_id)
+
+        def answer(view_state: str, detail: str = "", items=None, revision: int = 0) -> DormantSessions:
+            return DormantSessions(project_id=project_id, state=view_state, detail=detail,
+                                   items=items or [], inventory_revision=revision)
+
+        try:
+            blocker = launch_blocker(record)
+            if blocker:
+                return answer("unlaunchable", dormant.public_blocker(blocker))
+            inventory = collector.live_inventory()
+            if inventory.state != "ok":
+                return answer("tmux_unavailable", dormant.TMUX_UNAVAILABLE_DETAIL)
+            ident = repo_identity.resolve(record.directory, fresh=True)
+            if ident.repo_id is None:
+                return answer("layout_unreadable", dormant.LAYOUT_DETAIL["no_main_worktree"])
+            layout = dormant.resolve_layout(record.directory, ident)
+            if isinstance(layout, dormant.LayoutError):
+                log.warning("dormant-sessions: project %s layout unreadable (%s)", project_id, layout.code)
+                return answer("layout_unreadable", layout.detail)
+            items = dormant.scan(ident.repo_id, layout, inventory.sessions)
+            if isinstance(items, dormant.ScanError):
+                log.warning("dormant-sessions: project %s worktree list unreadable (%s)", project_id, items.code)
+                return answer("layout_unreadable", items.detail)
+            return answer("ok", items=items, revision=inventory.revision)
+        except Exception:                     # noqa: BLE001 - a fixed sentence, details to the log
+            log.exception("dormant-sessions listing failed for project %s", project_id)
+            return answer("layout_unreadable", dormant.LAYOUT_DETAIL["unexpected"])
 
     @app.put("/api/projects/assignments/{session_key}", status_code=204)
     def put_assignment(session_key: str, payload: AssignmentRequest):

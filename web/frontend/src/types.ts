@@ -325,6 +325,27 @@ export interface DirectoryListing {
   shortcuts: { name: string; directory: string }[];
 }
 
+/** cc-start-session-picker: mirror of models.DormantSession. Never a path. */
+export interface DormantSession {
+  /** The POST /api/spawn name ("dormant") or the worktree folder's leaf ("not_resumable"). */
+  name: string;
+  /** "feat/x", "detached at a41c9e2", or null when unreadable. */
+  branch: string | null;
+  /** ISO-8601 UTC from file times (a proxy); null when unknown. */
+  last_activity: string | null;
+  status: "dormant" | "not_resumable";
+  reason: "name_in_use" | "outside_layout" | "unsupported_name" | null;
+}
+
+/** GET /api/projects/{id}/dormant-sessions. `detail` is a fixed public sentence. */
+export interface DormantSessions {
+  project_id: string;
+  state: "ok" | "unlaunchable" | "tmux_unavailable" | "layout_unreadable";
+  detail: string;
+  items: DormantSession[];
+  inventory_revision: number;
+}
+
 export interface UnattributedPromptRow {
   session: string;
   pane: string;
