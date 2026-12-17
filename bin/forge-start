@@ -271,6 +271,18 @@ if [ "$POPULATE" = 1 ] || [ "$FORGE_START_WORKTREE" != 1 ]; then
     fi
 fi
 
+# new-project-hook-registration DC1 — `forge spawn` registers (cmd_spawn step 2) but a
+# terminal forge-start never did, so a never-registered root launched its panes with no
+# forge-cc-hook entries (Codex reads hooks.json once at process start). Register the
+# directory the panes launch in, after $DIR is final and before any tmux state.
+# Populate mode is driven by `forge spawn`, which has already registered.
+if [ "$POPULATE" = 0 ]; then
+    if ! "$FORGE_BIN" register "$DIR" >/dev/null; then
+        echo "forge-start: hook registration failed for $DIR; no panes were launched (run: forge register '$DIR')" >&2
+        exit 3
+    fi
+fi
+
 # Per-pane role stamps (P1d) — ONLY in populate mode; plain mode keeps the
 # byte-identical launch strings (HC4/HC5: forge-1..4 stay stamp-free, structural).
 if [ "$POPULATE" = 1 ]; then

@@ -157,6 +157,29 @@ python3 -c 'import json,sys;e=json.load(open(sys.argv[1]));assert e["schema"]=="
 out=$(TMUX_LOG="$TMUX_LOG" FORGE_TMUX_BIN="$FAKE" FAKE_PANES=1 FORGE_TMUX_LIST="$WORK/t9.tsv" spawn --root "$R" --dry-run 2>&1); rc=$?
 { [ "$rc" -eq 3 ] && echo "$out" | grep -q 'PLAN NEEDS-REPAIR'; } && ok "T9 dry-run PLAN NEEDS-REPAIR rc=3" || bad "T9 dry-run (rc=$rc): $out"
 
+echo "── spawn: a path-less tmux session is never the session at the root (new-project-hook-registration DC2) ──"
+# Run from cd "$R": the Command Center runs forge spawn with cwd = the new worktree, and an
+# empty session_path resolved with `cd ''` would print that cwd.
+new_repo emptyroot
+printf 'ghost\t\n' > "$WORK/tempty1.tsv"
+TL tempty1
+out=$(cd "$R" && TMUX_LOG="$TMUX_LOG" FORGE_TMUX_BIN="$FAKE" FAKE_NEW_RC=1 FAKE_PANES=5 FORGE_TMUX_LIST="$WORK/tempty1.tsv" spawn ghost --root "$R" --no-populate 2>&1); rc=$?
+{ [ "$rc" -ne 0 ] && ! echo "$out" | grep -q 'ENSURE @' && echo "$out" | grep -q 'COLLISION'; } \
+  && ok "T-EMPTYPATH-SAME-NAME: empty-path row prints no ENSURE; COLLISION refusal" \
+  || bad "T-EMPTYPATH-SAME-NAME (rc=$rc): $out"
+printf 'leak\t\n' > "$WORK/tempty2.tsv"
+TL tempty2
+out=$(cd "$R" && TMUX_LOG="$TMUX_LOG" FORGE_TMUX_BIN="$FAKE" FAKE_NEW_RC=1 FAKE_PANES=5 FORGE_TMUX_LIST="$WORK/tempty2.tsv" spawn fresh --root "$R" --no-populate 2>&1); rc=$?
+{ [ "$rc" -ne 0 ] && ! echo "$out" | grep -q 'ENSURE @'; } \
+  && ok "T-EMPTYPATH-OTHER-NAME: a leaked path-less session is never taken for the root" \
+  || bad "T-EMPTYPATH-OTHER-NAME (rc=$rc): $out"
+printf 'eqsess\t%s\n' "$R" > "$WORK/tempty3.tsv"
+TL tempty3
+out=$(cd "$R" && TMUX_LOG="$TMUX_LOG" FORGE_TMUX_BIN="$FAKE" FAKE_PANES=5 FORGE_TMUX_LIST="$WORK/tempty3.tsv" spawn --root "$R" 2>&1); rc=$?
+{ [ "$rc" -eq 0 ] && echo "$out" | grep -q 'ENSURE @eqsess'; } \
+  && ok "T-EQUALPATH-STILL-ENSURES: a session whose path equals the root is still ENSURE" \
+  || bad "T-EQUALPATH-STILL-ENSURES (rc=$rc): $out"
+
 echo "── spawn: billing gates; dry-run reports the verdict (T10) ──"
 new_repo billroot
 TL t10
