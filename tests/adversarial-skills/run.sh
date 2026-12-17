@@ -846,7 +846,8 @@ _ih="$(cd "$(mktemp -d)" && pwd -P)"; _ie=""
 _ienv(){ HOME="$_ih/home" FORGE_CONFIG_DIR="$_ih/home/.config/forge" "$@"; }
 # Round 5 B7: `.codex` exists in the scratch HOME, so install deploys the Codex skills too.
 mkdir -p "$_ih/home/.codex" "$_ih/stale"
-git -C "$ROOT" archive HEAD | tar -x -C "$_ih/stale"
+( cd "$ROOT" && git ls-files --cached --others --exclude-standard -z |
+  tar -cf - --null -T - ) | tar -xf - -C "$_ih/stale"
 for _f in skills/forge-orchestrator/SKILL.md prompts/coding.txt prompts/fix-code.txt; do
   grep -v 'Every initiative has a written plan\|initiative task' "$ROOT/$_f" > "$_ih/stale/$_f"
 done
@@ -865,19 +866,19 @@ _iconverged(){
     && grep -q 'initiative start --kind adhoc' "$_isk" && grep -q 'initiative pr --slug' "$_isk" \
     && [ -f "$_icx" ] && [ ! -L "$_icx" ] && [ ! -L "$(dirname "$_icx")" ] \
     && diff -rq --exclude=.DS_Store "$ROOT/codex-skills/forge-orchestrator" "$(dirname "$_icx")" >/dev/null; }
-( cd "$_ih/stale" && _ienv ./install.sh >/dev/null 2>&1 ) || _ie="$_ie stale-install-failed"
+( cd "$_ih/stale" && _ienv ./install.sh --skip-checks --skip-command-center >/dev/null 2>&1 ) || _ie="$_ie stale-install-failed"
 _istale="$(_idrift)"
 for _n in 'skills/forge-orchestrator' 'prompts/coding.txt' 'prompts/fix-code.txt'; do
   printf '%s' "$_istale" | grep -q "$_n — DIFFERS" || _ie="$_ie (1)$_n-not-reported"
 done
-_iout="$(cd "$ROOT" && _ienv ./install.sh 2>&1)"
+_iout="$(cd "$ROOT" && _ienv ./install.sh --skip-checks --skip-command-center 2>&1)"
 printf '%s' "$_iout" | grep -q 'Preserved existing: .*/.claude/skills/forge-orchestrator$' || _ie="$_ie (2)plain-install-refreshed-or-silent"
 _idrift | grep -q 'skills/forge-orchestrator — DIFFERS' || _ie="$_ie (2)stale-after-plain-install-not-reported"
 mkdir -p "$_ih/aside"
 mkdir -p "$_ih/aside/codex"
 mv "$_ih/home/.claude/skills/forge-orchestrator" "$_ipr/coding.txt" "$_ipr/fix-code.txt" "$_ih/aside/"
 mv "$_ih/home/.codex/skills/forge-orchestrator" "$_ih/aside/codex/"
-( cd "$ROOT" && _ienv ./install.sh >/dev/null 2>&1 ) || _ie="$_ie (3)install-failed"
+( cd "$ROOT" && _ienv ./install.sh --skip-checks --skip-command-center >/dev/null 2>&1 ) || _ie="$_ie (3)install-failed"
 _iconverged || _ie="$_ie (3)not-converged-after-move-aside"
 _ifinal="$(_idrift)"
 for _n in 'skills/forge-orchestrator — identical' 'codex-skills/forge-orchestrator — identical (codex)' 'prompts/coding.txt — identical' 'prompts/fix-code.txt — identical'; do

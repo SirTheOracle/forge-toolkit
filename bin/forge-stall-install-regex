@@ -43,7 +43,13 @@ if [ -z "$PROJECT_ROOT" ] || [ ! -d "$PROJECT_ROOT" ]; then
     exit 1
 fi
 
-TOOLKIT_ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
+_self="${BASH_SOURCE[0]}"
+while [ -L "$_self" ]; do
+    _here="$(cd "$(dirname "$_self")" && pwd -P)"
+    _self="$(readlink "$_self")"
+    case "$_self" in /*) ;; *) _self="$_here/$_self" ;; esac
+done
+TOOLKIT_ROOT="$(cd "$(dirname "$_self")/.." && pwd -P)"
 SOURCE="$TOOLKIT_ROOT/config/idle-prompts.yml"
 RUNTIME_FILE="$HOME/.config/forge/idle-prompts.yml"
 python3 - "$SOURCE" <<'PY'

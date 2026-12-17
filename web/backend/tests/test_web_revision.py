@@ -236,3 +236,23 @@ def test_real_nested_cli_read_keeps_venv_runtime_with_cellar_tmux(checkout,proje
     assert json.loads(result.stdout)['schema']=='cc-board/1'
     chosen=subprocess.check_output(['python3','-c','import sys,yaml;print(sys.executable)'],env=env,text=True).strip()
     assert Path(chosen).parent == Path(sys.executable).parent
+
+def test_forge_venv_is_checked_and_preferred_for_nested_clis(checkout):
+    import shlex
+    import shutil
+    import sys
+
+    home = Path(checkout.env["HOME"])
+    venv_python = home / ".local/share/forge/venv/bin/python3"
+    venv_python.parent.mkdir(parents=True)
+    calls = home / "python-calls"
+    venv_python.write_text("#!/bin/sh\nprintf 'forge-venv\\n' >> " + shlex.quote(str(calls))
+                           + "\nexec " + shlex.quote(sys.executable) + ' "$@"\n')
+    venv_python.chmod(0o755)
+
+    cfg = checkout.cfg()
+    assert calls.read_text().splitlines() == ["forge-venv"]
+    env = child_env(cfg)
+    assert shutil.which("python3", path=env["PATH"]) == str(venv_python)
+    subprocess.run(["python3", "-c", "import yaml"], env=env, check=True)
+    assert calls.read_text().splitlines() == ["forge-venv", "forge-venv"]

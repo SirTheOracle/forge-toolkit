@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -39,6 +40,10 @@ exit "${STUB_RC:-0}"
 """
 
 _TMUX = """#!/bin/bash
+if [ "${1:-}" = "show-environment" ] && [ "${4:-}" = "FORGE_WORKERS" ]; then
+  printf 'unknown variable: FORGE_WORKERS\n' >&2
+  exit 1
+fi
 for a in "$@"; do
   if [ "$a" = "capture-pane" ]; then
     [ -f "${FAKE_TMUX_SCREEN:-/nonexistent}" ] && cat "$FAKE_TMUX_SCREEN"
@@ -100,6 +105,8 @@ def checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Checkout:
     # package satisfies config.load()'s containment check without copying the source tree.
     real_src = Path(config_module.__file__).resolve().parent.parent
     (root / "web" / "backend" / "src").symlink_to(real_src, target_is_directory=True)
+    (root / "lib").mkdir()
+    shutil.copyfile(real_src.parents[2] / "lib" / "forge_panes.py", root / "lib" / "forge_panes.py")
 
     for name in ("forge", "forge-bridge", "forge-watch", "forge-start", "forge-broker"):
         _write_exec(root / "bin" / name, _STUB % {"name": name, "marker": MARKER})

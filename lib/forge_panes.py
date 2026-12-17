@@ -26,6 +26,7 @@ import datetime
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -33,6 +34,7 @@ from pathlib import Path
 
 TOOLKIT = Path(__file__).resolve().parents[1]
 SEATS = ((0, "claude"), (1, "claude-opus"), (2, "claude-sonnet"), (3, "codex-a"), (4, "codex-b"))
+WORKERS = tuple(seat for idx, seat in SEATS if idx)
 SHELLS = {"bash", "zsh", "sh", "fish", "dash", "ksh", "tcsh", "csh", "login"}
 NOT_UP = {"unrecognised", "exited", "dead"}
 EXCERPT_LINES = 12
@@ -58,11 +60,66 @@ def bridge_bin():
     return os.environ.get("FORGE_BRIDGE_BIN") or os.path.expanduser("~/bin/forge-bridge")
 
 
-def run(argv, timeout=10):
+def run(argv, timeout=10, env=None):
     try:
-        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, env=env)
     except (OSError, subprocess.SubprocessError):
         return None
+
+
+def install_mode(override=None):
+    if override:
+        return override
+    try:
+        record = json.loads((Path.home() / ".config/forge/install.json").read_text())
+        if record.get("schema") == "forge-install/1" and record.get("mode") == "claude-only":
+            return "claude-only"
+    except (OSError, ValueError, AttributeError):
+        pass
+    return "claude+codex"
+
+
+def roster(session, *, tmux=None, timeout=10, env=None):
+    """Read only the target session. Missing it is distinct from a failed read."""
+    target = session if re.fullmatch(r"\$[0-9]+", session) else "=" + session
+    cp = run([tmux or tmux_bin(), "show-environment", "-t", target, "FORGE_WORKERS"],
+             timeout=timeout, env=env)
+    if cp is not None:
+        value = cp.stdout.rstrip("\n")
+        if cp.returncode == 0 and value == "-FORGE_WORKERS":
+            return WORKERS
+        if (cp.returncode == 1 and not value
+                and cp.stderr.strip() == "unknown variable: FORGE_WORKERS"):
+            return WORKERS
+        if cp.returncode == 0 and value.startswith("FORGE_WORKERS="):
+            value = value[len("FORGE_WORKERS="):]
+            workers = tuple(value.split(","))
+            if all(w in WORKERS for w in workers) and len(set(workers)) == len(workers):
+                return workers
+            raise ValueError("ROSTER_INVALID %s %r" % (session, value))
+    raise ValueError("ROSTER_INVALID %s unreadable" % session)
+
+
+def current_session(root=None):
+    pane = os.environ.get("TMUX_PANE")
+    if pane:
+        cp = run([tmux_bin(), "display-message", "-p", "-t", pane, "#{session_name}"])
+        if cp is None or cp.returncode or not cp.stdout.strip():
+            raise ValueError("ROSTER_INVALID current-pane unreadable")
+        return cp.stdout.strip()
+    if not root:
+        return None
+    cp = run([tmux_bin(), "-u", "list-sessions", "-F", "#{session_name}\t#{session_path}"])
+    if cp is None or cp.returncode:
+        return None
+    sessions = []
+    for line in cp.stdout.splitlines():
+        fields = line.split("\t", 1)
+        if len(fields) == 2 and os.path.realpath(fields[1]) == os.path.realpath(root):
+            sessions.append(fields[0])
+    if len(sessions) > 1:
+        raise ValueError("ROSTER_INVALID %s ambiguous session" % root)
+    return sessions[0] if sessions else None
 
 
 def list_panes(session):
@@ -74,7 +131,7 @@ def list_panes(session):
     would make every forge pane outside it read as missing -> classify() -> "dead"."""
     # -u: tmux >= 3.6 rewrites tabs to "_" under a non-UTF-8 locale (test_tmux_locale.py).
     cp = run([tmux_bin(), "-u", "list-panes", "-t", "%s:0" % session, "-F",
-              "#{pane_index}\t#{pane_pid}\t#{pane_current_command}\t#{@forge-worker}\t#{@forge-provider}"])
+              "#{pane_index}\t#{pane_pid}\t#{pane_current_command}\t#{@forge-worker}\t#{@forge-provider}\t#{@forge-absent}"])
     if cp is None or cp.returncode != 0:
         return None
     panes = {}
@@ -82,7 +139,8 @@ def list_panes(session):
         parts = line.split("\t")
         if len(parts) < 5 or not parts[0].isdigit():
             continue
-        panes[int(parts[0])] = {"pid": parts[1], "command": parts[2], "worker": parts[3], "provider": parts[4]}
+        panes[int(parts[0])] = {"pid": parts[1], "command": parts[2], "worker": parts[3], "provider": parts[4],
+                                "absent": parts[5:] == ["1"]}
     return panes
 
 
@@ -137,7 +195,7 @@ def pane_state(session, idx, kind):
     return out if out in ("idle", "busy", "prompting") else "unknown"
 
 
-def classify(session, panes, table, indices=None):
+def classify(session, panes, table, indices=None, *, skip_absent=False):
     """One poll. Process facts first: a shell foreground is never read through the screen, so a
     CLI that exited and left its last footer on screen can never read as idle."""
     states = []
@@ -147,6 +205,8 @@ def classify(session, panes, table, indices=None):
         pane = panes.get(idx) if panes is not None else None
         if pane is None:
             states.append({"idx": idx, "worker": seat, "state": "dead"})
+            continue
+        if skip_absent and idx in (3, 4) and pane.get("absent"):
             continue
         worker = pane.get("worker") or seat
         command = os.path.basename((pane.get("command") or "").lstrip("-"))
@@ -260,7 +320,7 @@ def cmd_ready(args):
     deadline = time.monotonic() + timeout
     while True:
         panes = list_panes(args.session)
-        states = classify(args.session, panes, process_table(), indices)
+        states = classify(args.session, panes, process_table(), indices, skip_absent=True)
         ready = all(p["state"] == "idle" for p in states)
         if ready or args.clear_only or time.monotonic() >= deadline:
             break
@@ -310,6 +370,14 @@ def cmd_ready(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="forge panes-ready")
     sub = parser.add_subparsers(dest="cmd", required=True)
+    for name in ("roster", "absent"):
+        command = sub.add_parser(name)
+        command.add_argument("session")
+    current = sub.add_parser("current-roster")
+    current.add_argument("--root")
+    mode = sub.add_parser("install-mode")
+    mode.add_argument("override", nargs="?", choices=("claude-only", "claude+codex"))
+    sub.add_parser("settings-arg")
     ready = sub.add_parser("ready")
     ready.add_argument("--session", required=True)
     ready.add_argument("--root", required=True)
@@ -320,6 +388,28 @@ def main(argv=None):
     ready.add_argument("--clear-only", action="store_true")
     ready.add_argument("--pane", type=int, action="append", choices=range(5))
     args = parser.parse_args(argv)
+    if args.cmd == "install-mode":
+        print(install_mode(args.override))
+        return 0
+    if args.cmd == "settings-arg":
+        settings = Path.home() / ".config/forge/claude-pane-settings.json"
+        if settings.is_file():
+            print(" --settings " + shlex.quote(str(settings)))
+        return 0
+    if args.cmd in ("roster", "absent", "current-roster"):
+        try:
+            session = current_session(args.root) if args.cmd == "current-roster" else args.session
+            workers = roster(session) if session else WORKERS
+        except ValueError as exc:
+            print(exc, file=sys.stderr)
+            return 3
+        if args.cmd == "absent":
+            for worker in WORKERS:
+                if worker not in workers:
+                    print(worker)
+        else:
+            print(",".join(workers))
+        return 0
     try:
         float(args.timeout)
     except ValueError:

@@ -112,6 +112,29 @@ def cli_process(table, pane_pid, cli="codex"):
     return None
 
 
+def absent_state(pid, table):
+    """Inspect the absent seat's entire live tree, including the root process."""
+    if pid not in table:
+        return "unknown"
+    children = {}
+    for child, (parent, _) in table.items():
+        children.setdefault(parent, []).append(child)
+    stack, seen = [pid], set()
+    while stack:
+        child = stack.pop()
+        if child in seen:
+            continue
+        seen.add(child)
+        command = os.path.basename(table[child][1]).lstrip("-")
+        if command in {"claude", "claude-code", "codex", "node", "nodejs"}:
+            return command
+        stack.extend(children.get(child, ()))
+    command = os.path.basename(table[pid][1]).lstrip("-")
+    if command in {"bash", "zsh", "sh", "fish", "dash", "ksh", "tcsh", "csh", "login", "forge"}:
+        return "absent"
+    return "other"
+
+
 def mapped_executable(pid):
     fx = _fixture()
     if fx is not None:
@@ -383,6 +406,9 @@ def main(argv=None):
     one.add_argument("--cli", default="codex", choices=("codex", "claude"))
     one.add_argument("--managed", action="store_true")
     one.add_argument("--verdict", action="store_true")
+    absent = sub.add_parser("absent")
+    absent.add_argument("--pid", required=True)
+    absent.add_argument("--key")
     drift = sub.add_parser("drift")
     drift.add_argument("--all", action="store_true")
     drift.add_argument("--session")
@@ -399,6 +425,12 @@ def main(argv=None):
             pid = args.pid
         result = probe(pid, cli=args.cli, root=args.root, check_managed=args.managed)
         print(verdict(result) if args.verdict else json.dumps(result, sort_keys=True))
+        return 0
+    if args.cmd == "absent":
+        try:
+            print(absent_state(fixture_pane_pid(args.key, args.pid), process_table()))
+        except ProbeError:
+            print("unknown")
         return 0
     if args.cmd == "drift":
         return cmd_drift(args)

@@ -58,7 +58,11 @@ case "$1" in
       *) seq 0 "${P2_LAST_PANE:-4}" ;;
     esac ;;
   display-message) case "$*" in *session_created*) echo 1234 ;; *) echo "$P2_ROOT" ;; esac ;;
-  show-environment) echo 'TMUX_SESSION=sample' ;;
+  show-environment)
+    case "${@: -1}" in
+      FORGE_WORKERS) echo 'FORGE_WORKERS=claude-opus,claude-sonnet,codex-a,codex-b' ;;
+      *) echo 'TMUX_SESSION=sample' ;;
+    esac ;;
 esac
 exit 0
 """)

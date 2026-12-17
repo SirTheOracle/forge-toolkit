@@ -60,7 +60,18 @@ case "$1" in
       *) n="${FAKE_PANES:-5}"; i=0; while [ "$i" -lt "$n" ]; do echo "$i"; i=$((i+1)); done ;;
     esac ;;
   display-message) echo "${FAKE_DISP:-/tmp}" ;;
-  show-environment) [ -n "${FAKE_ENV_STAMP:-}" ] && echo "TMUX_SESSION=${FAKE_ENV_STAMP}"; exit 0 ;;
+  new-session)
+    for arg in "$@"; do
+      case "$arg" in FORGE_WORKERS=*) printf '%s\n' "$arg" > "$TMLOG.roster" ;; esac
+    done ;;
+  set-environment)
+    if [ "${4:-}" = FORGE_WORKERS ]; then printf 'FORGE_WORKERS=%s\n' "$5" > "$TMLOG.roster"; fi ;;
+  show-environment)
+    case "${4:-}" in
+      FORGE_WORKERS)
+        if [ "${FAKE_ROSTER_MISMATCH:-0}" = 1 ]; then echo FORGE_WORKERS=bad; else cat "$TMLOG.roster"; fi ;;
+      TMUX_SESSION) [ -n "${FAKE_ENV_STAMP:-}" ] && echo "TMUX_SESSION=${FAKE_ENV_STAMP}"; exit 0 ;;
+    esac ;;
   *) exit 0 ;;
 esac
 SH
@@ -249,6 +260,69 @@ TMLOG="$WORK/roles2.log"; : > "$TMLOG"
 out=$( TMLOG="$TMLOG" PATH="$SHIM:$PATH" FAKE_HAS_RC=0 FAKE_PANES=1 FAKE_ENV_STAMP=psess2 FAKE_DISP="$POPROOT" FORGE_BRIDGE_BIN="$FB" HOME="$WORK/h" bash "$START" --populate-existing psess2 2>&1 ); rc=$?
 [ "$rc" -eq 0 ] && ok "stamped populate exits 0" || bad "stamped populate (rc=$rc): $out"
 grep -q 'respawn-pane' "$TMLOG" && bad "stamped populate respawned pane 0 (should be no-op)" || ok "stamped populate never respawns pane 0 (idempotent)"
+
+echo "── T-START-CLAUDE-ONLY: install mode, no Codex preflight, and both populate stamp paths ──"
+C_HOME="$WORK/claude home"; mkdir -p "$C_HOME/.config/forge"
+printf '{"schema":"forge-install/1","mode":"claude-only"}\n' > "$C_HOME/.config/forge/install.json"
+printf '{}\n' > "$C_HOME/.config/forge/claude-pane-settings.json"
+C_DOCTOR="$WORK/c-doctor"
+printf '#!/bin/bash\necho called >> "%s"\nexit 69\n' "$WORK/claude-only-doctor.log" > "$C_DOCTOR"; chmod +x "$C_DOCTOR"
+for mode in plain stamped unstamped; do
+  TMLOG="$WORK/claude-$mode.log"; : > "$TMLOG"
+  case "$mode" in
+    plain) set -- --here only; has=1; stamp=""; pcount=5 ;;
+    stamped) set -- --populate-existing only; has=0; stamp=only; pcount=1 ;;
+    unstamped) set -- --populate-existing only; has=0; stamp=""; pcount=1 ;;
+  esac
+  out=$(cd "$POPROOT" && HOME="$C_HOME" PATH="$SHIM:$PATH" TMLOG="$TMLOG" \
+    FORGE_BIN="$RA" FORGE_BRIDGE_BIN="$FB" FORGE_CODEX_DOCTOR_BIN="$C_DOCTOR" \
+    FAKE_ENV_STAMP="$stamp" FAKE_HAS_RC="$has" FAKE_PANES="$pcount" FAKE_DISP="$POPROOT" bash "$START" "$@" 2>&1)
+  rc=$?
+  sed -e "s|$POPROOT|__DIR__|g" -e "s|'$C_HOME/.config/forge/claude-pane-settings.json'|__SETTINGS__|g" "$TMLOG" > "$TMLOG.norm"
+  { [ "$rc" = 0 ] && diff -u "$ROOT/tests/forge-start/golden-claude-$mode.log" "$TMLOG.norm" \
+      && [ "$(grep -c 'not in this session' <<<"$out")" = 2 ] && [ ! -e "$WORK/claude-only-doctor.log" ]; } \
+    && ok "T-START-CLAUDE-ONLY $mode stamps and launches correctly" || bad "T-START-CLAUDE-ONLY $mode rc=$rc out=$out"
+done
+
+TMLOG="$WORK/claude-with-codex.log"; : > "$TMLOG"
+out=$(cd "$POPROOT" && HOME="$C_HOME" PATH="$SHIM:$PATH" TMLOG="$TMLOG" FORGE_BRIDGE_BIN="$FB" \
+    FORGE_BIN="$RA" bash "$START" --here --with-codex override 2>&1); rc=$?
+{ [ "$rc" = 0 ] && grep -q 'FORGE_WORKERS=claude-opus,claude-sonnet,codex-a,codex-b' "$TMLOG" \
+    && grep -q 'forge codex-launch' "$TMLOG"; } && ok "T-START-WITH-CODEX overrides install mode" || bad "T-START-WITH-CODEX rc=$rc out=$out"
+
+TMLOG="$WORK/claude-bad-stamp.log"; : > "$TMLOG"
+out=$(cd "$POPROOT" && HOME="$C_HOME" PATH="$SHIM:$PATH" TMLOG="$TMLOG" FORGE_BIN="$RA" FORGE_BRIDGE_BIN="$FB" \
+    FAKE_HAS_RC=0 FAKE_PANES=1 FAKE_ENV_STAMP=only FAKE_DISP="$POPROOT" FAKE_ROSTER_MISMATCH=1 \
+    bash "$START" --populate-existing only 2>&1); rc=$?
+{ [ "$rc" = 1 ] && grep -q 'worker roster stamp missing or mismatched' <<<"$out" \
+    && ! grep -qE '^(split-window|send-keys|kill-session) ' "$TMLOG"; } \
+  && ok "T-START-ROSTER-MISMATCH aborts populate before split" || bad "T-START-ROSTER-MISMATCH rc=$rc out=$out"
+
+# A disposable launch tree makes only the read-only host route return qualified.
+Q="$WORK/qualified-toolkit"; mkdir -p "$Q/bin" "$Q/lib"
+cp "$START" "$Q/bin/forge-start"; cp "$ROOT/bin/forge" "$Q/bin/forge"; cp "$ROOT/lib/forge_panes.py" "$Q/lib/forge_panes.py"
+cat > "$Q/bin/forge-orchestrator-host" <<'PYHOST'
+import os
+import sys
+
+with open(os.environ["HOSTCALLS"], "a") as out:
+    out.write(sys.argv[1] + "\n")
+assert sys.argv[1] == "route", sys.argv
+print("qualified")
+PYHOST
+for launcher in start spawn; do
+  TMLOG="$WORK/claude-qualified-$launcher.log"; : > "$TMLOG"; : > "$BRKLOG"; : > "$WORK/host.calls"
+  case "$launcher" in start) set -- "$Q/bin/forge-start" --here refusal ;; spawn) set -- "$Q/bin/forge" spawn --root "$POPROOT" --name refusal ;; esac
+  out=$(cd "$POPROOT" && HOME="$C_HOME" PATH="$SHIM:$PATH" TMLOG="$TMLOG" HOSTCALLS="$WORK/host.calls" bash "$@" 2>&1); rc=$?
+  { [ "$rc" = 3 ] && grep -q "CLAUDE_ONLY_UNSUPPORTED qualified root $POPROOT" <<<"$out" \
+      && [ "$(cat "$WORK/host.calls")" = route ] && [ ! -s "$TMLOG" ] && [ ! -s "$BRKLOG" ]; } \
+    && ok "T-START-QUALIFIED-CLAUDE-ONLY refuses $launcher before any launch" || bad "T-START-QUALIFIED-CLAUDE-ONLY $launcher rc=$rc out=$out"
+done
+TMLOG="$WORK/claude-explicit-codex.log"; : > "$TMLOG"; : > "$WORK/host.calls"
+out=$(cd "$POPROOT" && HOME="$C_HOME" PATH="$SHIM:$PATH" TMLOG="$TMLOG" HOSTCALLS="$WORK/host.calls" \
+  bash "$Q/bin/forge-start" --claude-only --orchestrator codex --here refusal 2>&1); rc=$?
+{ [ "$rc" = 3 ] && grep -q CLAUDE_ONLY_UNSUPPORTED <<<"$out" && [ ! -s "$TMLOG" ] && [ ! -s "$WORK/host.calls" ]; } \
+  && ok "T-START-CLAUDE-ONLY explicit Codex host refuses before route" || bad "T-START-CLAUDE-ONLY explicit Codex rc=$rc out=$out"
 
 if command -v tmux >/dev/null 2>&1; then
   echo "── T-START-POP-TRAP-LIVE: real tmux, injected failure, session survives ──"

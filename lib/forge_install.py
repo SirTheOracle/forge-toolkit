@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 
@@ -51,6 +52,14 @@ def _manage_locked(action, source, target, state):
         else:
             with source.open("rb") as incoming, target.open("xb") as outgoing:
                 shutil.copyfileobj(incoming, outgoing)
+            if source.stat().st_mode & 0o100:
+                target.chmod(target.stat().st_mode | 0o100)
+        owned[key] = identity(target)
+    elif action == "record":
+        if target.exists() or target.is_symlink():
+            if key not in owned or owned[key] != identity(target):
+                raise ValueError("refusing to overwrite an unowned or modified install record")
+        write_atomic_json(target, json.loads(source.read_text()))
         owned[key] = identity(target)
     elif action == "remove":
         if key not in owned or identity(target) != owned[key]:
@@ -63,21 +72,62 @@ def _manage_locked(action, source, target, state):
         del owned[key]
     else:
         raise ValueError("unknown ownership operation")
-    state.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=".ownership-", dir=state.parent)
+    write_atomic_json(state, owned)
+
+
+def write_atomic_json(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".forge-install-", dir=path.parent)
     try:
         with os.fdopen(fd, "w") as stream:
-            json.dump(owned, stream, sort_keys=True, indent=2)
+            json.dump(data, stream, sort_keys=True, indent=2)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(tmp, state)
+        os.replace(tmp, path)
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
 
 
+def installed_inventory(checkout, config, home):
+    checkout, config, home = map(Path, (checkout, config, home))
+    receipt = config / "install-ownership.json"
+    owned = json.loads(receipt.read_text()) if receipt.exists() else {}
+    paths = {Path(target) for target in owned}
+    paths.update(config.glob("*"))
+    paths.add(home / "Applications/Forge Gate.app/Contents/Resources")
+    git_paths = subprocess.check_output(["git", "-C", str(checkout), "ls-files", "-z", "--cached"])
+    paths.update(checkout / os.fsdecode(path) for path in git_paths.split(b"\0") if path)
+    result = set()
+    for path in paths:
+        if path.is_dir() and not path.is_symlink():
+            result.update(child for child in path.rglob("*") if child.is_file() or child.is_symlink())
+        elif path.exists() or path.is_symlink() or checkout in path.parents:
+            result.add(path)
+    for path in sorted(result):
+        sys.stdout.buffer.write(os.fsencode(path.absolute()) + b"\0")
+
+
+def remove_owned_app(home):
+    app = Path(home) / "Applications/Forge Gate.app"
+    if app.is_symlink() or not app.is_dir() or app.parent.is_symlink():
+        return
+    identity = subprocess.run(
+        ["/usr/libexec/PlistBuddy", "-c", "Print :CFBundleIdentifier", str(app / "Contents/Info.plist")],
+        capture_output=True, text=True,
+    )
+    if identity.returncode == 0 and identity.stdout.strip() == "com.forge.gate":
+        shutil.rmtree(app)
+
+
 if __name__ == "__main__":
     try:
-        manage(*sys.argv[1:])
+        command, *args = sys.argv[1:]
+        if command == "inventory":
+            installed_inventory(*args)
+        elif command == "remove-app":
+            remove_owned_app(*args)
+        else:
+            manage(command, *args)
     except (OSError, ValueError) as exc:
         sys.exit("INSTALL_REFUSED: " + str(exc))

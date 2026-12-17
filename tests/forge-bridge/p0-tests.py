@@ -560,7 +560,12 @@ if cmd=='display-message':
  text=args[-1]
  for k,v in row.items():text=text.replace('#{'+k+'}',v)
  print(text);sys.exit(0)
-if cmd=='show-environment':print('FORGE_LAYOUT=2');sys.exit(0)
+if cmd == 'show-environment':
+ if args[-1] == 'FORGE_WORKERS':
+  if os.environ.get('WEB_ROSTER_UNREADABLE') == '1':
+   sys.exit(2)
+  print('unknown variable: FORGE_WORKERS', file=sys.stderr);sys.exit(1)
+ print('FORGE_LAYOUT=2');sys.exit(0)
 if cmd=='list-panes':
  if not row:sys.exit(1)
  for i in range(int(row['window_panes'])):print(str(i)+' '+['claude','claude-opus','claude-sonnet','codex-a','codex-b'][i])
@@ -746,13 +751,15 @@ os.execv('''+repr(realrm)+''',['''+repr(realrm)+''',*sys.argv[1:]])
         rc,out=self.run_cli(self.forge,'web-contract-version');self.assertEqual((rc,out),(0,'forge-web-contract/1\n'))
         rc,out=self.run_cli(self.forge,'help');self.assertEqual(rc,0,out)
         for text in ('web-contract-version','--expected-session-id','forge board --json'):self.assertIn(text,out)
-        self.assertEqual(out.rstrip().splitlines()[-1],'                 per forge pane: running vs installed CLI version, stale/unmanaged/drift/ok (read-only)')  # whole usage block (command-center-end-session A1; last line shifts to headless-start-update-prompts' cli-drift doc once that feature's merge extends the header past orchestrator-recover)
+        lines = out.splitlines()
+        self.assertIn('                 per forge pane: running vs installed CLI version, stale/unmanaged/drift/ok (read-only)', lines)
+        self.assertTrue(any(line.startswith('  forge doctor ') for line in lines), out)
         self.assertIn('  forge gc [--root PATH] [--days N]',out.splitlines()); self.assertIn('  forge end --finish END_ID --root PATH [--json]',out.splitlines())
 
 class WebBridgeContractTests(WebContractFixture):
     def test_T7_T23_classes_expectations_and_legacy_switch(self):
         for enforce in ('0','1'):
-            env={'FORGE_IDENTITY_ENFORCE':enforce}
+            env={'FORGE_IDENTITY_ENFORCE':enforce} | {'WEB_ROSTER_UNREADABLE': '1'}
             # A one-pane target proves target-file has no five-pane prerequisite.
             self.topology['web-a']['window_panes']='1';self.save_topology()
             rc,out=self.park(env=env);self.assertEqual(rc,0,out);self.assertIn('PARK NOOP',out)

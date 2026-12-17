@@ -433,7 +433,7 @@ PANE_SCREENS = {}
 PANE_INVENTORY_OK = False
 PANE_FORMAT = ('#{session_name}\t#{window_index}\t#{pane_index}\t#{pane_id}\t'
                '#{pane_height}\t#{pane_width}\t#{pane_current_command}\t'
-               '#{@forge-worker}\t#{@forge-provider}')
+               '#{@forge-worker}\t#{@forge-provider}\t#{@forge-absent}')
 
 def pane_identity(pane):
     return [pane['sess'], pane['window'], pane['pane'], *SESSION_IDENTITIES.get(pane['sess'], ())]
@@ -474,9 +474,9 @@ def tmux_pane_snapshots():
     PANE_INVENTORY_OK = True
     for line in lines:
         fields = line.split('\t')
-        if len(fields) != 9:
+        if len(fields) not in (9, 10) or fields[9:] == ['1']:
             continue
-        sess, window, pane, pid, height, width, cmd, worker, provider = fields
+        sess, window, pane, pid, height, width, cmd, worker, provider = fields[:9]
         if not (window.isdecimal() and pane.isdecimal() and re.fullmatch(r'%[0-9]+', pid)):
             continue
         PANE_LISTED[pid] = dict(sess=sess, window=window, pane=pane, height=height,
@@ -3727,6 +3727,13 @@ print(f"confirmed delivery of sentinel {st['id']}")
 PY
         return
     fi
+    local probe_path
+    probe_path="$(/usr/libexec/PlistBuddy -c 'Print :EnvironmentVariables:PATH' "$PLIST" 2>/dev/null)" || probe_path="$PATH"
+    (
+        PATH="$probe_path"
+        command -v python3
+        python3 -c 'import yaml; print("import yaml ok")'
+    ) || { echo "forge-watch: the watcher Python cannot import yaml" >&2; return 1; }
     local id; id="st-$(date -u +%Y%m%dT%H%M%SZ)-$$"
     FW_ID="$id" FW_CACHE="$CACHE_DIR" python3 - <<'PY'
 import os, json, datetime
@@ -3741,15 +3748,13 @@ PY
 }
 
 cmd_install() {
-    # launchd runs with a minimal PATH (/usr/bin:/bin:/usr/sbin:/sbin) that does
-    # NOT include Homebrew — where tmux and (often) python3 live. Without this,
-    # `tmux list-sessions` fails to launch and the agent silently sees zero
-    # sessions. Bake in the dirs of the tmux/python3 we resolve right now.
+    # launchd does not inherit the user's login PATH.
     local tmux_dir py_dir fw_path
     tmux_dir="$(dirname "$(command -v tmux 2>/dev/null || echo /opt/homebrew/bin/tmux)")"
     py_dir="$(dirname "$(command -v python3 2>/dev/null || echo /usr/bin/python3)")"
-    fw_path="$tmux_dir:$py_dir:/usr/bin:/bin:/usr/sbin:/sbin"
+    fw_path="$HOME/bin:$HOME/.local/share/forge/venv/bin:/opt/homebrew/bin:$tmux_dir:$py_dir:/usr/bin:/bin:/usr/sbin:/sbin"
 
+    mkdir -p "$(dirname "$PLIST")"
     cat > "$PLIST" <<PLISTEOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

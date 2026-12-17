@@ -10,11 +10,10 @@ project:
 # name as the final argv); it splits panes and launches CLIs but never creates,
 # renames, or kills the session. Default if omitted: forge-start --populate-existing.
 forge:
-  # Optional automatic-worktree policy. Defaults are dirname(source),
+  # Optional automatic-worktree policy. Defaults use the in-project .forge-worktrees/ directory,
   # basename(source), branch prefix "forge/", automatic base-ref resolution,
   # and best-effort origin fetch.
   worktree:
-    parent: "~/sirtheoracle/automation"
     prefix: "my-project"
     branch_prefix: "forge/"
     base_ref: ""

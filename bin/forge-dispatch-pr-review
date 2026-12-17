@@ -55,6 +55,14 @@ except Exception:
         return 0
     fi
 
+    local roster_tool workers
+    roster_tool="$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve().parents[1] / "lib/forge_panes.py")' "$0")" || return 0
+    workers="$(python3 "$roster_tool" current-roster --root "$repo_root")" || return 0
+    case ",$workers," in
+        *",codex-b,"*) ;;
+        *) echo "forge-dispatch-pr-review: reviewer codex-b absent from session roster; skipping"; return 0 ;;
+    esac
+
     # Look up the PR for the current branch. gh pr view (no arg) resolves
     # the PR for the current HEAD branch. Fails silently if no PR exists,
     # which handles the case where `gh pr create` errored out before

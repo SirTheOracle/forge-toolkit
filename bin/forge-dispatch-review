@@ -20,9 +20,8 @@ main() {
     if [ ! -d "$pending_dir" ]; then
         return 0
     fi
-    local pending_files
-    pending_files=$(ls -1 "$pending_dir"/*.review 2>/dev/null)
-    if [ -z "$pending_files" ]; then
+    local pending_files=("$pending_dir"/*.review)
+    if [ ! -f "${pending_files[0]}" ]; then
         return 0
     fi
 
@@ -42,7 +41,7 @@ main() {
     local short_hashes=""
     local reviewer="codex-b"
 
-    for f in $pending_files; do
+    for f in "${pending_files[@]}"; do
         [ -f "$f" ] || continue
         count=$((count + 1))
         local short
@@ -73,6 +72,14 @@ main() {
             echo "forge-dispatch-review: ABORT — reviewer '$reviewer' is not codex-a or codex-b (§3 #5)" >&2
             return 0
             ;;
+    esac
+
+    local roster_tool workers
+    roster_tool="$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve().parents[1] / "lib/forge_panes.py")' "$0")" || return 0
+    workers="$(python3 "$roster_tool" current-roster --root "$repo_root")" || return 0
+    case ",$workers," in
+        *",$reviewer,"*) ;;
+        *) echo "forge-dispatch-review: reviewer $reviewer absent from session roster; skipping"; return 0 ;;
     esac
 
     # Write the dispatch prompt

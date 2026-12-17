@@ -1,6 +1,6 @@
 
   >_ OpenAI Codex (v0.173.0)
-     ~/sirtheoracle/automation/forge-toolkit/.forge-worktrees/forge-toolkit-forgeB
+     ~/developmentx/automation/forge-toolkit/.forge-worktrees/forge-toolkit-forgeB
 
 
 
@@ -11,6 +11,6 @@
 
 › Ask Codex to do anything
 
-  GPT-5.6-Sol medium fast · Context 100% left · ~/sirtheoracle/automation/forge-
+  GPT-5.6-Sol medium fast · Context 100% left · ~/developmentx/automation/forge-
   toolkit/.forge-worktrees/forge-toolkit-forgeB
   ← for agents · ? for shortcuts

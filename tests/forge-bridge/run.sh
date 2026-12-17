@@ -395,19 +395,13 @@ for e in errs:
 sys.exit(1 if errs else 0)
 PY
 
-# ---- D4 · T-SKILL-SCRUB: publication scrub standing gate (public repo) ----
-# C10 moved 34 previously machine-local files into a PUBLIC repo in one commit — the
-# largest publication-surface change in this fix. A scrub failure SURVIVES A REVERT in git
-# history, so the one-time pre-`git add` scan is not enough: this makes it standing, and
-# it also covers a LATER edit to any of the five newly vendored skills.
-# --cached --others --exclude-standard, not plain ls-files: a file that is STAGED-BUT-
-# NOT-YET-COMMITTED, or newly added and not yet staged, is exactly the file this gate must
-# see. Plain `git ls-files` would pass vacuously on the very commit that introduces a leak.
-_scrub_hits="$(cd "$ROOT" && git ls-files -z --cached --others --exclude-standard skills codex-skills 2>/dev/null \
-  | xargs -0 grep -nIE '/Users/|\$HOME|promptlol|anim8e2e|feedmint|goparent' 2>/dev/null || true)"
-[ -z "$_scrub_hits" ] \
-  && ok "T-SKILL-SCRUB no absolute home path or private project name in any tracked skills/ or codex-skills/ file" \
-  || bad "T-SKILL-SCRUB publication leak in a PUBLIC repo (a revert does NOT remove it from history): $(printf '%s' "$_scrub_hits" | head -5 | tr '\n' ' ')"
+# ---- T-SKILL-SCRUB: standing gate for the entire publication tree ----
+python3 "$ROOT/lib/forge_scrub.py" --publication  \
+    && ok "T-SKILL-SCRUB publication inventory has no detected leaks"  \
+    || bad "T-SKILL-SCRUB publication inventory has a path or private-name hit"
+python3 "$ROOT/tests/forge-bridge/test_fresh_publication.py"  \
+    && ok "T-SKILL-SCRUB scanner and issue-sync fixture checks"  \
+    || bad "T-SKILL-SCRUB scanner or issue-sync fixture check failed"
 
 # ---- #77b · the operator's answer joins the question it answered (T-ANS-*) ----
 _ans_err=""
@@ -702,7 +696,7 @@ _pp_out="$(_render_template "$_pp_tmpl" pp-slug coding claude-opus 1 "$_pr_root"
 [ "$_pp_rc" -eq 0 ] || _pp_err="$_pp_err preamble-render-rc=$_pp_rc"
 # The preamble is GENERATED from forge-project.yml, so its content proves the synthetic
 # path ran — no _preamble.txt exists anywhere for it to have been read from.
-printf '%s' "$_pp_out" | grep -q 'Environment: direnv is already active; run commands directly' \
+printf '%s' "$_pp_out" | grep -Fq "Environment: use the project's environment as its README describes." \
   || _pp_err="$_pp_err preamble-text-missing"
 printf '%s' "$_pp_out" | grep -q "Working directory: $_pr_root" || _pp_err="$_pp_err preamble-not-project-specific"
 printf '%s' "$_pp_out" | grep -q 'Backend port: 8123' || _pp_err="$_pp_err preamble-not-from-yml"
@@ -727,9 +721,13 @@ for _t in "$ROOT"/prompts/*.txt; do
   _prr_stage="$(basename "$_t" .txt)"
   _prr_providers="$(python3 -c 'import json,sys; print(" ".join(json.load(open(sys.argv[1]))["stages"].get(sys.argv[2], {}).get("providers", ["claude"])))' "$ROOT/config/orchestrator-assets.json" "$_prr_stage")"
   for _prr_provider in $_prr_providers; do
-    _prr_a="$(_render_template "$_t" rslug "$_prr_stage" "$_prr_provider" 1 "$_pr_root" 2>/dev/null)" \
+    _prr_roster=claude-opus,claude-sonnet,codex-a,codex-b
+    if [ "$_prr_stage:$_prr_provider" = review:claude ]; then
+      _prr_roster=claude-opus,claude-sonnet
+    fi
+    _prr_a="$(dispatch_roster="$_prr_roster" _render_template "$_t" rslug "$_prr_stage" "$_prr_provider" 1 "$_pr_root" 2>/dev/null)" \
       || { _prr_err="$_prr_err render-failed:$_prr_stage:$_prr_provider"; continue; }
-    _prr_b="$(_render_template "$_t" rslug "$_prr_stage" "$_prr_provider" 1 "$_pr_root" 2>/dev/null)"
+    _prr_b="$(dispatch_roster="$_prr_roster" _render_template "$_t" rslug "$_prr_stage" "$_prr_provider" 1 "$_pr_root" 2>/dev/null)"
     [ "$_prr_a" = "$_prr_b" ] || _prr_err="$_prr_err nondeterministic:$_prr_stage:$_prr_provider"
   done
 done
@@ -6819,13 +6817,13 @@ if command -v tmux >/dev/null 2>&1; then
   ib isc4b log --slug isc4 --stage review --from claude --to claude-opus --prompt p
   [ -f "$IDIR/isc4.yml" ] || _ilk="$_ilk next-row-did-not-retry"
   ihold isc5 5
-  ibs isc5 dispatch --slug isc5 --stage review --worker claude-opus
+  ibs isc5 dispatch --slug isc5 --stage review --worker codex-a
   [ "$(rc_of isc5)" = 0 ] || _ilk="$_ilk dispatch-rc=$(rc_of isc5)"
-  grep -q '^DISPATCHED stage=review worker=claude-opus slug=isc5 ' "$WORK/isc5.out" || _ilk="$_ilk dispatch-stdout"
+  grep -q '^DISPATCHED stage=review worker=codex-a slug=isc5 ' "$WORK/isc5.out" || _ilk="$_ilk dispatch-stdout"
   grep -q 'WARN: initiative scaffold for isc5 not written' "$WORK/isc5.err" || _ilk="$_ilk dispatch-no-WARN"
   grep -q 'stage: review' "$IR/.dev/proposals/isc5/forge-log.yml" || _ilk="$_ilk dispatch-no-row"
   wait "$_ih_pid" 2>/dev/null; rm -f "$IDIR/.lock/isc5.lock.held"
-  iclose 1 isc5 review claude-opus
+  iclose 3 isc5 review codex-a
   chmod 555 "$IDIR"
   ibs isc6 log --slug isc6 --stage proposal --from claude --to claude --prompt p
   chmod 755 "$IDIR"
@@ -7208,8 +7206,9 @@ PY
     printf 'import sys\nsys.exit(1)\n' > "$WORK/init-exit1.py"
     printf 'import time\ntime.sleep(10)\n' > "$WORK/init-stall.py"
     cbn(){ sed -E "s#$RA#<root>#g; s#$RB#<root>#g; s#$BTREE#<tree>#g; s#$ROOT#<tree>#g; s#$DSA#<sess>#g; s#$DSB#<sess>#g; s/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z/<ts>/g; s/[0-9]{8}T[0-9]{6}Z/<ts>/g; s/[0-9a-f]{8,}/<hex>/g; s/(elapsed|duration|ms|secs|epoch)=[0-9]+/\1=<n>/g; s/[$][0-9]+/<sid>/g; s/-[0-9]{2,}-[0-9]{2,}/-<n>-<n>/g; s/\b1[0-9]{9}\b/<epoch>/g" "$@" 2>/dev/null; }
-    # The stage's worker under Hard Rule 22: HIGH stages to claude-opus (pane 1), the rest to codex-b (pane 4).
-    cbw(){ case "$1" in fix-qa|review) printf 'claude-opus 1' ;; *) printf 'codex-b 4' ;; esac; }
+    # Use a valid worker on both bridges: review on Codex A, fix QA on Claude Opus,
+    # and the remaining operational stages on Codex B.
+    cbw(){ case "$1" in fix-qa) printf 'claude-opus 1' ;; review) printf 'codex-a 3' ;; *) printf 'codex-b 4' ;; esac; }
     cbrow(){ local root="$1" br="$2" slug="$3" stage="$4" w e="$PENV FORGE_INFRA_LOCK_DIR=$1/.dev/forge-tmp/locks FORGE_INITIATIVE_MODE=observe"
       w="$(cbw "$stage")"; w="${w% *}"
       mkdir -p "$root/.dev/forge-tmp/locks"
@@ -7347,7 +7346,7 @@ PY
     both(){ for _r in "$RA:$BB" "$RB:$BRIDGE"; do cbx "${_r%%:*}" "${_r#*:}" "$@"; done; }
     # previews
     : > "$RA/.dev/forge-tmp/orchestrator-events.log"; : > "$RB/.dev/forge-tmp/orchestrator-events.log"
-    both ipv-reg dispatch --slug cbu-pv1 --stage review --worker claude-opus --dry-run
+    both ipv-reg dispatch --slug cbu-pv1 --stage review --worker codex-a --dry-run
     both ipv-inv dispatch --slug cbu-pv2 --stage invented --worker codex-b --dry-run
     cbxsame ipv-reg preview-registered; cbxsame ipv-inv preview-invented
     for _p in cbu-pv1 cbu-pv2; do
@@ -7369,11 +7368,20 @@ PY
     for _v in cbu-d1 cbu-d2 cbu-d3; do
       if [ "$_v" = cbu-d3 ]; then
         mkdir -p "$RB/.dev/initiatives/.lock"
-        python3 -c 'import fcntl,sys,time; f=open(sys.argv[1],"a"); fcntl.flock(f,fcntl.LOCK_EX); open(sys.argv[2],"w").close(); time.sleep(6)' \
+        # held 12 s, not 6: this run holds across TWO full sequential dispatches (RA then RB,
+        # via `both`, each round-tripping real tmux and chaining require_identity/route/asset-
+        # admission subprocess calls) before RB's own cmd_log->scaffold ever attempts the flock.
+        # 6 s was tuned against a single contended call (matches the 8 s/12 s holds used for the
+        # single-call scenarios elsewhere in this file, e.g. the cbf-d case above); it is not
+        # enough margin for two chained dispatches, so the lock was observed released before RB's
+        # scaffold call — no contention, no WARN, a flaky pass/fail rather than a real behavior
+        # difference. 12 s matches this file's own precedent for a held-lock check that must
+        # survive a comparable amount of preceding dispatch work.
+        python3 -c 'import fcntl,sys,time; f=open(sys.argv[1],"a"); fcntl.flock(f,fcntl.LOCK_EX); open(sys.argv[2],"w").close(); time.sleep(12)' \
           "$RB/.dev/initiatives/.lock/$_v.lock" "$WORK/$_v.held" & _ilockpid=$!
         for _w in 1 2 3 4 5 6 7 8 9 10; do [ -f "$WORK/$_v.held" ] && break; sleep 0.2; done
       fi
-      both "ibd-$_v" dispatch --slug $_v --stage review --worker claude-opus
+      both "ibd-$_v" dispatch --slug $_v --stage review --worker codex-a
       [ "$_v" = cbu-d3 ] && { kill "$_ilockpid" 2>/dev/null; wait "$_ilockpid" 2>/dev/null; }
       cbxsame "ibd-$_v" "in-process-dispatch-$_v"; cbxrow "$_v" "in-process-dispatch-$_v"
       [ "$(rc_of "ibd-$_v-$(basename "$RB")")" = 0 ] || _icb="$_icb in-process-dispatch-$_v-failed"
@@ -7711,5 +7719,11 @@ else
 fi
 
 echo
+if python3 "$ROOT/tests/forge-bridge/test_fresh_runtime.py"; then
+    ok "T-FRESH-RUNTIME status line, roster, proof, and finalize"
+else
+    bad "T-FRESH-RUNTIME status line, roster, proof, and finalize"
+fi
+
 printf 'forge-bridge: %d passed, %d failed, %d not run\n' "$PASS" "$FAIL" "$NOT_RUN"
 [ "$FAIL" -eq 0 ] && [ "$NOT_RUN" -eq 0 ]

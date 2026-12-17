@@ -1,0 +1,4 @@
+# path glob:case-insensitive regex for the public repository identity
+LICENSE:SirTheOracle(?:/forge-toolkit)?
+README.md:SirTheOracle/forge-toolkit
+.claude/skills/forge-fix-runner/**:SirTheOracle/forge-toolkit

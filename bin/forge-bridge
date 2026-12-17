@@ -621,6 +621,23 @@ _resolve_session() {
     printf '%s' "$s"
 }
 
+# Read the target's stamp. An offline template render uses the legacy route.
+_session_workers() {
+    local sess="${1:-$SESSION}"
+    if [ -z "$sess" ]; then
+        printf '%s\n' claude-opus,claude-sonnet,codex-a,codex-b
+        return 0
+    fi
+    python3 "$(dirname "$(_forge_sibling_bin)")/../lib/forge_panes.py" roster "$sess"
+}
+
+_roster_admit() {   # <roster> <canonical worker>
+    case ",$1," in
+        *,"$2",*) return 0 ;;
+        *) printf 'REFUSED worker-absent %s (session roster: %s)\n' "$2" "$1" >&2; return 1 ;;
+    esac
+}
+
 # Map "no session" to a private sentinel token (never a real forge-N name).
 _session_or_sentinel() {
     local s; s="$(_resolve_session)"
@@ -762,7 +779,8 @@ _bind_target_root() {   # <cmd>; prints the project root, rc 1 on refusal
 # byte-unchanged. Unknown class → fail closed. Tokens: root-scoped | host-pane |
 # host-session | host-degrade | target-scoped | target-file | diagnostic.
 require_identity() {
-    local cmd="${1:-(unknown)}" class="${2:-}"
+    local cmd="${1:-(unknown)}" class="${2:-}" roster_worker="${3:-}"
+    _FORGE_ID_ROSTER=""
     # Set by _explicit_target_check's caller so the unconditional expectation gate below does
     # not repeat work the enforce block already did.
     local _explicit_validated=0
@@ -798,12 +816,15 @@ require_identity() {
         _FORGE_FILE_AUDIT_CMD="$cmd"
     fi
     _forge_identity
+    SESSION="$ID_target_session"
     if [ "$_explicit_audit" != 1 ]; then
+        if [ -n "$roster_worker" ] && _hygiene_worker_ok "$roster_worker" && [ -n "$SESSION" ] && [ "$ID_state" != MISMATCH ]; then
+            _FORGE_ID_ROSTER="$(_session_workers "$SESSION")" || return 3
+            _roster_admit "$_FORGE_ID_ROSTER" "$roster_worker" || return 3
+        fi
         _emit_event IDENTITY "-" \
             "cmd=$cmd class=$class state=${ID_state} host=${ID_host_session:-none} target=${ID_target_session:-none} source=${ID_target_source}" 2>/dev/null || true
     fi
-    SESSION="$ID_target_session"
-
     case "$class" in
         root-scoped|diagnostic) return 0 ;;       # diagnostics: SESSION set, body prints/handles; never refuse (R7)
         host-pane|host-session|host-degrade|target-scoped|target-file) : ;;
@@ -877,6 +898,10 @@ require_identity() {
         # after all selector/expectation revalidation, immediately before mutation.
         _bind_target_root "$cmd" >/dev/null || return 1
     elif [ "$_explicit_audit" = 1 ] && [ "$class" = target-scoped ]; then
+        if [ -n "$roster_worker" ] && _hygiene_worker_ok "$roster_worker"; then
+            _FORGE_ID_ROSTER="$(_session_workers "$SESSION")" || return 3
+            _roster_admit "$_FORGE_ID_ROSTER" "$roster_worker" || return 3
+        fi
         _emit_event IDENTITY "-" \
             "cmd=$cmd class=$class state=${ID_state} host=${ID_host_session:-none} target=${ID_target_session:-none} source=${ID_target_source}" 2>/dev/null || true
         if [ "$_explicit_validated" = 1 ]; then
@@ -1315,7 +1340,9 @@ if cur_present and not base_present and cur_fp!=base_fp:
 # stronger evidence and keeps its kind= label) but BEFORE anchor-was-present-pre-clear, which is
 # the rule that would otherwise make an already-clean pane permanently unprovable.
 pristine=f.get("pristine_state_anchor") or ""
-if pristine and re.search(pristine,window,re.M):
+footer = next((line for line in reversed(lines) if re.search(r"ctx:\s*(?:[0-9]|--)", line)), "")
+pristine_text = footer if fam == "claude" else window
+if pristine and re.search(pristine,pristine_text,re.M):
     print("PROVEN kind=pristine-state hash="+cur_fp); sys.exit(0)
 if cur_present and base_present: print("UNPROVEN:anchor-was-present-pre-clear"); sys.exit(0)
 if cur_fp==base_fp: print("UNPROVEN:no-redraw"); sys.exit(0)
@@ -1982,6 +2009,8 @@ elif op=="observe-unknown" and w is not None:
     o=w.setdefault("observation",{}); o["state"]="unknown"; o["measured_at"]=now
     if kv.get("generation","").isdigit(): o["covers_generation"]=int(kv["generation"])
 elif op=="reset" and w is not None:
+    if kv.get("reason") == "operator" and w.get("latest_generation") is None:
+        w["latest_generation"]=0
     w["reset"]={"id":kv.get("id"),"covers_generation":int(kv.get("generation") or 0),
                 "reason":kv.get("reason"),"proof_kind":kv.get("proof_kind"),
                 "proof_hash":kv.get("proof_hash"),"confirmed_at":now}
@@ -2009,12 +2038,15 @@ elif op=="finalize-snapshot":
     # generation, so recovery can deterministically resume from per-pane reset state.
     f=d.setdefault("terminal",{}).setdefault("finalization",{})
     for k,v in kv.items(): f[k]=v
-    fw=f.setdefault("workers",{})
-    for wk2,rec in (d.get("workers") or {}).items():
-        rs=(rec or {}).get("reset") or {}
+    fw={}
+    roster=kv["roster"].split(",") if "roster" in kv else (d.get("workers") or {})
+    for wk2 in roster:
+        rec=(d.get("workers") or {}).get(wk2) or {}
+        rs=rec.get("reset") or {}
         if rs.get("proof_hash") and rs.get("covers_generation")==rec.get("latest_generation"):
             fw[wk2]={"latest_generation":rec.get("latest_generation"),
                      "reset_id":rs.get("id"),"covers_generation":rs.get("covers_generation")}
+    f["workers"]=fw
 # P1-9: durable atomic write — fsync the temp file, rename, then fsync the parent dir so a
 # power loss cannot lose a completed outbox phase. Any failure here returns rc6 WITHOUT
 # leaving a partial journal (os.replace is atomic; a crashed tmp is ignored on resume).
@@ -2082,7 +2114,8 @@ import sys,yaml,os
 jf=sys.argv[1]
 try: d=(yaml.safe_load(open(jf)) or {}) if os.path.exists(jf) else {}
 except Exception: d={}
-w=((d.get("workers") or {}).get(sys.argv[2]) or {}); print(w.get("latest_generation") or "")
+w=((d.get("workers") or {}).get(sys.argv[2]) or {}); g=w.get("latest_generation")
+print(g if g is not None else "")
 PY
 }
 
@@ -2451,6 +2484,124 @@ cmd_reset_idle() {
     return $rc_all
 }
 
+# Edit the operator's copy under a lock shared by both provider families.
+# Use YAML source positions so unrelated bytes, including comments, survive.
+_record_reset_proof() {
+    local seed="$(dirname "$(_forge_sibling_bin)")/../config/reset-capability.yml"
+    python3 - "$FORGE_RESET_CAPABILITY_FILE" "$seed" "$1" "$2" "$3" <<'PY'
+from datetime import datetime, timezone
+import fcntl
+import os
+from pathlib import Path
+import sys
+import tempfile
+
+import yaml
+
+path, seed = map(Path, sys.argv[1:3])
+family, kind, version = sys.argv[3:6]
+try:
+    if path.is_symlink() or path.resolve() == seed.resolve():
+        raise ValueError("expected the operator's capability file")
+    with path.with_name(path.name + ".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with path.open(encoding="utf-8", newline="") as source:
+            original = source.read()
+        settings = yaml.safe_load(original)
+        previous = settings["families"][family]["proven"]
+        if previous is True:
+            sys.exit(0)
+        if previous is not False or not version:
+            raise ValueError("invalid capability flag or unavailable CLI version")
+        node = yaml.compose(original)
+        for key in ("families", family, "proven"):
+            matches = [value for name, value in node.value if name.value == key]
+            if len(matches) != 1:
+                raise ValueError("ambiguous capability key")
+            node = matches[0]
+        start, end = node.start_mark.index, node.end_mark.index
+        updated = original[:start] + "true" + original[end:]
+        settings["families"][family]["proven"] = True
+        if yaml.safe_load(updated) != settings:
+            raise ValueError("edit would change unrelated capabilities")
+        date = datetime.now(timezone.utc).date().isoformat()
+        updated += ("" if updated.endswith("\n") else "\n")
+        updated += f"# {date} reset-prove {family}: {version}; proof={kind}\n"
+        fd, temp = tempfile.mkstemp(prefix=".reset-capability.", dir=path.parent)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="") as target:
+                os.fchmod(target.fileno(), path.stat().st_mode & 0o777)
+                target.write(updated)
+                target.flush()
+                os.fsync(target.fileno())
+            os.replace(temp, path)
+        finally:
+            Path(temp).unlink(missing_ok=True)
+except (OSError, ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError) as exc:
+    print(f"reset-prove: capability record refused: {exc}", file=sys.stderr)
+    sys.exit(1)
+PY
+}
+
+cmd_reset_prove() {
+    require_identity "reset-prove" host-pane || return 1
+    local worker="" record=0
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --worker) [ "$#" -ge 2 ] || return 2; worker="$(canonical_pane_name "$2")"; shift 2 ;;
+            --record) record=1; shift ;;
+            *) printf 'reset-prove: unexpected argument %s\n' "$1" >&2; return 2 ;;
+        esac
+    done
+    _hygiene_worker_ok "$worker" || { echo 'Usage: forge-bridge reset-prove --worker <w> [--record]' >&2; return 2; }
+    local pr roster family idx
+    pr="$(_resolve_project_root "")" && [ -n "$pr" ] || return 1
+    roster="$(_session_workers "$SESSION")" || return 1
+    _roster_admit "$roster" "$worker" || return 1
+    family="$(_worker_family "$worker")"
+    idx="$(pane_index "$worker")"
+    if [ "$family" = claude ] && [ ! -r "$HOME/.config/forge/claude-pane-settings.json" ]; then
+        echo "reset-prove: install the Forge pane settings and start a new session" >&2
+        return 1
+    fi
+    _hygiene_enforcing || { echo "reset-prove: requires enforce mode" >&2; return 1; }
+    case "$(_terminal_state "$pr")" in
+        awaiting-verify-decision|verified-incomplete|terminal-cleanup|outbox-pending)
+            echo "reset-prove: terminal state blocks proof" >&2; return 1 ;;
+    esac
+    trap _hygiene_release_all RETURN
+    _worker_lock "$worker" || { echo "reset-prove: busy worker=$worker" >&2; return 1; }
+    case "$(_terminal_state "$pr")" in
+        awaiting-verify-decision|verified-incomplete|terminal-cleanup|outbox-pending)
+            echo "reset-prove: terminal state blocks proof" >&2; return 1 ;;
+    esac
+    # Existing locked reset rechecks pending and idle before sending any input.
+    # For Claude, its real idle classifier requires a numeric Forge footer.
+    local generation kind version
+    generation="$(_hygiene_current_gen "$pr" "$worker")"
+    if ! _reset_worker_locked "$SESSION" "$idx" "$worker" operator adhoc >/dev/null; then
+        printf 'RESET_PROOF family=%s result=failed proof_kind=none generation=%s\n' "$family" "${generation:-0}"
+        return 1
+    fi
+    kind="$(_hygiene_reset_proof_kind "$pr" "$worker")"
+    case "$kind" in
+        post-baseline-anchor) kind=banner ;;
+        session-id-change) kind=session-id ;;
+        pristine-state) kind=pristine ;;
+        *) printf 'RESET_PROOF family=%s result=failed proof_kind=none generation=%s\n' "$family" "${generation:-0}"; return 1 ;;
+    esac
+    if [ "$record" = 1 ]; then
+        local cli="$family"
+        if [ "$family" = codex ]; then
+            cli="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["codex"]["binary"])' \
+                "${FORGE_CODEX_RUNTIME_CONFIG:-$(dirname "$(_forge_sibling_bin)")/../config/codex-forge-runtime.json}")" || return 1
+        fi
+        version="$("$cli" --version 2>/dev/null | head -n 1)"
+        _record_reset_proof "$family" "$kind" "$version" || return 1
+    fi
+    printf 'RESET_PROOF family=%s result=confirmed proof_kind=%s generation=%s\n' "$family" "$kind" "${generation:-0}"
+}
+
 cmd_hygiene_gc() {
     require_identity "hygiene-gc" host-session || return 1
     local days=30 dry=0
@@ -2734,6 +2885,9 @@ try:
         if fam == "claude":
             found = None
             for line in reversed(lines):
+                if re.search(r'ctx:\s*--\s*$', line):
+                    rec.update({"raw": line.strip(), "reason": "unavailable"})
+                    break
                 mm = re.search(r'ctx:\s*(\d+)(k?)\s*\((\d+)%\)', line)
                 if mm:
                     found = (mm, line.strip()); break
@@ -3525,10 +3679,6 @@ _record_send() {   # <project-root> <target> <msg>  (after a successful delivery
 }
 
 cmd_send() {
-    require_identity "send" host-pane || return 1
-    _require_root_cwd send || return 1
-    _orchestrator_admission || return 1
-
     local FORCE=false ALLOW_BLOCKED="" SKIP_BLOCK_GUARD=0
     while :; do
         case "${1:-}" in
@@ -3546,6 +3696,9 @@ cmd_send() {
     TARGET=$(canonical_pane_name "$1")
     shift
     local MSG="$*"
+    require_identity "send" host-pane "${TARGET:-unknown}" || return 1
+    _require_root_cwd send || return 1
+    _orchestrator_admission || return 1
 
     # ---- #54: payload ceiling on the send path (C1/C2/C3/C4) ----
     # There is no chunking here. `tmux send-keys -l` returns rc 0 whether or not the
@@ -4329,6 +4482,7 @@ def m(p):
     except re.error: return False
 if m(cfg.get('active_work_marker')): print("busy")
 elif m(cfg.get('approval_prompt')): print("prompting")
+elif kind.startswith("claude-") and next((line for line in reversed(tail.splitlines()) if re.search(r"ctx:\s*(?:[0-9]|--)", line)), "").rstrip().endswith("ctx: --"): print("unknown")
 elif m(cfg.get('idle_prompt_anchor')): print("idle")
 else: print("unknown")
 PYEOF
@@ -5724,7 +5878,7 @@ _render_preamble() {
         return 0
     fi
     python3 - "$yml" "$project_root" <<'PYEOF'
-import sys, yaml
+import os, sys, yaml
 yml_path, project_root = sys.argv[1], sys.argv[2]
 try:
     with open(yml_path) as f:
@@ -5736,7 +5890,10 @@ backend = services.get('backend') or {}
 frontend = services.get('frontend') or {}
 lines = ["Environment setup (run before any other commands):"]
 lines.append(f"  Working directory: {project_root}")
-lines.append("  Environment: direnv is already active; run commands directly, never source activation files.")
+if os.path.isfile(os.path.join(project_root, ".envrc")):
+    lines.append("  Environment: direnv is already active; run commands directly, never source activation files.")
+else:
+    lines.append("  Environment: use the project's environment as its README describes.")
 app_env = (data.get('forge') or {}).get('app_env') or data.get('app_env')
 if app_env:
     lines.append(f"  APP_ENV: {app_env}")
@@ -6006,9 +6163,18 @@ PYEOF
 }
 
 _stage_assets() {
-    local sibling="$(_forge_sibling_bin)"
+    local sibling="$(_forge_sibling_bin)" roster="${dispatch_roster:-}" worker
+    local -a absent=()
+    if [ -z "$roster" ] && [ -n "${SESSION:-}" ]; then
+        roster="$(_session_workers "$SESSION")" || return 2
+    fi
+    if [ -n "$roster" ]; then
+        for worker in claude-opus claude-sonnet codex-a codex-b; do
+            case ",$roster," in *,"$worker",*) ;; *) absent+=(--absent "$worker") ;; esac
+        done
+    fi
     FORGE_PROMPTS_DIR="$FORGE_PROMPTS_DIR" FORGE_DIGESTS_DIR="$FORGE_DIGESTS_DIR" \
-        python3 "$(dirname "$sibling")/../lib/forge_assets.py" route --stage "$1" --worker "$2"
+        python3 "$(dirname "$sibling")/../lib/forge_assets.py" route --stage "$1" --worker "$2" ${absent[@]+"${absent[@]}"} "${@:3}"
 }
 
 _stage_contract() {
@@ -6175,10 +6341,14 @@ cmd_dispatch() {
     # Identity gate at the TOP of the body (session-pin invariant): the pending
     # guard and --supersede below filter by ID_target_session/ID_host_incarnation,
     # so the gate MUST populate them first — a late gate leaves the filters inert.
-    require_identity "dispatch" host-pane || {
-        _emit_event ERROR "$slug" "stage=$stage reason=tmux-session-missing"
+    local worker_canonical worker_pane
+    worker_canonical=$(canonical_pane_name "$worker")
+    worker_pane=$(pane_index "$worker")
+    require_identity "dispatch" host-pane "${worker_canonical:-unknown}" || {
+        [ "$?" = 3 ] || _emit_event ERROR "$slug" "stage=$stage reason=tmux-session-missing"
         return 1
     }
+    local dispatch_roster="$_FORGE_ID_ROSTER"
     # AFTER the closing brace, never inside the failure branch above: dispatch
     # resolves project_root correctly at :5058 but writes its orphan-guard log
     # through the RELATIVE $DEV_DIR at :5179, so from a subdirectory the guard reads
@@ -6186,10 +6356,6 @@ cmd_dispatch() {
     # The refusal converts silent-blind into loud.
     _require_root_cwd dispatch || return 1
     _orchestrator_admission || return 1
-
-    local worker_canonical worker_pane
-    worker_canonical=$(canonical_pane_name "$worker")
-    worker_pane=$(pane_index "$worker")
 
     case "$worker_canonical" in
         claude-opus|claude-sonnet|codex-a|codex-b) ;;
@@ -6404,7 +6570,7 @@ cmd_dispatch() {
             _stage_assets "$stage" "$worker_canonical" >/dev/null || return 2
         fi
         local route_check
-        route_check="$("$FORGE_FORGE_BIN" route --root "$project_root" --slug "$slug" --stage "$stage" --worker "$worker_canonical")" || {
+        route_check="$("$FORGE_FORGE_BIN" route --session "$SESSION" --root "$project_root" --slug "$slug" --stage "$stage" --worker "$worker_canonical")" || {
             printf '%s\n' "$route_check" >&2
             return 2
         }
@@ -6427,6 +6593,11 @@ PY
             _emit_event ERROR "$slug" "stage=$stage reason=template-render-failed"
             return 1
         }
+    fi
+    if [ "$stage" = review ] && [ "${FORGE_ASSETS_REQUIRED:-0}" != 1 ]; then
+        # A raw or custom template still obeys provider admission. Actual template
+        # rendering checks the installed provider asset whenever it uses the skill.
+        _stage_assets "$stage" "$worker_canonical" --admission-only >/dev/null || return 2
     fi
     if [ "$stage" = pr-review ]; then
         [[ "$github_repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] && [[ "$pr_number" =~ ^[0-9]+$ ]] || {
@@ -9435,7 +9606,11 @@ cmd_finalize() {
     # BEFORE any /clear. A foreign/partial-identity or malformed non-empty journal refuses here,
     # so no pane is ever physically cleared against unproven identity.
     _hygiene_journal_preflight "$pr" || { echo "REFUSED: journal identity/schema preflight failed — no worker cleared." >&2; return 1; }
-    local order="claude-opus codex-a codex-b claude-sonnet" w
+    local roster order="" w
+    roster="$(_session_workers "$SESSION")" || return 1
+    for w in claude-opus codex-a codex-b claude-sonnet; do
+        case ",$roster," in *,"$w",*) order="$order $w" ;; esac
+    done
     for w in $order; do
         _worker_lock "$w" || { echo "FINALIZE_BUSY worker-lock $w" >&2; return 1; }
     done
@@ -9484,15 +9659,23 @@ PY
     local _cu; _cu="$(_completion_unresolved "$pr")"
     [ "$_cu" = "parked=0 blocked=0" ] || { for w in $order; do _worker_unlock "$w"; done; echo "REFUSED: unresolved residue $_cu" >&2; return 1; }
     local _cid; _cid="$(_completion_id "${ID_target_session}" "${ID_target_incarnation}" "$slug" "$_tcb" "$_tpt" "$_trh")"
-    echo "FINALIZE proof-bound ~$(( $(_reset_proof_timeout) * 4 ))s + 4 commit waits; slug=$slug id=$_cid"
-    # ---- Pass 1: preflight ALL four before the first clear (plan Step 9). ----
+    local snap_roster nworkers=0
+    snap_roster="$(_hygiene_finalization_field "$pr" roster)"
+    if [ -n "$snap_roster" ] && [ "$snap_roster" != "$roster" ]; then
+        echo "ROSTER_INVALID $SESSION changed since finalize snapshot" >&2
+        return 1
+    fi
+    _check_absent_seats "$roster" || return 1
+    for w in $order; do nworkers=$((nworkers + 1)); done
+    echo "FINALIZE proof-bound ~$(( $(_reset_proof_timeout) * nworkers ))s + $nworkers commit waits; slug=$slug id=$_cid"
+    # ---- Pass 1: preflight all rostered workers before the first clear. ----
     local dirty="" qualified=0 to_clear="" any_bad=0
     for w in $order; do
         local idx fam; idx="$(pane_index "$w")"; fam="$(_worker_family "$w")"
         local _deg=0; case "$fam" in claude) [ "$FORGE_WORKER_HYGIENE_DEGRADED_CLAUDE" = 1 ] && _deg=1 ;; codex) [ "$FORGE_WORKER_HYGIENE_DEGRADED_CODEX" = 1 ] && _deg=1 ;; esac
         if [ "$_deg" = 1 ] && ! _reset_automation_enabled "$fam" >/dev/null; then
             dirty="$dirty$w,"; qualified=1
-            echo "  $w: hygiene-disabled (degraded) — excluded from four-reset gate"; continue
+            echo "  $w: hygiene-disabled (degraded) — excluded from all rostered reset gate"; continue
         fi
         local _health; _health="$(_worker_health "$SESSION" "$idx" "$w")"
         if [ "$_health" != idle ]; then echo "  $w: NOT idle (state=$_health) — cannot finalize" >&2; any_bad=1; continue; fi
@@ -9561,7 +9744,7 @@ PY
     [ "$_cu" = "parked=0 blocked=0" ] || { for w in $order; do _worker_unlock "$w"; done; echo "REFUSED: residue appeared during finalize ($_cu) — no COMPLETE." >&2; return 1; }
     # ---- Durable outbox publication (plan Step 9). Pre-COMPLETE writes are HARD. P0-8:
     # snapshot per-worker reset ids/generations + qualification/dirty into the outbox. ----
-    _hygiene_write "$pr" finalize-snapshot "" "id=$_cid" "phase=resets-confirmed" "qualified=$qualified" "dirty=${dirty%,}" "context_written=false" "event_written=false" \
+    _hygiene_write "$pr" finalize-snapshot "" "id=$_cid" "roster=$roster" "phase=resets-confirmed" "qualified=$qualified" "dirty=${dirty%,}" "context_written=false" "event_written=false" \
         || { for w in $order; do _worker_unlock "$w"; done; echo "FINALIZE_OUTBOX_WRITE_FAILED phase=resets-confirmed — no COMPLETE emitted." >&2; return 1; }
     _hygiene_crash_at fin-resets-confirmed
     # P0-7/P1-1: HARD, semantic, read-back-verified, atomic context write. Sets next_stage to the
@@ -9611,6 +9794,13 @@ PY
     # byte-identical to the previous single-literal form — tests/forge-bridge/run.sh pins that
     # exact string and must stay green UNEDITED.
     local _extra=""; [ -n "$_qtok" ] && _extra=" qualifier=$_qtok workers_dirty=${dirty%,}"
+    local current_roster
+    current_roster="$(_session_workers "$SESSION")" || return 1
+    if [ "$current_roster" != "$roster" ]; then
+        echo "ROSTER_INVALID $SESSION changed before completion" >&2
+        return 1
+    fi
+    _check_absent_seats "$roster" || return 1
     _append_complete_event "$pr" "$slug" "$_cid" "$_extra" || {
         echo "FINALIZE_EVENT_UNCONFIRMED — COMPLETE not durably appended; outbox stays event-pending, retry finalize." >&2; return 1; }
     _hygiene_crash_at fin-event
@@ -12071,6 +12261,27 @@ print(f"alias-self-test: OK ({len(expected_canonical)} aliases verified, {len(py
 PYEOF
 }
 
+# Confirm an absent seat has no live agent, even below an intermediate shell.
+_absent_pane_state() {
+    local pid lib
+    pid="$(tmux display-message -p -t "$1:$WINDOW.$2" '#{pane_pid}' 2>/dev/null)" || return 1
+    lib="$(dirname "$(_forge_sibling_bin)")/../lib/forge_pane_probe.py"
+    python3 "$lib" absent --pid "${pid:-0}" --key "$2"
+}
+
+_check_absent_seats() {
+    local roster="$1" worker idx state
+    for worker in claude-opus claude-sonnet codex-a codex-b; do
+        case ",$roster," in *,"$worker",*) continue ;; esac
+        idx="$(pane_index "$worker")"
+        state="$(_absent_pane_state "$SESSION" "$idx")" || state=unknown
+        [ "$state" = absent ] || {
+            printf 'WRONG_PROCESS pane=%s idx=%s expected=absent got=%s\n' "$worker" "$idx" "$state" >&2
+            return 1
+        }
+    done
+}
+
 cmd_health() {
     # Per-pane health check. For each canonical pane in the active forge
     # session, verify the pane exists and capture-pane output indicates the
@@ -12087,6 +12298,10 @@ cmd_health() {
     require_identity "health" diagnostic
     _print_identity_block
 
+    local health_roster
+    # Keep reporting pane health when the roster is unreadable. Only mark a seat absent
+    # when we have a verified roster; the roster helper reports the error on stderr.
+    health_roster="$(_session_workers "$SESSION")" || health_roster=claude-opus,claude-sonnet,codex-a,codex-b
     local tmpdir
     tmpdir=$(mktemp -d -t forge-health-XXXXXX)
     trap 'rm -rf "$tmpdir"' RETURN
@@ -12126,6 +12341,18 @@ cmd_health() {
             dead=$((dead+1))
             continue
         fi
+
+        case ",claude,$health_roster," in
+            *,"$name",*) ;;
+            *)
+                local absent_state
+                absent_state="$(_absent_pane_state "$SESSION" "$idx")" || absent_state=unknown
+                case "$absent_state" in
+                    absent) echo "OK pane=$name idx=$idx kind=${kind%%-*} state=absent"; ok=$((ok+1)) ;;
+                    *) echo "WRONG_PROCESS pane=$name idx=$idx expected=absent got=$absent_state"; wrong=$((wrong+1)) ;;
+                esac
+                continue ;;
+        esac
 
         # headless-start-update-prompts step 17: process facts before screen text. A Codex pane
         # (worker, or a pane-0 Codex orchestrator) whose binary was replaced on disk still reads
@@ -12581,6 +12808,7 @@ case "${1:-help}" in
     finalize)            shift; cmd_finalize "$@" ;;
     hygiene-status)      shift; cmd_hygiene_status "$@" ;;
     reset-idle)          shift; cmd_reset_idle "$@" ;;
+    reset-prove)         shift; cmd_reset_prove "$@" ;;
     hygiene-gc)          shift; cmd_hygiene_gc "$@" ;;
     hygiene-abandon)     shift; cmd_hygiene_abandon "$@" ;;
     help|*)

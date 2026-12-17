@@ -1,6 +1,6 @@
 # Forge Toolkit
 
-A multi-agent orchestration system for [Claude Code](https://docs.anthropic.com/en/docs/claude-code) and [Codex](https://github.com/openai/codex). Runs adversarial planning, implementation, QA, and automated code review using coordinated AI agents in tmux. Skills are installed for both Claude Code and Codex so all panes in a forge session share the same capabilities.
+A multi-agent orchestration system for [Claude Code](https://docs.anthropic.com/en/docs/claude-code) and [Codex](https://github.com/openai/codex). Runs adversarial planning, implementation, QA, and automated code review using coordinated AI agents in tmux. Forge supports Claude-only sessions and sessions with Codex workers.
 
 ## What It Does
 
@@ -24,119 +24,241 @@ Forge provides structured multi-agent workflows where independent agents investi
 | Component | Purpose |
 |-----------|---------|
 | `forge-bridge` | Cross-pane messaging between Claude/Codex instances in tmux |
-| `forge-start` | Launch a 5-pane tmux session with an orchestrator and four workers |
+| `forge-start` | Launch a 5-pane tmux session with an orchestrator and two or four workers |
 | `forge-dispatch-review` | Auto-dispatch commit reviews to Codex B |
 | `forge-orchestrator` | Pipeline orchestration skill for multi-stage workflows |
 | Post-commit hook | Queue code reviews for every git commit |
 
-## Prerequisites
+## From zero to first pipeline
 
-- [Claude Code](https://docs.anthropic.com/en/docs/claude-code) CLI installed
-- macOS or Linux
-- tmux (for forge sessions)
-- Git
+Forge supports Apple Silicon macOS with the Xcode Command Line Tools and Homebrew
+at `/opt/homebrew`. Intel Macs and custom Homebrew prefixes are unsupported.
+You need your own Claude subscription with Opus access (`claude-opus-5-5`), your
+own GitHub login and, if you want Codex workers, your own ChatGPT login.
 
-Optional but recommended:
-- [Codex](https://github.com/openai/codex) CLI (for the Codex A/B panes in forge sessions)
-- Playwright (for QA skills)
+1. Install the Command Line Tools with `xcode-select --install` and wait for
+   installation to finish. Install [Homebrew](https://brew.sh/) at its default
+   Apple Silicon prefix, then run:
 
-## Installation
+   ```bash
+   /opt/homebrew/bin/brew install tmux gh python node terminal-notifier
+   /opt/homebrew/bin/brew install --cask swiftbar
+   # Optional for Claude + Codex:
+   /opt/homebrew/bin/brew install --cask codex
+   ```
+
+2. Add this line to `~/.zprofile` and open a new login shell. Keep the Forge venv
+   ahead of Homebrew Python in tmux as well.
+
+   ```bash
+   export PATH="$HOME/bin:$HOME/.local/share/forge/venv/bin:/opt/homebrew/bin:$PATH"
+   ```
+
+3. [Install Claude Code natively](https://code.claude.com/docs/en/overview) with
+   `curl -fsSL https://claude.ai/install.sh | bash`. If needed, add
+   `export PATH="$HOME/.local/bin:$PATH"` above the Forge PATH line in
+   `~/.zprofile` and open a new login shell. Run `claude` and sign in with your
+   subscription. Forge launches your account's CLI with its own status line.
+
+4. Run `gh auth login` and confirm with `gh auth status`.
+
+5. If you installed Codex, run `codex login` and confirm with `codex login status`.
+   All legacy Forge panes share the usual CLI login for their provider.
+
+6. Clone and install. You can place the checkout in a path with spaces.
+
+   ```bash
+   git clone https://github.com/SirTheOracle/forge-toolkit.git
+   cd forge-toolkit
+   FORGE_TOOLKIT="$(pwd -P)"
+   ./install.sh --check --claude-only
+   ./install.sh --claude-only
+   forge doctor
+   ```
+
+   Use `--with-codex` in both installer commands if you want Codex workers.
+   The preflight checks Homebrew Python before Forge creates its venv and
+   installs PyYAML. The installer then verifies that the Forge interpreter can
+   import PyYAML. Expect `COMMAND_CENTER_APP ok`, `INSTALL scope=full`, and
+   `required_missing=0` from `forge doctor`. If SwiftBar or terminal-notifier is
+   missing, the installer lists the missing component under `scope=partial`.
+   Re-run `./install.sh` after correcting a failure. `./install.sh --uninstall`
+   removes Forge-owned installation files and leaves your provider logins intact.
+
+7. Run `forge-watch install` and `forge-watch selftest`. Confirm that the watcher
+   reports the Forge venv interpreter, imports PyYAML, and sends a notification.
+
+8. Use a Git project where you can create branches and pull requests. Configure
+   `git config user.name "Your Name"` and `git config user.email "you@example.com"`.
+   If you are starting from a new local repository, commit your starter files and
+   run `gh repo create forge-smoke --private --source . --push` to create the
+   remote. For a fresh-account smoke run, you can also begin with
+   `gh repo create forge-smoke --private --clone`, add a toy module and test, then
+   commit and push them. Run the following from the project root with
+   `FORGE_TOOLKIT` set to the checkout path from step 6.
+
+   ```bash
+   mkdir -p .claude scripts/hooks
+   cp "$FORGE_TOOLKIT/hooks/post-commit-review.sh" scripts/hooks/
+   "$FORGE_TOOLKIT/hooks/install-hooks.sh"
+   printf 'project:\n  name: "Forge Smoke"\n' > .claude/forge-project.yml
+   forge register .
+   ```
+
+   The hook installer queues commit reviews. `forge register .` installs the
+   project's other Forge hooks and the local `.dev/` exclusion. On an existing
+   project, retain any existing `.claude/forge-project.yml` and adjust it using
+   [the example](config/forge-project.example.yml).
+
+9. Run `forge-start smoke1` at the project root. It prints its physical worktree
+   path under `<project>/.forge-worktrees/`; use that path for subsequent project
+   edits. Accept each CLI's folder trust prompt. In Codex panes 3 and 4, run
+   `/hooks` and trust the Forge hooks if prompted. In Claude-only mode those
+   panes show the absent-seat message, and `forge-bridge health` reports
+   `state=absent` for each.
+
+10. In pane 0, enter `! forge-bridge reset-prove --worker claude-opus --record`.
+    In Claude + Codex mode, also enter
+    `! forge-bridge reset-prove --worker codex-a --record`.
+    Expect `result=confirmed`. The shipped capability seed starts unproven.
+    See [Worker Context Hygiene](docs/forge-operator-guide.md#worker-context-hygiene)
+    for recovery if the proof fails.
+
+11. In the session worktree, create `.dev/proposals/smoke/problem-statement.md`
+    using ten lines like these:
+
+    ```md
+    # Smoke test
+    ## Problem
+    State a small, measurable defect or improvement in the toy module.
+    ## Expected behavior
+    Describe one result the user can observe.
+    ## Scope
+    Name the module and test to change.
+    ## Out of scope
+    Exclude unrelated cleanup and release actions.
+    ## Verification — Name the command and expected output.
+    ```
+
+    Add `constraints.yml` beside the problem statement before dispatch. For this
+    toy project, if you have no separately recorded operator constraints, use:
+
+    ```yaml
+    schema: forge-constraints/1
+    constraints: []
+    none_recorded_reason: "Toy smoke run with no separate operator constraints."
+    ```
+
+    For a real project, run `forge-bridge constraints init --slug <slug>`,
+    record the operator's actual constraints, and validate the ledger with
+    `forge-bridge constraint-check --slug <slug>`.
+
+12. In pane 0, enter `/forge pipeline smoke`. You can type `forge-pipeline smoke`
+    directly in an already-running orchestrator. Attend legitimate project
+    test and tool permission prompts as the pipeline proceeds. Expect a bare
+    `COMPLETE`, then explicitly ask the orchestrator to push the branch and open
+    the smoke pull request on the toy repository. Claude-only sessions assign proposal
+    review to Claude Opus and leave queued Codex commit reviews pending.
+
+13. In a separate terminal, run `forge-web --app` and open
+    `~/Applications/Forge Gate.app`. The anvil appears in the Dock and Cmd-Tab.
+    Choose `smoke1` to see two worker cards in Claude-only mode or four with Codex.
+
+14. Launch SwiftBar, choose a plugin folder, and run the link command printed by
+    the installer. If you chose the folder after installing, re-run the installer
+    to print the command. Check that Forge's anvil appears in the menu bar.
+
+On a shared Mac, accounts can use the same `/opt/homebrew` executables, including
+the Codex cask. Each account has its own HOME, install state, logins and tmux
+server.
+
+### Adding Codex later
+
+1. Run `brew install --cask codex`.
+2. Run `codex login` with your own ChatGPT account.
+3. From the toolkit checkout, run `./install.sh --with-codex`.
+4. From the project root, run `forge register .` again.
+5. End the previous session when its work is complete and start a new one with
+   `forge-start smoke2`. An existing session keeps its original roster.
+6. In panes 3 and 4, use `/hooks` to trust the Forge hooks.
+7. From pane 0, run `! forge-bridge reset-prove --worker codex-a --record`.
+
+### Fresh-account acceptance
+
+Use a fresh macOS login or a clean Apple Silicon VM and keep a redacted terminal
+transcript with `script -q ~/fresh-install.typescript`. Copy no HOME state from
+another user. For the Claude-only run, verify `command -v codex` finds nothing
+and both `/opt/homebrew/bin/codex` and `~/.codex` are absent. Use a clean VM if
+the shared Homebrew prefix has Codex. Record `brew list` and the prefix contents.
+
+Where the test machine has no CLT yet, use a source archive from the repository
+if Git is also unavailable. Invoke `./install.sh --check` to check the CLT
+diagnostic. After CLT is available, clone and run the check again to inspect the
+full prerequisite report. Confirm preflight writes nothing under `~/bin` or
+`~/.claude/skills`. Follow the walkthrough above and keep the install mode and
+scope lines, the worker assignments, and the bare `COMPLETE` from the build.
+Check that no `FORGE_WORKER_HYGIENE_DEGRADED_*` flags are set.
+
+For the fix smoke, seed a fresh problem statement for a multi-file bug, enter
+`/forge fix-pipeline <slug>`, and capture the tier decision and fix QA artifact.
+The fix workflow stops at the existing operator-controlled verification boundary.
+Use the two build runs to prove bare completion.
+
+In Forge Gate, reply to a fixture question from a worker:
 
 ```bash
-git clone https://github.com/SirTheOracle/forge-toolkit.git
-cd forge-toolkit
-./install.sh
+forge ask --slug smoke --stage adhoc --worker claude-sonnet "fixture: reply OK"
 ```
 
-The installer:
-1. Symlinks `bin/` scripts to `~/bin/`
-2. Copies `skills/` to `~/.claude/skills/` (Claude Code)
-3. Copies `codex-skills/` to `~/.codex/skills/` (Codex)
-4. Prints instructions for hooks and per-project config
+Check that the reply is delivered, and start another session from the Command
+Center with the same two-worker roster. Stop the backend and press Cmd-R to
+observe the offline page. Capture screenshots of the app, SwiftBar and trust
+prompts. Follow [Adding Codex later](#adding-codex-later) and run another build
+with a new slug. Confirm review is on Codex A, commit review runs on Codex, and
+the pipeline ends with a bare `COMPLETE`.
 
-To uninstall:
-```bash
-./install.sh --uninstall
-```
+Use a disposable second clone to check the optional
+[Codex orchestrator rollout](docs/forge-operator-guide.md#local-only-registration).
+Record the read-only admission checks and the result of the qualified launch.
+In the legacy worker panes, verify neither `CODEX_HOME` nor `CLAUDE_CONFIG_DIR`
+is set and no pane prompts for another subscription login.
 
-### Post-Install: Claude Code Hooks
-
-Add the auto-review hook to your `~/.claude/settings.json`. Merge the contents of `config/claude-hooks.json` into your settings:
-
-```json
-{
-  "hooks": {
-    "PostToolUse": [
-      {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "if": "Bash(git commit *)",
-            "command": "$HOME/bin/forge-dispatch-review",
-            "timeout": 10
-          }
-        ]
-      }
-    ]
-  }
-}
-```
-
-This makes every `git commit` in Claude Code automatically dispatch a code review to Codex B.
-
-### Per-Project Setup
-
-Each project needs a `forge-project.yml` and optionally the git post-commit hook.
-You do **not** need to add `.dev/` to the project's `.gitignore` — Forge installs
-that exclusion itself, in the repository-local `.git/info/exclude`, on first use:
+For the installed audit, put the operator-supplied private-name list outside
+every scanned directory, restrict its permissions and remove it after the check.
+Run the following from the toolkit checkout, setting `NAMES_FILE` to that
+local file:
 
 ```bash
-# In your project root:
-mkdir -p .claude
-cp /path/to/forge-toolkit/config/forge-project.example.yml .claude/forge-project.yml
-# Edit forge-project.yml with your project's ports, paths, and test commands
-
-# Install the git post-commit hook (queues reviews in .dev/reviews/pending/)
-cp /path/to/forge-toolkit/hooks/post-commit-review.sh scripts/hooks/
-cp /path/to/forge-toolkit/hooks/install-hooks.sh scripts/
-bash scripts/install-hooks.sh
-
-# Add .dev/ to gitignore
-echo '.dev/' >> .gitignore
+./install.sh --print-installed-inventory |
+  python3 lib/forge_scrub.py --installed --home "$HOME" --names-file "$NAMES_FILE"
 ```
+
+Expect no matches or skipped checks and retain the dependency exclusions in the
+transcript. If you use `forge-issue-sync` to publish issues, keep the separate
+local deny list at `~/.config/forge/private-names.txt`. Enter one private name per
+line. Keep the file outside Git. Issue writes require a readable list; dry runs
+can report partial coverage.
 
 ## Quick Start
 
-### Orchestrator Selection
+### Optional advanced setup: Codex orchestrator
 
-Claude remains the default. An explicitly selected Codex orchestrator uses the
-same build/fix protocol and worker pool; provider selection never converts a
-running session or changes worker eligibility.
-
-New Codex worker launches use `gpt-6.2-sol`: `codex-a` (pane 3) with `high` reasoning
-and `codex-b` (pane 4) with `medium` reasoning. Existing sessions and protected
-package copies retain their original settings until explicitly replaced.
+Claude is the default orchestrator in both install modes. The normal
+Claude + Codex workflow uses Codex workers. Running the orchestrator itself
+in Codex requires a separately qualified and registered physical root. Follow
+[local-only registration](docs/forge-operator-guide.md#local-only-registration)
+on a disposable clone with Codex installed. Check admission before and after
+registration:
 
 ```bash
 forge orchestrator-rollout --root "$PWD" --provider codex --check
-# On an explicitly registered physical root, at a new-session boundary:
 forge-start --here --orchestrator codex --no-attach
 ```
 
-`orchestrator-rollout` is read-only. With `--check`, it exits 3 when admission
-is unavailable and reports the exact reason. Local acceptance tests do not
-register a profile: **Codex production rollout is not enabled by installation
-or by the local P1-P6 test passes.** Operators can choose model-free local
-validation with `qualify --local-release`, then explicitly register with
-`--provider codex --accept-local-validation`. That attended release is labelled
-`validation=local`; native workflow parity remains unverified. Native
-qualification remains a separate opt-in path. Neither path bypasses package,
-worker-containment or ownership checks, and neither silently falls back to Claude.
-Provider profiles coexist: registering or disabling Codex does not replace Claude.
-
-See the [rollout and rollback runbook](docs/forge-operator-guide.md#orchestrator-rollout-and-rollback)
-and [P6 acceptance scope](tests/forge-orchestrator/p6-status.md).
+Run the launch only after the check admits that root. Local qualification
+checks packaging, containment, hooks and topology. Native workflow parity
+remains unestablished. Follow the guide for the protected orchestrator seat's
+separate authentication namespace and the accounts used by legacy workers.
 
 ### Launch a Forge Session
 
@@ -156,16 +278,15 @@ contract. Commit and PR publication use the delivery-bound host broker only
 after their rollout gates pass, and unsupported stages use the reviewed lane.
 
 ```
-+------------------+------------------+
-|                  |  Claude          |
-|                  |  (orchestrator)  |
-|                  +------------------+
-|  Claude          |  Codex A         |
-|  (inline)        |                  |
-|                  +------------------+
-|                  |  Codex B         |
-|                  |                  |
-+------------------+------------------+
++---------------------------------------+
+| Pane 0        | Claude orchestrator   |
++-------------------+-------------------+
+| Pane 1            | Pane 3            |
+| Claude Opus       | Codex A or absent |
++-------------------+-------------------+
+| Pane 2            | Pane 4            |
+| Claude Sonnet     | Codex B or absent |
++-------------------+-------------------+
 ```
 
 ### Use the Skills
@@ -265,7 +386,7 @@ forge-toolkit/
 │   ├── adversarial-qa/         # Adversarial QA testing
 │   ├── adversarial-verify/     # QA verification
 │   ├── docs-refresh/           # Documentation refresh
-│   └── proposal-reviewer/      # Independent proposal review (Codex only)
+│   └── proposal-reviewer/      # Independent proposal review (Claude or Codex)
 ├── codex-skills/               # Codex skills (-> ~/.codex/skills/)
 │   ├── adversarial-proposal/   # Same skills, adapted for Codex
 │   ├── adversarial-lite/       # (includes openai.yaml agent configs)
@@ -275,6 +396,9 @@ forge-toolkit/
 │   ├── docs-refresh/
 │   ├── forge-coder/
 │   └── proposal-reviewer/
+├── desktop/                    # Forge Gate source, icon and app installer
+├── web/                        # Command Center backend and frontend
+├── swiftbar/                   # Menu-bar plugin
 ├── hooks/
 │   ├── post-commit-review.sh   # Git post-commit hook
 │   └── install-hooks.sh        # Hook installer

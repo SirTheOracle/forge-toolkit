@@ -7,7 +7,7 @@
 # equivalent — the plan hardcodes no app. SwiftBar itself is the launchd-supervised host.
 # Filename "5s" sets the refresh.
 # Install (operator-gated, DoD): symlink into the SwiftBar plugins folder, chmod +x.
-export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/bin:$PATH"
+export PATH="$HOME/bin:$HOME/.local/share/forge/venv/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 FORGE_BIN="${FORGE_BIN:-forge}"
 # Menubar icon: anvil template image (alpha-only; macOS recolors per theme).
 # Source: swiftbar/forge-icon.svg — regenerate with swiftbar/render-icon.swift

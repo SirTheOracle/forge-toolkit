@@ -230,6 +230,9 @@ case "$1" in
   show-environment)
     case "$*" in
       *FORGE_INITIATIVE*) [ -n "${FAKE_INITIATIVE:-}" ] || exit 1; echo "FORGE_INITIATIVE=$FAKE_INITIATIVE" ;;
+      *FORGE_WORKERS*)
+        if [ "${FAKE_ROSTER+x}" = x ]; then echo "FORGE_WORKERS=$FAKE_ROSTER"
+        else echo 'unknown variable: FORGE_WORKERS' >&2; exit 1; fi ;;
       *) shift; while [ "${1:-}" != "-t" ] && [ $# -gt 0 ]; do shift; done; echo "TMUX_SESSION=${2:-}" ;;
     esac ;;
   display-message)
@@ -254,7 +257,8 @@ case "$1" in
             case "$i" in 0) w=claude; d=claude ;; 1) w=claude-opus; d=claude ;; 2) w=claude-sonnet; d=claude ;;
                          3) w=codex-a; d=codex ;; 4) w=codex-b; d=codex ;; esac
             p=""; [ "$i" = 0 ] && p="${FAKE_PROVIDER_0:-}"
-            printf '%s\t%s\t%s\t%s\t%s\n' "$i" "$((7000+i))" "${c:-$d}" "$w" "$p"
+            a=""; [ "$i" -lt 3 ] || a="${FAKE_ABSENT:-}"
+            printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$i" "$((7000+i))" "${c:-$d}" "$w" "$p" "$a"
           done
         fi ;;
       *) for i in 0 1 2 3 4; do echo "$i"; done ;;
@@ -414,19 +418,20 @@ assert '_RP0="FORGE_ROLE=orchestrator "; _RP1="FORGE_ROLE=worker "; _RP2="FORGE_
 assert '_RP0=""; _RP1=""; _RP2=""' in src
 forms = {"populate": {"${_RP0}": "FORGE_ROLE=orchestrator ", "${_RP1}": "FORGE_ROLE=worker ", "${_RP2}": "FORGE_ROLE=worker "},
          "plain": {"${_RP0}": "", "${_RP1}": "", "${_RP2}": ""}}
-lines = re.findall(r'^tmux send-keys -t "\$SESSION:\.(\d)" "(.*)" Enter$', src, re.M)
+lines = [(pane, body) for pane, body in re.findall(r'^ *tmux send-keys -t "\$SESSION:\.(\d)" "(.*)" Enter$', src, re.M)
+         if not body.startswith("forge seat-absent ")]
 assert [i for i, _ in lines] == ["0", "1", "2", "3", "4"], lines
 for form, roles in forms.items():
     for i, body in lines:
         for k, v in roles.items():
             body = body.replace(k, v)
-        print(form, i, body.replace("$PHYSICAL_ROOT", root).replace("$SESSION", sess))
+        print(form, i, body.replace("$PHYSICAL_ROOT", root).replace("$SESSION", sess).replace("${_settings}", ""))
 PY
 : > "$WORK/rel.actual"
 for form in populate plain; do
   init=""; [ "$form" = populate ] && init=relsess
   for p in 0 1 2 3 4; do
-    printf '%s %s %s\n' "$form" "$p" "$(FAKE_INITIATIVE="$init" TMUX_LOG="$WORK/rel.table.log" FORGE_TMUX_BIN="$RFAKE" \
+    printf '%s %s %s\n' "$form" "$p" "$(HOME="$FHOME" FAKE_INITIATIVE="$init" TMUX_LOG="$WORK/rel.table.log" FORGE_TMUX_BIN="$RFAKE" \
       FORGE_TMUX_LIST="$WORK/rel.tsv" "$FORGE" pane-relaunch --session relsess --pane "$p" --print)" >> "$WORK/rel.actual"
   done
 done
@@ -498,6 +503,22 @@ out=$(relaunch --session relsess --pane 3 2>&1); rc=$?
   && grep -q '^pane-state ' "$BRIDGE_LOG" && echo "$out" | grep -q '^PANES-READY @relsess'; } \
   && ok "T-RELAUNCH an idle pane is respawned, its launch line typed, then panes-ready re-checks (closed delivery no longer blocks)" \
   || bad "T-RELAUNCH success rc=$rc out=$out tmux=$(cat "$TMUX_LOG")"
+rlogs rel-absent
+out=$(FAKE_ROSTER=claude-opus,claude-sonnet FAKE_ABSENT=1 FAKE_CMD_3=bash relaunch --session relsess --pane 3 2>&1); rc=$?
+{ [ "$rc" -eq 0 ] && grep -qx 'send-keys -t relsess:0.3 forge seat-absent codex-a Enter' "$TMUX_LOG" \
+  && grep -qx 'set-option -p -t relsess:0.3 @forge-absent 1' "$TMUX_LOG" && ! grep -q '^pane-state ' "$BRIDGE_LOG"; } \
+  && ok "T-RELAUNCH-ABSENT relaunches a placeholder without probing its screen" || bad "T-RELAUNCH-ABSENT rc=$rc out=$out"
+rlogs rel-bad-roster
+out=$(FAKE_ROSTER=claude-opus,claude-opus relaunch --session relsess --pane 3 2>&1); rc=$?
+{ [ "$rc" -eq 3 ] && grep -q '^ROSTER_INVALID relsess' <<<"$out" && ! grep -q 'respawn-pane' "$TMUX_LOG"; } \
+  && ok "T-RELAUNCH-ROSTER-INVALID refuses before respawn" || bad "T-RELAUNCH-ROSTER-INVALID rc=$rc out=$out"
+rlogs ready-absent
+out=$(FAKE_ABSENT=1 FAKE_STATE_3=prompting FAKE_STATE_4=busy TMUX_LOG="$TMUX_LOG" BRIDGE_LOG="$BRIDGE_LOG" \
+  FORGE_TMUX_BIN="$RFAKE" FORGE_BRIDGE_BIN="$RBR" "$FORGE" panes-ready --session relsess --root "$R" 2>&1); rc=$?
+{ [ "$rc" -eq 0 ] && grep -q '^PANES-READY @relsess 0:claude:idle 1:claude-opus:idle 2:claude-sonnet:idle$' <<<"$out" \
+  && ! grep -qE ' --pane [34] ' "$BRIDGE_LOG"; } \
+  && ok "T-PANES-READY-ABSENT skips placeholder screens" || bad "T-PANES-READY-ABSENT rc=$rc out=$out"
+
 rlogs rel7
 rm -f "$(rec_of "$R" relsess)"
 out=$(FAKE_STATE_1=busy relaunch --session relsess --pane 3 2>&1); rc=$?

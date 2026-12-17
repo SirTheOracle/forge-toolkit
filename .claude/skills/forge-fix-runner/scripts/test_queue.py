@@ -900,11 +900,31 @@ def test_infra_free_rejects_compound_commands():
         q.INFRA_FREE_TEST_PATTERNS = saved
 
 
+def _toolkit_template_queue():
+    override = os.environ.get("FORGE_TOOLKIT_ROOT")
+    candidates = [pathlib.Path(override)] if override else pathlib.Path(__file__).resolve().parents
+    for root in candidates:
+        candidate = root / "skills/forge-fix-runner/scripts/queue.py"
+        if candidate.is_file() and (override or (root / "install.sh").is_file()):
+            return candidate
+    return None
+
+
+def test_toolkit_checkout_resolves_template_for_both_comparisons():
+    for root in pathlib.Path(__file__).resolve().parents:
+        if (root / "install.sh").is_file() and (root / "config/orchestrator-files.json").is_file():
+            expected = root / "skills/forge-fix-runner/scripts/queue.py"
+            assert _toolkit_template_queue() == expected
+            # Exercise both assertions, including the project-local mirror.
+            test_template_ships_an_empty_infra_free_allowlist()
+            test_matches_template_outside_config_block()
+            return
+
+
 def test_template_ships_an_empty_infra_free_allowlist():
     """A project earns entries by declaring them; the template never guesses."""
-    tmpl = pathlib.Path.home() / (
-        "sirtheoracle/automation/forge-toolkit/skills/forge-fix-runner/scripts/queue.py")
-    if not tmpl.exists():
+    tmpl = _toolkit_template_queue()
+    if tmpl is None:
         return
     assert re.search(r"^INFRA_FREE_TEST_PATTERNS: list\[str\] = \[\]$",
                      tmpl.read_text(), re.M)
@@ -918,13 +938,11 @@ def test_matches_template_outside_config_block():
 
     Scoped deliberately: each project's module DOCSTRING is per-project prose by
     design and sits OUTSIDE the CONFIG markers, so a naive 'everything outside the
-    block' comparison is red on day one in all three projects. Skips when the template
-    is absent, or when this IS the template.
+    block' comparison is red on day one in all three projects. Runs when a toolkit template is available.
     """
     here = pathlib.Path(q.__file__).resolve().parent
-    tmpl = pathlib.Path.home() / (
-        "sirtheoracle/automation/forge-toolkit/skills/forge-fix-runner/scripts/queue.py")
-    if not tmpl.exists() or tmpl.resolve() == (here / "queue.py").resolve():
+    tmpl = _toolkit_template_queue()
+    if tmpl is None:
         return
     def tail(p):
         text = pathlib.Path(p).read_text()

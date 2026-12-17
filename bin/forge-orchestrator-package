@@ -68,13 +68,7 @@ def toml_value(value):
 
 def source_files():
     declared = json.loads((TREE / "config/orchestrator-files.json").read_text())
-    actual = set()
-    for base in declared["directories"]:
-        for path in (TREE / base).rglob("*"):
-            if "__pycache__" in path.parts or path.name == ".DS_Store":
-                continue
-            if path.is_file() or path.is_symlink():
-                actual.add(str(path.relative_to(TREE)))
+    actual = assets.source_inventory(TREE, declared["directories"])
     expected = set(declared["files"])
     host.require(actual == expected, "SOURCE_INVENTORY_DRIFT",
                  encoded({"missing": sorted(expected - actual), "undeclared": sorted(actual - expected)}))

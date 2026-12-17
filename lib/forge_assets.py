@@ -7,6 +7,8 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 
@@ -87,7 +89,25 @@ def source_prompt_stage(stage, *, tree=TREE):
     return stage not in manifest(tree)["stages"] and stage in cfg["stage_capabilities"]
 
 
-def select_source_prompt_route(stage, *, tree, rollout, worker, assigned, unavailable):
+def preferred_workers(stage):
+    if stage.startswith("fix-") or stage in ("incorporate", "impl-review"):
+        return ("claude-opus", "codex-a")
+    if stage in ("review", "implementation", "verify", "proposal-lite"):
+        return HIGH
+    if stage in ("coding", "coding-fix", "qa-fix"):
+        return ("claude-sonnet", "codex-b")
+    return THROUGHPUT
+
+
+def route_providers(entry, preferred):
+    providers = entry["providers"]
+    if entry.get("strict_provider_order"):
+        supported = {worker.split("-")[0] for worker in preferred}
+        return [provider for provider in providers if provider in supported][:1]
+    return providers
+
+
+def select_source_prompt_route(stage, *, tree, rollout, worker, assigned, unavailable, absent):
     """Ad-hoc work has no tier or skill contract; the operator names the worker."""
     requested = worker or assigned
     if not requested:
@@ -95,6 +115,8 @@ def select_source_prompt_route(stage, *, tree, rollout, worker, assigned, unavai
     lane = capability_lane(stage, requested, rollout, tree=tree)
     result = {"stage": stage, "tier": None, "contract": "source-prompt", "requested_worker": requested,
               "selected_worker": None, "eligible_workers": [], "rejected_workers": {}, "rollout": rollout}
+    if requested in absent:
+        return dict(result, status="refused", reason="worker-absent", rejected_workers={requested: "worker-absent"})
     if requested.startswith("codex") and lane["lane"] == "reviewed-host":
         return dict(result, status="refused", reason="reviewed-host-required",
                     rejected_workers={requested: "reviewed-host-required"})
@@ -106,24 +128,19 @@ def select_source_prompt_route(stage, *, tree, rollout, worker, assigned, unavai
 
 
 def select_route(stage, *, tree=TREE, rollout="contain", worker=None, assigned=None,
-                 unavailable=(), qa_worker=None):
+                 unavailable=(), absent=(), qa_worker=None):
     """Read-only selection. Availability is an observation, never dispatch authority."""
     spec = manifest(tree)
-    if source_prompt_stage(stage, tree=tree):
-        if any(w not in WORKERS for w in (*unavailable, *([worker] if worker else []),
-                                         *([assigned] if assigned else []))):
-            raise ValueError("unknown worker")
-        if worker and assigned and worker != assigned:
-            raise ValueError("assigned worker cannot be substituted")
-        return select_source_prompt_route(stage, tree=tree, rollout=rollout, worker=worker,
-                                          assigned=assigned, unavailable=unavailable)
-    if stage not in spec["stages"]:
-        raise ValueError("stage has no advertised asset contract: " + stage)
-    if any(w not in WORKERS for w in (*unavailable, *([worker] if worker else []),
+    if any(w not in WORKERS for w in (*absent, *unavailable, *([worker] if worker else []),
                                      *([assigned] if assigned else []))):
         raise ValueError("unknown worker")
     if worker and assigned and worker != assigned:
         raise ValueError("assigned worker cannot be substituted")
+    if source_prompt_stage(stage, tree=tree):
+        return select_source_prompt_route(stage, tree=tree, rollout=rollout, worker=worker,
+                                          assigned=assigned, unavailable=unavailable, absent=absent)
+    if stage not in spec["stages"]:
+        raise ValueError("stage has no advertised asset contract: " + stage)
     if stage == "proposal":
         if worker or assigned:
             raise ValueError("proposal is local, not worker-dispatched")
@@ -132,26 +149,21 @@ def select_route(stage, *, tree=TREE, rollout="contain", worker=None, assigned=N
                 "required": ["native-children", "isolated-proposal", "local-log-close", "digest"]}
     high = stage.startswith("fix-") or stage in ("review", "incorporate", "implementation", "impl-review", "verify", "proposal-lite")
     tier = "high" if high else "throughput"
-    if stage.startswith("fix-") or stage in ("incorporate", "impl-review"):
-        preferred = ("claude-opus", "codex-a")
-    elif high:
-        preferred = HIGH
-    elif stage in ("coding", "coding-fix", "qa-fix"):
-        preferred = ("claude-sonnet", "codex-b")
-    else:
-        preferred = THROUGHPUT
+    candidates = tuple(w for w in WORKERS if w not in absent)
+    preferred = tuple(w for w in preferred_workers(stage) if w in candidates)
+    providers = route_providers(spec["stages"][stage], preferred)
     # A contract without a capability class cannot be advertised as executable.
-    capability_lane(stage, preferred[0], rollout, tree=tree)
+    capability_lane(stage, preferred_workers(stage)[0], rollout, tree=tree)
     if stage == "verify" and qa_worker is None:
         raise ValueError("verify requires latest QA worker")
-    eligible, rejected = [], {}
+    eligible, rejected = [], {w: "worker-absent" for w in absent}
     lanes = {}
-    for candidate in WORKERS:
+    for candidate in candidates:
         provider = candidate.split("-")[0]
         reason = None
         if candidate not in preferred:
             reason = "reasoning-tier"
-        elif provider not in spec["stages"][stage]["providers"]:
+        elif provider not in providers:
             reason = "worker-skill-unsupported"
         else:
             lanes[candidate] = capability_lane(stage, candidate, rollout, tree=tree)
@@ -163,7 +175,7 @@ def select_route(stage, *, tree=TREE, rollout="contain", worker=None, assigned=N
             rejected[candidate] = reason
         else:
             eligible.append(candidate)
-    requested = worker or assigned or preferred[0]
+    requested = worker or assigned or next(iter(preferred), None)
     result = {"stage": stage, "tier": tier, "requested_worker": requested,
               "selected_worker": None, "eligible_workers": [w for w in preferred if w in eligible],
               "rejected_workers": rejected, "rollout": rollout}
@@ -213,13 +225,26 @@ def template(path, prompts, spec):
     return text
 
 
+def source_inventory(tree, directories):
+    tree = Path(tree).resolve()
+    git = shutil.which("git")
+    top = (subprocess.run([git, "-C", str(tree), "rev-parse", "--show-toplevel"],
+                          capture_output=True) if git else None)
+    if top and top.returncode == 0 and Path(os.fsdecode(top.stdout.rstrip(b"\n"))).resolve() == tree:
+        listed = subprocess.check_output([git, "-C", str(tree), "ls-files", "-z", "--cached",
+                                          "--others", "--exclude-standard", "--", *directories])
+        return {os.fsdecode(name) for name in listed.split(b"\0") if name}
+    return {str(path.relative_to(tree)) for base in directories for path in (tree / base).rglob("*")
+            if (path.is_file() or path.is_symlink()) and "__pycache__" not in path.parts
+            and path.name != ".DS_Store"}
+
+
 def inventory(tree=TREE):
     spec = manifest(tree)
     errors = []
     closure = json.loads((tree / "config/orchestrator-files.json").read_text())
     expected = set(closure["files"])
-    actual = {str(p.relative_to(tree)) for base in closure["directories"] for p in (tree / base).rglob("*")
-              if (p.is_file() or p.is_symlink()) and "__pycache__" not in p.parts and p.name != ".DS_Store"}
+    actual = source_inventory(tree, closure["directories"])
     errors += ["undeclared source asset: " + name for name in sorted(actual - expected)]
     for name in sorted(expected):
         try:
@@ -252,13 +277,19 @@ def inventory(tree=TREE):
             except ValueError as exc:
                 errors.append(str(exc))
     for stage, route in spec["stages"].items():
+        if "strict_provider_order" in route and not isinstance(route["strict_provider_order"], bool):
+            errors.append(f"invalid strict_provider_order: {stage}")
         for provider in route["providers"]:
             if route["skill"] and route["skill"] not in spec["providers"][provider]:
                 errors.append(f"undeclared worker skill: {stage}/{provider}/{route['skill']}")
     return errors
 
 
-def route(stage, worker, *, tree=TREE, prompts=None, digests=None, skill_root=None):
+class AbsentWorker(ValueError):
+    pass
+
+
+def route(stage, worker, *, tree=TREE, prompts=None, digests=None, skill_root=None, absent=(), admission_only=False):
     spec = manifest(tree)
     if not TOKEN.fullmatch(stage):
         raise ValueError("invalid stage token")
@@ -266,8 +297,15 @@ def route(stage, worker, *, tree=TREE, prompts=None, digests=None, skill_root=No
         raise ValueError(f"stage has no advertised asset contract: {stage}")
     provider = "codex" if worker.startswith("codex") else "claude" if worker.startswith("claude") else None
     entry = spec["stages"][stage]
-    if provider not in entry["providers"]:
+    if any(w not in WORKERS for w in absent):
+        raise ValueError("unknown worker")
+    if worker in absent:
+        raise AbsentWorker(worker)
+    preferred = tuple(w for w in preferred_workers(stage) if w not in absent)
+    if provider not in route_providers(entry, preferred):
         raise ValueError(f"unsupported worker route: {stage}/{worker}")
+    if admission_only:
+        return ""
     prompts = Path(prompts or tree / "prompts")
     digests = Path(digests or tree / "digests")
     template(prompts / (stage + ".txt"), prompts, spec)
@@ -310,7 +348,9 @@ def main():
     parser.add_argument("--stage")
     parser.add_argument("--worker")
     parser.add_argument("--assigned-worker")
+    parser.add_argument("--admission-only", action="store_true")
     parser.add_argument("--unavailable", action="append", default=[])
+    parser.add_argument("--absent", action="append", default=[])
     parser.add_argument("--root", type=Path, default=Path.cwd())
     parser.add_argument("--slug")
     args = parser.parse_args()
@@ -336,15 +376,19 @@ def main():
                     print(f"{key}={value}")
                 return 0
             result = select_route(args.stage, tree=args.tree, rollout=rollout, worker=args.worker,
-                                  assigned=args.assigned_worker, unavailable=args.unavailable,
+                                  assigned=args.assigned_worker, unavailable=args.unavailable, absent=args.absent,
                                   qa_worker=latest_qa(args.root.resolve(), args.slug) if args.stage == "verify" else None)
             print(json.dumps(result, sort_keys=True))
             return 0 if result["status"] == "selected" else 3
         provider = "codex" if args.worker.startswith("codex") else "claude"
         print(route(args.stage, args.worker, tree=args.tree,
                     prompts=os.environ.get("FORGE_PROMPTS_DIR"), digests=os.environ.get("FORGE_DIGESTS_DIR"),
-                    skill_root=os.environ.get("FORGE_" + provider.upper() + "_SKILLS_DIR")))
+                    skill_root=os.environ.get("FORGE_" + provider.upper() + "_SKILLS_DIR"), absent=args.absent,
+                    admission_only=args.admission_only))
         return 0
+    except AbsentWorker as exc:
+        print(f"ASSET_REFUSED worker-absent {exc}", file=sys.stderr)
+        return 2
     except (OSError, ValueError, KeyError) as exc:
         print(("ROUTE_REFUSED: " if args.action in ("select", "lane") else "ASSET_REQUIRED: ") + str(exc), file=sys.stderr)
         return 2

@@ -212,8 +212,15 @@ if name == 'tmux':
         screen = worker_screen(state, value('-t')) if state.get('workers_mode') else None
         print(screen if screen is not None else 'fixture pane\nctx: 10k (10%)')
         raise SystemExit
-    if args[:1] == ['show-environment']:          # D3 provenance, as a test producer stamps it
+    if args[:1] == ['show-environment']:
         row = next((s for s in state['sessions'] if s['id'] == value('-t')), None)
+        if args[-1:] == ['FORGE_WORKERS']:
+            if row and row.get('roster'):
+                print('FORGE_WORKERS=' + ','.join(row['roster']))
+                raise SystemExit
+            print('unknown variable: FORGE_WORKERS', file=sys.stderr)
+            raise SystemExit(1)
+        # D3 provenance, as a test producer stamps it
         for var, key in (('FORGE_PARENT_ROOT', 'parent_root'), ('FORGE_PARENT_SESSION', 'parent_session')):
             if row and row.get(key):
                 print('%s=%s' % (var, row[key]))

@@ -2,7 +2,7 @@
 name: forge-orchestrator
 description: >
   tmux-based orchestrator for multi-agent building. Coordinates work
-  across Claude Code and two Codex workers via forge-bridge. Translates
+  across Claude Code and optional Codex workers via forge-bridge. Translates
   user requests into dispatched tasks with structured audit logging.
   Replaces forge-dispatch, forge-state.yml, and stage-routing-map.yml.
 ---
@@ -31,8 +31,9 @@ shared. `claude` remains the pane-0 compatibility alias, not provider evidence.
 
 Before assigning a stage, run `forge route --root {project_root} --slug {slug}
 --stage {stage}` and read `references/workflow-routes.md`. Resolve reasoning
-tier, then worker skill/capability lane, then availability. Provider choice for
-the host never changes worker eligibility. All worker defaults below are
+tier, then worker skill/capability lane, then availability. The reference table
+assumes the four-worker roster. Use the live selection for the target session.
+Provider choice for the host never changes worker eligibility. All worker defaults below are
 preferences among eligible routes, not permission to bypass this preflight.
 In the current contain policy, QA selects claude-sonnet and verify selects
 claude-opus. This initial selection is not a mid-stage substitution.
@@ -40,8 +41,10 @@ claude-opus. This initial selection is not a mid-stage substitution.
 ## Your Role
 
 You are the orchestrator running in tmux pane 0. **You COORDINATE — you
-never execute stage work in your own pane.** There are FOUR worker panes
-you dispatch to:
+never execute stage work in your own pane.** The five-pane layout has four worker positions. In a Claude-only session, the roster has no Codex
+workers: `review` and `implementation` select `claude-opus`. Panes 3/4
+are placeholders. Never wait on an absent worker.
+
 - **The claude-opus worker (pane 1)** — HIGH-reasoning. Runs `incorporate` and `impl-review`, and is the HIGH-tier fallback for `implementation` and `verify`. Dispatch with `--worker claude-opus`. **This is NOT you — you are the orchestrator (pane 0).**
 - **The codex-a worker (pane 3)**: Codex A — `gpt-6.2-sol` high. HIGH-reasoning. Default for `review` and `implementation`; verify requires an eligible live-QA lane.
 - **The codex-b worker (pane 4)**: Codex B — `gpt-6.2-sol` medium. THROUGHPUT-tier. Preferred for `qa` / `qa-retry` only when its live-QA lane is eligible.
@@ -474,7 +477,7 @@ self-service repair path for the runtime regex tables.
 | Stage | Worker | Notes |
 |-------|--------|-------|
 | proposal | local (Agent Teams) | HIGH-tier, local orchestrator-pane exception. Spawns A, B, C teammates in foreground — NOT dispatched via the bridge |
-| review | codex-a | HIGH. Adversarial proposal review (codex-a only) |
+| review | codex-a, or claude-opus in a Claude-only session | HIGH. Adversarial proposal review |
 | incorporate | claude-opus | HIGH. Merge review feedback into final-plan.md |
 | implementation | codex-a (**claude-opus fallback**) | HIGH. Adversarial implementation doc. Fallback is the other HIGH pane, never throughput |
 | impl-review | claude-opus | HIGH. Verify implementation against plan + scope |
@@ -996,14 +999,14 @@ proposal → review → incorporate → implementation → impl-review → codin
   Then invoke the native digest child with the returned DIGEST_PROMPT path.
 - Advance to review. Apply Change-of-Course Heuristic if digest is not HIGH/0.
 
-**review** — codex-a
+**review** — codex-a, or claude-opus in a Claude-only session
 - Template: `~/.config/forge/prompts/review.txt` (skill: `proposal-reviewer`).
-- Worker: codex-a only. If codex-a is unavailable, wait — do not silently route to codex-b.
+- Worker: use `forge route`; wait if the selected, rostered reviewer is busy. With Codex in the roster, codex-a is the only reviewer.
 - Output: `.dev/proposals/{slug}/review-feedback.md`
-- Dispatch:
+- Use the same selected worker to dispatch and wait:
   ```bash
-  ~/bin/forge-bridge dispatch --slug {slug} --stage review --worker codex-a
-  ~/bin/forge-bridge wait --slug {slug} --stage review --worker codex-a --digest-template review
+  ~/bin/forge-bridge dispatch --slug {slug} --stage review --worker {selected_worker}
+  ~/bin/forge-bridge wait --slug {slug} --stage review --worker {selected_worker} --digest-template review
   ```
   Then invoke the native digest child with the returned DIGEST_PROMPT path.
 - If CONFIDENCE LOW or BLOCKING_ITEMS > 0: read full review-feedback.md.
@@ -1273,7 +1276,7 @@ capability lane, then availability:
    \*`proposal` is the local orchestrator-pane exception (Agent Teams) — not dispatched.
 
    Per-stage defaults / fallbacks:
-   - `review` → codex-a **only** (no fallback; wait if busy)
+   - `review` → codex-a if rostered, otherwise claude-opus in Claude-only mode (wait if the rostered reviewer is busy)
    - `incorporate`, `impl-review` → claude-opus (the claude-opus worker (pane 1))
    - `implementation` → codex-a default, **claude-opus** fallback
    - `verify` → eligible HIGH worker, **claude-opus** under contain (≠ latest QA worker)
@@ -1297,7 +1300,7 @@ capability lane, then availability:
    - If you see an idle prompt, the worker is available
    - If you see active output, the worker is busy
 3. **Respect constraints**:
-   - `review` → codex-a only
+   - `review` → codex-a when rostered, claude-opus in Claude-only mode
    - `implementation` / `verify` → HIGH panes only (codex-a or claude-opus)
    - `verify` → NOT whoever did QA (check the log)
 4. **Usage awareness**: Usage is recorded per task and the **bridge owns context
@@ -1327,7 +1330,7 @@ capability lane, then availability:
    visible from the orchestrator (pane 0). `observe` mode is the
    rollout kill switch (legacy behavior + a loud `HYGIENE_BYPASSED`); `enforce` is the
    accepted feature mode. A clean verify is closed with `verify-decision` then `finalize`;
-   a bare `COMPLETE` means the finalization outbox published after all four workers were
+   a bare `COMPLETE` means the finalization outbox published after all rostered workers were
    proven reset. `hygiene-abandon` is the audited cleanup-non-completion escape.
 5. **If no one is available**: Tell the user. Don't wait silently.
 
@@ -1507,7 +1510,8 @@ Background agent failures follow this protocol:
     stage. If `status_code` is `BRANCH_MERGED_CLEAN`, surface as a one-line
     warning and proceed. If `health` reports any pane as `DEAD`,
     `WRONG_PROCESS`, or `UNKNOWN`, surface the full health block verbatim
-    and stop. If the user passes `--skip-preflight`: run both checks
+    and stop. An `OK state=absent` placeholder in a Claude-only session
+    is outside the worker roster. If the user passes `--skip-preflight`: run both checks
     anyway, surface the output, but bypass HALT. Log the override with
     `~/bin/forge-bridge add-note "preflight skipped: <reason>"` before the
     next dispatch. This rule is an explicit exception to Rule 8 (do not
@@ -1531,12 +1535,12 @@ Background agent failures follow this protocol:
 20. **Context hygiene is bridge-owned (worker-context-hygiene).** The bridge
     resets a worker at a safe boundary when its proven headroom is `<= 75` (the
     tunable `FORGE_WORKER_MIN_HEADROOM`, family overrides `_CLAUDE`/`_CODEX`) or
-    when hygiene evidence is unproven, and it clears **all four** workers at
-    terminal completion. All four providers are reset (Codex included); the bridge
+    when hygiene evidence is unproven, and it clears **all rostered workers** at
+    terminal completion. The bridge
     proves each reset semantically (a new-conversation redraw or a changed session
     id — never idle alone). A clean verify requires `forge-bridge verify-decision`,
     then `forge-bridge finalize`; a **bare COMPLETE** means the finalization outbox
-    published after four proven resets. `hygiene-abandon` is the audited *cleanup*
+    published after the rostered resets are proven. `hygiene-abandon` is the audited *cleanup*
     non-completion escape from an indefinitely blocked terminal state; an explicitly
     enabled hygiene-degraded family instead yields a qualified
     `COMPLETE qualifier=hygiene-disabled`. `observe` mode is the rollout/kill switch
@@ -1674,7 +1678,7 @@ Background agent failures follow this protocol:
 
     **The contended resource is the shared test DATABASE, not only the fixed
     ports.** A bound port fails loudly; a second `pytest` against the shared test
-    database fails *quietly*. GoParent's `backend/tests/conftest.py` derives one
+    database fails *quietly*. a project's `backend/tests/conftest.py` derives one
     shared test-database URL from `settings.DATABASE_URL` and runs a
     **session-scoped autouse** fixture that `pg_terminate_backend()`s every other
     connection to it, so a second worktree starting `pytest` deterministically

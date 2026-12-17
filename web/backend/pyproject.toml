@@ -1,6 +1,6 @@
 # forge-web — backend for the local Forge control center.
 #
-# src layout, hatchling, matching the neighbouring goparent-ai backend manifest.
+# src layout and hatchling build backend.
 # NO [project.scripts]: bin/forge-web is the only launcher. A console script on $PATH
 # would be a second, unpinned entry point — exactly the "stale copy" hazard the contract
 # marker exists to stop.

@@ -8,8 +8,9 @@
 #   4. Prints instructions for hooks setup
 #
 # Usage:
-#   ./install.sh              # install everything
-#   ./install.sh --uninstall  # remove symlinks and skills
+#   ./install.sh [--claude-only|--with-codex]
+#   ./install.sh --check      # check bootstrap prerequisites without writing
+#   ./install.sh --uninstall  # remove owned assets
 
 set -euo pipefail
 
@@ -18,6 +19,7 @@ BIN_DIR="$HOME/bin"
 CLAUDE_SKILLS_DIR="$HOME/.claude/skills"
 CODEX_SKILLS_DIR="$HOME/.codex/skills"
 SETTINGS_FILE="$HOME/.claude/settings.json"
+FORGE_VENV="$HOME/.local/share/forge/venv"
 FORGE_CONFIG_DIR="${FORGE_CONFIG_DIR:-$HOME/.config/forge}"
 MANAGED_POLICY_DIR="$FORGE_CONFIG_DIR/managed/codex-v1"
 
@@ -28,9 +30,6 @@ SKILL_NAMES=(
     fix-reproducer adversarial-investigate adversarial-fix-plan
     fix-plan-reviewer adversarial-fix-qa
 )
-# NOTE: proposal-reviewer ships via codex-skills/ ONLY (no skills/ counterpart);
-# the Claude-side uninstall loop no-ops on it by the -d guard. Kept in the list
-# so the Codex-side uninstall removes it.
 
 # Operator files symlinked into ~/.claude (same anti-drift pattern as bins):
 # "<repo-relative-src>:<dst-under-$HOME/.claude>"
@@ -49,8 +48,10 @@ BIN_SCRIPTS=(forge-bridge forge-start forge-dispatch-review forge-dispatch-pr-re
 # candidate package must copy this same declared inventory, not glob imports.
 LIB_FILES=(lib/forge_orchestrator.py lib/forge_assets.py lib/forge_ask.py lib/forge_end.py lib/forge_install.py
            lib/forge_runtime.py lib/forge_native.py lib/forge_python_entry.py lib/forge_sha256sum.py lib/forge_git_entry.py
-           lib/forge_panes.py lib/forge_pane_probe.py lib/forge_initiative.py lib/forge_prompt_screen.py)
+           lib/forge_panes.py lib/forge_pane_probe.py lib/forge_initiative.py lib/forge_prompt_screen.py
+           lib/forge_doctor.py lib/forge_scrub.py)
 MANAGED_POLICY_FILES=(codex-forge.config.toml codex-forge-runtime.json idle-prompts.yml)
+PANE_FILES=(claude-statusline.sh claude-pane-settings.json)
 
 # Stage prompt templates. bin/forge-bridge renders $FORGE_PROMPTS_DIR/<stage>.txt for
 # every dispatch, so these ARE the pipeline's stage vocabulary — yet until now they were
@@ -100,13 +101,34 @@ DIGEST_NAMES=(proposal proposal-lite review incorporate implementation impl-revi
     fix-code fix-qa fix-qa-retry fix-scout)
 FORGE_DIGESTS_DIR="$FORGE_CONFIG_DIR/digests"
 owned() {
-    python3 "$SCRIPT_DIR/lib/forge_install.py" "$1" "$2" "$3" "$FORGE_CONFIG_DIR/install-ownership.json"
+    "$PYTHON_BIN" "$SCRIPT_DIR/lib/forge_install.py" "$1" "$2" "$3" "$FORGE_CONFIG_DIR/install-ownership.json"
 }
 
 if [ "${1:-}" = "--stage-candidate" ]; then
     shift
     exec python3 "$SCRIPT_DIR/bin/forge-orchestrator-package" stage "$@"
 fi
+
+PYTHON_BIN="$(command -v python3 || true)"
+if [ -x "$FORGE_VENV/bin/python3" ]; then PYTHON_BIN="$FORGE_VENV/bin/python3"; fi
+
+doctor() {
+    # Guard the system shim first: with no CLT it may request GUI installation.
+    if ! xcode-select -p >/dev/null 2>&1 || [ ! -x /usr/bin/python3 ] ||
+            ! /usr/bin/python3 -I -c '' >/dev/null 2>&1; then
+        printf '%s\n' 'CHECK xcode-clt missing fix="xcode-select --install"'
+        return 1
+    fi
+    /usr/bin/python3 -I "$SCRIPT_DIR/lib/forge_doctor.py" "$@"
+}
+
+case "${1:-}" in
+    --check) shift; doctor "$@"; exit ;;
+    --check-installed) shift; doctor --installed "$@"; exit ;;
+    --print-installed-inventory)
+        exec "$PYTHON_BIN" "$SCRIPT_DIR/lib/forge_install.py" inventory "$SCRIPT_DIR" "$FORGE_CONFIG_DIR" "$HOME"
+        ;;
+esac
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -169,10 +191,8 @@ if [ "${1:-}" = "--check-drift" ]; then
     # FORWARD: walk the DECLARED inventory, not the shipped directories. A glob over
     # skills/*/ cannot report a skill that ships NOWHERE — it is blind to a missing skill
     # BY CONSTRUCTION, which is how five fix-pipeline skills stayed absent from this repo
-    # while --check-drift reported green. proposal-reviewer is the one documented
-    # codex-only deviation (see the note beside SKILL_NAMES) and is skipped here by name.
+    # while --check-drift reported green.
     for skill_name in "${SKILL_NAMES[@]}"; do
-        [ "$skill_name" = proposal-reviewer ] && continue
         skill_dir="$SCRIPT_DIR/skills/$skill_name"; dst="$CLAUDE_SKILLS_DIR/$skill_name"
         if [ ! -d "$skill_dir" ]; then err "  skills/$skill_name — DECLARED in SKILL_NAMES but no source directory in the repo"; DRIFT=1
         elif [ ! -d "$dst" ]; then err "  skills/$skill_name — not installed (claude)"; DRIFT=1
@@ -190,13 +210,15 @@ if [ "${1:-}" = "--check-drift" ]; then
             *) err "  skills/$skill_name — present in the repo but NOT declared in SKILL_NAMES (it would install and never uninstall)"; DRIFT=1 ;;
         esac
     done
-    for skill_name in "${CODEX_SKILL_NAMES[@]}"; do
-        skill_dir="$SCRIPT_DIR/codex-skills/$skill_name"; dst="$CODEX_SKILLS_DIR/$skill_name"
-        if [ ! -d "$skill_dir" ]; then err "  codex-skills/$skill_name — DECLARED but absent from source"; DRIFT=1
-        elif [ ! -d "$dst" ]; then err "  codex-skills/$skill_name — not installed (codex)"; DRIFT=1
-        elif diff -rq --exclude=.DS_Store "$skill_dir" "$dst" >/dev/null 2>&1; then ok "  codex-skills/$skill_name — identical (codex)"
-        else err "  codex-skills/$skill_name — DIFFERS from installed (codex):"; diff -rq --exclude=.DS_Store "$skill_dir" "$dst" 2>&1 | sed 's/^/      /' || true; DRIFT=1; fi
-    done
+    if [ -d "$HOME/.codex" ]; then
+        for skill_name in "${CODEX_SKILL_NAMES[@]}"; do
+            skill_dir="$SCRIPT_DIR/codex-skills/$skill_name"; dst="$CODEX_SKILLS_DIR/$skill_name"
+            if [ ! -d "$skill_dir" ]; then err "  codex-skills/$skill_name — DECLARED but absent from source"; DRIFT=1
+            elif [ ! -d "$dst" ]; then err "  codex-skills/$skill_name — not installed (codex)"; DRIFT=1
+            elif diff -rq --exclude=.DS_Store "$skill_dir" "$dst" >/dev/null 2>&1; then ok "  codex-skills/$skill_name — identical (codex)"
+            else err "  codex-skills/$skill_name — DIFFERS from installed (codex):"; diff -rq --exclude=.DS_Store "$skill_dir" "$dst" 2>&1 | sed 's/^/      /' || true; DRIFT=1; fi
+        done
+    fi
 
     for pair in "${OPERATOR_FILES[@]}"; do
         src="$SCRIPT_DIR/${pair%%:*}"; dst="$HOME/.claude/${pair##*:}"
@@ -213,6 +235,13 @@ if [ "${1:-}" = "--check-drift" ]; then
             ok "  managed/codex-v1/$managed — identical"
         else
             err "  managed/codex-v1/$managed — DIFFERS from repository source"; DRIFT=1
+        fi
+    done
+    for pane_file in "${PANE_FILES[@]}"; do
+        if cmp -s "$SCRIPT_DIR/config/$pane_file" "$FORGE_CONFIG_DIR/$pane_file"; then
+            ok "  $pane_file — identical"
+        else
+            err "  $pane_file — missing or DIFFERS"; DRIFT=1
         fi
     done
     if [ ! -f "$FORGE_CONFIG_DIR/idle-prompts.yml" ]; then
@@ -318,6 +347,21 @@ PY
         owned remove "$SCRIPT_DIR/digests/$name.txt" "$FORGE_DIGESTS_DIR/$name.txt"
     done
 
+    for pane_file in "${PANE_FILES[@]}"; do
+        owned remove "$SCRIPT_DIR/config/$pane_file" "$FORGE_CONFIG_DIR/$pane_file"
+    done
+    owned remove "$SCRIPT_DIR/install.sh" "$FORGE_CONFIG_DIR/install.json"
+    "$PYTHON_BIN" "$SCRIPT_DIR/lib/forge_install.py" remove-app "$HOME"
+    "$PYTHON_BIN" - "$FORGE_VENV" <<'PYCODE'
+from pathlib import Path
+import shutil
+import sys
+venv = Path(sys.argv[1])
+if (venv / ".forge-managed").is_file() and not venv.is_symlink():
+    if not any(part.is_symlink() for part in venv.parents):
+        shutil.rmtree(venv)
+PYCODE
+
     warn ""
     warn "Manual cleanup needed:"
     warn "  1. Remove the PostToolUse hook from ~/.claude/settings.json"
@@ -329,8 +373,44 @@ fi
 
 # ── Install ────────────────────────────────────────────────
 
+mode_arg=()
+mode=""
+skip_checks=0
+skip_cc=0
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --claude-only|--with-codex)
+            [ "${#mode_arg[@]}" -eq 0 ] || { err "Install mode specified twice"; exit 2; }
+            mode_arg=("$1")
+            ;;
+        --skip-checks) skip_checks=1 ;;
+        --skip-command-center) skip_cc=1 ;;
+        *) err "Unknown install option: $1"; exit 2 ;;
+    esac
+    shift
+done
+doctor_args=("${mode_arg[@]+"${mode_arg[@]}"}")
+if [ "$skip_cc" -eq 1 ]; then doctor_args+=(--skip-command-center); fi
+if [ "$skip_checks" -eq 0 ]; then
+    if preflight="$(doctor "${doctor_args[@]+"${doctor_args[@]}"}")"; then
+        printf '%s\n' "$preflight"
+    else
+        printf '%s\n' "$preflight" >&2
+        exit 1
+    fi
+    mode="$(sed -n 's/^DOCTOR mode=\([^ ]*\).*/\1/p' <<< "$preflight")"
+    [ "$mode" = "claude-only" ] || [ "$mode" = "claude+codex" ] || { err "Doctor did not resolve an install mode"; exit 1; }
+    PYTHON_BIN=/opt/homebrew/bin/python3
+else
+    case "${mode_arg[0]:-}" in
+        --with-codex) mode=claude+codex ;;
+        --claude-only) mode=claude-only ;;
+        *) if [ -d "$HOME/.codex" ]; then mode=claude+codex; else mode=claude-only; fi ;;
+    esac
+fi
+
 echo ""
-info "Installing forge toolkit..."
+info "Installing forge toolkit ($mode)..."
 for library in "${LIB_FILES[@]}"; do
     if [ ! -f "$SCRIPT_DIR/$library" ] || [ -L "$SCRIPT_DIR/$library" ]; then
         err "Required library missing or symlinked: $library"
@@ -340,12 +420,35 @@ done
 echo ""
 
 # Validate the whole declared closure before any installation mutation.
-python3 "$SCRIPT_DIR/lib/forge_assets.py" check
+"$PYTHON_BIN" "$SCRIPT_DIR/lib/forge_assets.py" check
+if [ "$skip_checks" -eq 0 ]; then
+    /opt/homebrew/bin/python3 -I - "$FORGE_VENV" <<'PYCODE'
+import fcntl
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+venv = Path(sys.argv[1])
+if any(part.is_symlink() for part in (venv, *venv.parents)):
+    raise SystemExit("INSTALL_REFUSED: symlinked Forge venv")
+venv.parent.mkdir(parents=True, exist_ok=True)
+with os.fdopen(os.open(venv.parent / "venv.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "w") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    marker = venv / ".forge-managed"
+    if venv.exists() and not marker.is_file():
+        raise SystemExit("INSTALL_REFUSED: pre-existing unowned Forge venv")
+    venv.mkdir(exist_ok=True)
+    marker.touch()
+    subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True)
+    subprocess.run([str(venv / "bin/python3"), "-m", "pip", "install", "PyYAML"], check=True)
+PYCODE
+    PYTHON_BIN="$FORGE_VENV/bin/python3"
+fi
 for script in "${BIN_SCRIPTS[@]}"; do
     owned link "$SCRIPT_DIR/bin/$script" "$BIN_DIR/$script"
 done
 for skill in "${SKILL_NAMES[@]}"; do
-    [ "$skill" = proposal-reviewer ] && continue
     owned copy "$SCRIPT_DIR/skills/$skill" "$CLAUDE_SKILLS_DIR/$skill"
 done
 if [ -d "$HOME/.codex" ]; then
@@ -361,6 +464,9 @@ for managed in "${MANAGED_POLICY_FILES[@]}"; do
 done
 owned copy "$SCRIPT_DIR/config/idle-prompts.yml" "$FORGE_CONFIG_DIR/idle-prompts.yml"
 owned copy "$SCRIPT_DIR/config/orchestrator-assets.json" "$FORGE_CONFIG_DIR/orchestrator-assets.json"
+for pane_file in "${PANE_FILES[@]}"; do
+    owned copy "$SCRIPT_DIR/config/$pane_file" "$FORGE_CONFIG_DIR/$pane_file"
+done
 for name in "${PROMPT_NAMES[@]}"; do
     owned copy "$SCRIPT_DIR/prompts/$name.txt" "$FORGE_PROMPTS_DIR/$name.txt"
 done
@@ -374,7 +480,7 @@ _rcf="${FORGE_RESET_CAPABILITY_FILE:-$HOME/.config/forge/reset-capability.yml}"
 if [ ! -f "$_rcf" ]; then
     mkdir -p "$(dirname "$_rcf")"
     cp "$SCRIPT_DIR/config/reset-capability.yml" "$_rcf"
-    echo "installed fail-closed reset-capability seed -> $_rcf (edit proven:true after the spike + live gate)"
+    echo "installed fail-closed reset-capability seed -> $_rcf (prove it with forge-bridge reset-prove --record)"
 fi
 
 # ── Step 4: Hooks config ─────────────────────────────────
@@ -382,54 +488,82 @@ fi
 info "Step 4: Claude Code hooks setup"
 echo ""
 
-if [ -f "$SETTINGS_FILE" ]; then
-    if grep -q "forge-dispatch-pr-review" "$SETTINGS_FILE" 2>/dev/null; then
-        ok "  PostToolUse hook already configured in settings.json"
+if [ "$mode" = "claude+codex" ]; then
+    if [ -f "$SETTINGS_FILE" ]; then
+        if grep -q "forge-dispatch-pr-review" "$SETTINGS_FILE" 2>/dev/null; then
+            ok "  PostToolUse hook already configured in settings.json"
+        else
+            warn "  You already have a ~/.claude/settings.json."
+            warn "  Merge the following into your settings.json 'hooks' section:"
+            echo ""
+            cat "$SCRIPT_DIR/config/claude-hooks.json"
+            echo ""
+        fi
     else
-        warn "  You already have a ~/.claude/settings.json."
-        warn "  Merge the following into your settings.json 'hooks' section:"
-        echo ""
-        cat "$SCRIPT_DIR/config/claude-hooks.json"
-        echo ""
+        warn "  No ~/.claude/settings.json found."
+        warn "  Create one or add the hooks section from config/claude-hooks.json"
     fi
-else
-    warn "  No ~/.claude/settings.json found."
-    warn "  Create one or add the hooks section from config/claude-hooks.json"
 fi
 
 echo ""
 
-# ── Step 5: Per-project setup ─────────────────────────────
+if [ "$skip_cc" -eq 1 ]; then
+    warn "WARN Command Center install skipped"
+else
+    bash "$SCRIPT_DIR/desktop/install-command-center.sh"
+fi
 
-info "Step 5: Per-project setup (do this in each project)"
-echo ""
-echo "  a) Copy the forge-project config template:"
-echo "     mkdir -p .claude"
-echo "     cp $SCRIPT_DIR/config/forge-project.example.yml .claude/forge-project.yml"
-echo "     # Edit with your project's ports, paths, and test commands"
-echo ""
-echo "  b) Install the git post-commit hook:"
-echo "     cp $SCRIPT_DIR/hooks/post-commit-review.sh scripts/hooks/"
-echo "     cp $SCRIPT_DIR/hooks/install-hooks.sh scripts/"
-echo "     bash scripts/install-hooks.sh"
-echo ""
-echo "  c) Add .dev/ to your .gitignore:"
-echo "     echo '.dev/' >> .gitignore"
-echo ""
+scope=partial
+missing=checks-skipped
+if [ "$skip_checks" -eq 0 ]; then
+    doctor_args=(--installed --mode "$mode")
+    if [ "$skip_cc" -eq 1 ]; then doctor_args+=(--skip-command-center); fi
+    if postflight="$(doctor "${doctor_args[@]}")"; then
+        printf '%s\n' "$postflight"
+    else
+        printf '%s\n' "$postflight" >&2
+        exit 1
+    fi
+    scope="$(sed -n 's/^DOCTOR mode=[^ ]* scope=\([^ ]*\).*/\1/p' <<< "$postflight")"
+    missing="$(sed -n 's/^DOCTOR .* missing=\([^ ]*\).*/\1/p' <<< "$postflight")"
+fi
 
-# ── Step 6: Command Center desktop app icon ───────────────
-# No-op when ~/Applications/Forge Gate.app is absent; never fails the install.
 
-info "Step 6: Command Center desktop app icon"
-bash "$SCRIPT_DIR/desktop/install-app-icon.sh" || warn "  app icon not installed (see desktop/install-app-icon.sh)"
-echo ""
+if [ "$skip_cc" -eq 1 ]; then
+    scope=partial
+    case ",$missing," in *,command-center,*) ;; *) missing="${missing:+$missing,}command-center" ;; esac
+fi
 
-# ── Done ──────────────────────────────────────────────────
+plugin=forge-board.5s.sh
+if plugin_dir="$(defaults read com.ameba.SwiftBar PluginDirectory 2>/dev/null)" && [ -n "$plugin_dir" ]; then
+    dest="$plugin_dir/$plugin"
+    if [ -L "$dest" ] && [ "$(readlink "$dest")" = "$SCRIPT_DIR/swiftbar/$plugin" ]; then
+        echo "swiftbar link ok"
+    else
+        [ ! -L "$dest" ] || printf 'swiftbar current target=%s\n' "$(readlink "$dest")"
+        printf 'ln -sfn %q %q\n' "$SCRIPT_DIR/swiftbar/$plugin" "$dest"
+    fi
+elif [ -d /Applications/SwiftBar.app ] || [ -d "$HOME/Applications/SwiftBar.app" ]; then
+    echo "launch SwiftBar once and choose a plugin folder, then re-run"
+fi
 
-ok "Installation complete!"
-echo ""
+record_source="$(mktemp "${TMPDIR:-/tmp}/forge-install-record.XXXXXXXX")"
+trap 'unlink "$record_source"' EXIT
+"$PYTHON_BIN" - "$mode" "$SCRIPT_DIR" "$scope" > "$record_source" <<'PYCODE'
+import json
+import sys
+mode, checkout, scope = sys.argv[1:]
+print(json.dumps(dict(schema="forge-install/1", mode=mode, checkout=checkout, scope=scope)))
+PYCODE
+owned record "$record_source" "$FORGE_CONFIG_DIR/install.json"
+printf 'INSTALL scope=%s' "$scope"
+if [ "$scope" = partial ]; then printf ' missing=%s' "$missing"; fi
+printf '\n'
+
 info "Quick start:"
+echo "  forge register .         # Register from your project root"
 echo "  forge-start              # Launch a forge tmux session"
+echo "  forge-bridge reset-prove --worker claude-opus --record  # Run in pane 0"
 echo "  forge-bridge help        # See all forge-bridge commands"
 echo "  forge-bridge context     # Show current forge context"
 echo "  forge-watch status       # One-shot scan for blocked pipelines"
@@ -438,8 +572,6 @@ echo "  forge gc --install       # Enable the daily attention-GC launchd backsto
 echo ""
 info "Ambient surface + hardened ring (operator-gated live steps):"
 echo "  brew install terminal-notifier    # verifiable ring (osascript is the fallback)"
-echo "  # SwiftBar: install SwiftBar, then symlink the ambient plugin into its plugins dir:"
-echo "  ln -s $SCRIPT_DIR/swiftbar/forge-board.5s.sh \"\$HOME/Library/Application Support/SwiftBar/forge-board.5s.sh\""
 echo "  forge-watch selftest              # fire one real notification, then --confirm <id>"
 echo ""
 info "Skills available (Claude Code + Codex):"
@@ -449,5 +581,5 @@ echo "  /adversarial-implementation  # Implementation from plan"
 echo "  /adversarial-qa          # Adversarial QA testing"
 echo "  /adversarial-verify      # Verification of QA findings"
 echo "  /docs-refresh            # Living documentation refresh"
-echo "  /proposal-reviewer       # Independent proposal review (Codex only)"
+echo "  /proposal-reviewer       # Independent proposal review (Claude or Codex)"
 echo ""

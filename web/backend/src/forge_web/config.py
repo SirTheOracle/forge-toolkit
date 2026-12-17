@@ -424,11 +424,11 @@ def load(env: dict[str, str] | None = None) -> Config:
     if allow_overrides:
         inherited = [(k, env[k]) for k in PERMITTED_TEST_OVERRIDES if k in env]
 
-    runtime = subprocess.run([str(Path(sys.executable).parent / "python3"), "-c",
-        "import yaml; import sys; assert sys.version_info >= (3, 10)"],
+    runtime = subprocess.run([child_python(), "-c",
+        "import yaml; import sys; assert sys.version_info >= (3, 11)"],
         capture_output=True, timeout=PROBE_TIMEOUT_S)
     if runtime.returncode:
-        raise ConfigError("Child Python must provide PyYAML; install web/backend[test] in the active environment")
+        raise ConfigError("Child Python must provide PyYAML. Re-run ./install.sh to refresh the Forge venv.")
 
     return Config(
         checkout=checkout,
@@ -484,10 +484,16 @@ def _resolve_tmux(env: dict[str, str], bin_dir: Path) -> Path:
     return resolved
 
 
+def child_python() -> str:
+    """Prefer Forge's interpreter for its CLIs; local web-only runs use the backend Python."""
+    forge_python = Path.home() / ".local" / "share" / "forge" / "venv" / "bin" / "python3"
+    return str(forge_python if os.access(forge_python, os.X_OK) else Path(sys.executable).parent / "python3")
+
+
 def child_path_for(bin_dir: Path, tmux: Path) -> str:
     """The one PATH every child gets. Defined once so `_resolve_tmux`'s agreement check and
     `child_env`'s actual value cannot drift apart."""
-    return os.pathsep.join(dict.fromkeys([str(bin_dir), str(Path(sys.executable).parent),
+    return os.pathsep.join(dict.fromkeys([str(bin_dir), str(Path(child_python()).parent),
         str(tmux.parent), *os.environ.get("PATH", BASE_PATH).split(os.pathsep), BASE_PATH]))
 
 

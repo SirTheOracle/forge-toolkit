@@ -7,5 +7,5 @@
 
 › Ask Codex to do anything
 
-  GPT-6.2-Sol high fast · Context 83% left · ~/sirtheoracle/automation/forge-toolkit/.forge-…
+  GPT-6.2-Sol high fast · Context 83% left · ~/developmentx/automation/forge-toolkit/.forge-…
   ← for agents · ? for shortcuts

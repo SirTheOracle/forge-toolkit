@@ -4,17 +4,18 @@
 # A LAUNCHER, not a service. It resolves THIS script's symlink chain back to the repository
 # checkout, pins EVERY nested Forge executable to that same checkout's bin/, proves the
 # environment can run the app, and execs ONE foreground server bound to literal 127.0.0.1.
-# PATH and a stale ~/bin copy are never consulted: a partially upgraded install that accepts
-# cross-session park while silently ignoring expectation operands is exactly the failure the
-# contract marker exists to stop. It installs nothing, starts no daemon, modifies no .envrc,
+# Nested Forge executables come from this checkout. The contract marker catches partially
+# upgraded installs that accept cross-session park while ignoring expectation operands. It installs nothing, starts no daemon, modifies no .envrc,
 # and never writes pipeline state.
 #
 # NO REDACTOR LIVES HERE, and this file must not even quote one:
 # tests/forge-bridge/p0-harness.py:126-128 counts the secrets-redactor literal across every
 # executable in bin/ and requires exactly three OCCURRENCES.
 #
-#   forge-web [--port N] [--check]
-#     --check   run every precondition, report, and exit (0 = ready, 1 = not ready)
+#   forge-web [--port N | --app] [--check]
+#     --app            serve the native app on 127.0.0.1:58730
+#     --print-app-url  print the native app URL and exit
+#     --check          report every precondition without starting the server
 set -euo pipefail
 
 die() { printf 'forge-web: %s\n' "$*" >&2; exit 1; }
@@ -56,14 +57,17 @@ REQUIRED_BINS="forge forge-bridge forge-watch forge-start forge-broker"
 # two lists cannot drift: the backend reads this, it does not maintain its own copy.
 PINNED_BINS="$REQUIRED_BINS"
 
+APP_PORT=58730
 PORT="${FORGE_WEB_PORT:-8765}"
 CHECK=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --port)  PORT="${2:-}"; [ -n "$PORT" ] || die "--port requires a value"; shift 2 ;;
+        --app) PORT="$APP_PORT"; shift ;;
+        --print-app-url) printf 'http://127.0.0.1:%s\n' "$APP_PORT"; exit 0 ;;
         --check) CHECK=1; shift ;;
         -h|--help) _usage; exit 0 ;;
-        *) die "unknown argument '$1' (usage: forge-web [--port N] [--check])" ;;
+        *) die "unknown argument '$1' (usage: forge-web [--port N | --app] [--check])" ;;
     esac
 done
 case "$PORT" in ''|*[!0-9]*) die "--port must be numeric (got '$PORT')" ;; esac
@@ -83,15 +87,21 @@ note() { printf 'forge-web: MISSING %s\n' "$1" >&2; printf '  fix: %s\n' "$2" >&
             "npm --prefix '$CHECKOUT/web/frontend' ci && npm --prefix '$CHECKOUT/web/frontend' run build"
 
 # ── 2. ONE probe: interpreter version, package location, runtime libraries ───
-# direnv has already activated the environment: no `source`, no PYTHONPATH= prefix.
-#
 # `import forge_web` alone proves NONE of this — a lightweight __init__.py imports fine on
 # 3.9 with no FastAPI installed, and the server then dies after the browser is already open
 # (review R16). This probe starts nothing: it imports the libraries and prints a report.
-command -v python3 >/dev/null 2>&1 || note "python3" "install Python ${PY_MIN_MAJOR}.${PY_MIN_MINOR}+"
-if command -v python3 >/dev/null 2>&1; then
+VENV="$CHECKOUT/web/.venv"
+VENV_FIX="python3 -m venv '$VENV' && '$VENV/bin/pip' install -e '$BACKEND[test]'"
+if [ -x "$VENV/bin/python3" ]; then
+    PYTHON="$VENV/bin/python3"
+else
+    PYTHON="$(command -v python3 || true)"
+fi
+if [ -z "$PYTHON" ]; then
+    note "python3" "install Python ${PY_MIN_MAJOR}.${PY_MIN_MINOR}+"
+else
     _want="$(cd "$BACKEND/src/forge_web" 2>/dev/null && pwd -P || echo /nonexistent)"
-    _probe="$(FW_MIN_MAJOR="$PY_MIN_MAJOR" FW_MIN_MINOR="$PY_MIN_MINOR" python3 - <<'PY' 2>/dev/null || true
+    _probe="$(FW_MIN_MAJOR="$PY_MIN_MAJOR" FW_MIN_MINOR="$PY_MIN_MINOR" "$PYTHON" - <<'PY' 2>/dev/null || true
 import importlib, os, sys
 bad = []
 if sys.version_info < (int(os.environ["FW_MIN_MAJOR"]), int(os.environ["FW_MIN_MINOR"])):
@@ -118,16 +128,16 @@ PY
     _missing="$(printf '%s\n' "$_probe" | sed -n 's/^missing=//p')"
     if [ -z "$_probe" ]; then
         note "a working python3 (the environment probe itself failed)" \
-             "check the direnv-activated interpreter for this checkout"
+             "$VENV_FIX"
     else
         [ -z "$_missing" ] \
             || note "python runtime requirements: $_missing" \
-                    "python3 -m pip install -e '$BACKEND[test]'  (needs Python ${PY_MIN_MAJOR}.${PY_MIN_MINOR}+)"
+                    "$VENV_FIX  (needs Python ${PY_MIN_MAJOR}.${PY_MIN_MINOR}+)"
         if [ -n "$_pkg" ] && [ "$_pkg" != "$_want" ]; then
             # A second editable install from another worktree would silently drive this UI
             # with different code.
             note "forge_web resolved to '$_pkg', not $_want" \
-                 "python3 -m pip install -e '$BACKEND[test]'"
+                 "$VENV_FIX"
         fi
     fi
 fi
@@ -164,7 +174,7 @@ for _t in forge forge-bridge; do
 done
 
 # ── 5. Port conflict is an early, clear failure ──────────────────────────────
-if command -v python3 >/dev/null 2>&1 && python3 - "$PORT" <<'PY'
+if [ -n "$PYTHON" ] && "$PYTHON" - "$PORT" <<'PY'
 import socket, sys
 s = socket.socket()
 s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -177,7 +187,15 @@ finally:
 sys.exit(1)              # free
 PY
 then
-    printf 'forge-web: 127.0.0.1:%s is already in use. Choose another: forge-web --port %s\n' "$PORT" "$((PORT+1))" >&2
+    owner="$(lsof -nP -iTCP:"$PORT" -sTCP:LISTEN -Fpc 2>/dev/null | awk '
+        /^p/ { pid=substr($0, 2) }
+        /^c/ && pid != "" { print "pid=" pid " command=" substr($0, 2); seen=1; exit }
+        END { if (!seen) print "pid=unknown command=unknown" }
+    ' || true)"
+    preferred_port=$((10#$PORT + 1))
+    [ "$preferred_port" -le 65535 ] || preferred_port=8765
+    printf 'forge-web: 127.0.0.1:%s is already in use (%s). Choose another: forge-web --port %s\n' \
+        "$PORT" "${owner:-pid=unknown command=unknown}" "$preferred_port" >&2
     problems=$((problems+1))
 fi
 
@@ -225,6 +243,7 @@ exec env \
     -u FORGE_INFRA_LOCK_DIR -u FORGE_LOCK_SELF_SESSION -u FORGE_LOCK_SELF_ID \
     -u FORGE_LOCK_SELF_CREATED -u FORGE_LOCK_SELF_PID \
     -u FORGE_CALLBACK_PRELOCK_READY -u FORGE_CALLBACK_PRELOCK_RELEASE \
+    PATH="$HOME/bin:$HOME/.local/share/forge/venv/bin:/opt/homebrew/bin:$PATH" \
     FORGE_BIN="$BIN_DIR/forge" \
     FORGE_FORGE_BIN="$BIN_DIR/forge" \
     FORGE_CODEX_DOCTOR_BIN="$BIN_DIR/forge" \
@@ -241,4 +260,4 @@ exec env \
     FORGE_WEB_PORT="$PORT" \
     FORGE_WEB_CONTRACT="$CONTRACT" \
     FORGE_WEB_MUTATIONS_ENABLED="$MUTATIONS" \
-    python3 -m forge_web
+    "$PYTHON" -m forge_web
