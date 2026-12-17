@@ -10,9 +10,12 @@ from __future__ import annotations
 
 import datetime
 import hashlib
+import importlib.util
 import re
 import subprocess
 from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
 
 from .config import Config, child_env
 from .models import PaneContext
@@ -56,8 +59,26 @@ def _tmux(cfg: Config, *args: str) -> str | None:
     return proc.stdout if proc.returncode == 0 else None
 
 
+@lru_cache(maxsize=8)
+def _roster_reader(checkout: Path):
+    """Load the same roster parser Forge uses from the launcher-pinned checkout."""
+    spec = importlib.util.spec_from_file_location("forge_panes", checkout / "lib" / "forge_panes.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.roster
+
+
+def read_roster(cfg: Config, session_id: str, timeout: float = PANE_TIMEOUT_S) -> tuple[str, ...] | None:
+    try:
+        return _roster_reader(cfg.checkout)(session_id, tmux=str(cfg.exe.tmux),
+                                            timeout=timeout, env=child_env(cfg))
+    except (OSError, ValueError):
+        return None
+
+
 def read_panes(cfg: Config, session_id: str) -> tuple[list[PaneContext], Pane0Screen | None]:
-    """Return the unchanged context list plus an independent pane-0 screen observation."""
+    """Return contexts for rostered seats and a separate pane-0 observation."""
+    roster = read_roster(cfg, session_id)
     listing = _tmux(cfg, "list-panes", "-t", "%s:0" % session_id, "-F", "#{pane_index}\t#{pane_id}")
     if listing is None:
         return [], None
@@ -67,9 +88,12 @@ def read_panes(cfg: Config, session_id: str) -> tuple[list[PaneContext], Pane0Sc
         index, _, pane_id = row.partition("\t")
         if not index.isdigit() or not pane_id.startswith("%"):
             continue
+        seat = int(index)
+        if seat in PANE_LABELS and seat != 0 and (roster is None or PANE_LABELS[seat] not in roster):
+            continue
         screen = _tmux(cfg, "capture-pane", "-p", "-t", pane_id)
         used, tokens = parse_context(screen) if screen else (None, None)
-        out.append(PaneContext(pane=int(index), label=PANE_LABELS.get(int(index), "pane %s" % index),
+        out.append(PaneContext(pane=seat, label=PANE_LABELS.get(seat, "pane %s" % index),
                                used_pct=used, tokens=tokens))
         if index == "0" and screen is not None:
             plain = _ANSI.sub("", screen)

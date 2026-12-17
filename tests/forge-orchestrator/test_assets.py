@@ -1,4 +1,6 @@
 """Production assets, route contracts, render recovery and installer ownership."""
+import hashlib
+import importlib.machinery
 import importlib.util
 import json
 import os
@@ -8,6 +10,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 TREE = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location("assets", TREE / "lib/forge_assets.py")
@@ -30,6 +33,50 @@ class Assets(unittest.TestCase):
                 selected = assets.route(stage, provider, skill_root=root, absent=absent)
                 if route["skill"]:
                     self.assertEqual(selected, str(root / route["skill"] / "SKILL.md"))
+
+    def test_scrubbed_closure_preserves_non_path_fields(self):
+        data = json.loads((TREE / "tests/forge-orchestrator/evidence/2026-09-14-closure.json").read_text())
+        artifact = data["native_summary"]["claude_digest"]["artifact"]
+        for row, field in ((artifact, "path"), (artifact, "resolved_path"), (data["native_summary"]["package"], "path")):
+            self.assertTrue(row.pop(field).startswith("<checkout>/"))
+        digest = hashlib.sha256(json.dumps(data, sort_keys=True, separators=(",", ":")).encode())
+        self.assertEqual(digest.hexdigest(), "a59311755ba293fadf32c7fef77bbbec2d7b4804e6c573a98f437e470901d761")
+
+    def test_both_source_inventories_ignore_only_git_ignored_extras(self):
+        loader = importlib.machinery.SourceFileLoader("package", str(TREE / "bin/forge-orchestrator-package"))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        package = importlib.util.module_from_spec(spec)
+        loader.exec_module(package)
+        fixture = self.root / "packaged-copy"
+        fixture.mkdir()
+        declared = json.loads((TREE / "config/orchestrator-files.json").read_text())
+        for name in declared["files"]:
+            dest = fixture / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(TREE / name, dest)
+        with patch.object(package, "TREE", fixture):
+            self.assertFalse(assets.inventory(fixture))
+            self.assertTrue(package.source_files())
+            ignored = fixture / "bin/fixture.bak"
+            ignored.write_text("scratch")
+            self.assertIn("undeclared source asset: bin/fixture.bak", assets.inventory(fixture))
+            with self.assertRaisesRegex(package.host.Refusal, "undeclared"):
+                package.source_files()
+            (fixture / ".gitignore").write_text("*.bak\n*.swp\n")
+            subprocess.run(["git", "init", "-q", str(fixture)], check=True)
+            subprocess.run(["git", "-C", str(fixture), "add", "."], check=True)
+            self.assertFalse(assets.inventory(fixture))
+            self.assertTrue(package.source_files())
+            stray = fixture / "lib/undeclared"
+            stray.touch()
+            self.assertIn("undeclared source asset: lib/undeclared", assets.inventory(fixture))
+            with self.assertRaisesRegex(package.host.Refusal, "undeclared"):
+                package.source_files()
+            stray.unlink()
+            (fixture / "bin/forge-issue-sync").unlink()
+            self.assertTrue(any("forge-issue-sync" in error for error in assets.inventory(fixture)))
+            with self.assertRaisesRegex(package.host.Refusal, "forge-issue-sync"):
+                package.source_files()
 
     def test_route_selection_and_admission_match_supported_rosters(self):
         absence = ("codex-a", "codex-b")
@@ -226,6 +273,8 @@ _emit_event() { :; }
         self.assertTrue(callback.exists())
 
     def install(self, *args):
+        if not args:
+            args = ("--skip-checks", "--skip-command-center")
         return subprocess.run(["bash", str(TREE / "install.sh"), *args],
                               env={**os.environ, "HOME": str(self.root), "FORGE_CONFIG_DIR": str(self.root / ".config/forge")},
                               text=True, capture_output=True)

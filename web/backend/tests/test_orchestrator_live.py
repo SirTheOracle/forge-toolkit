@@ -158,6 +158,8 @@ def test_read_pane_context_is_unchanged_by_read_panes(monkeypatch):
         ("capture-pane", "-p", "-t", "%2"): "Context 70% left",
     }
     monkeypatch.setattr(panes, "_tmux", lambda _cfg, *args: outputs.get(args))
+    monkeypatch.setattr(panes, "read_roster", lambda _cfg, _session_id: (
+        "claude-opus", "claude-sonnet", "codex-a", "codex-b"))
     cfg = SimpleNamespace()
     contexts, screen = panes.read_panes(cfg, "$1")
     assert panes.read_pane_context(cfg, "$1") == contexts

@@ -352,15 +352,19 @@ class Collector:
     async def _worker_slot(self, loop: asyncio.AbstractEventLoop, start: float) -> None:
         w = workers_lib
         sessions = list(self._worker_sessions)
-        # Phase A [start, start + 0.8]: the cycle's own list-panes and the fleet ps, concurrently.
+        # Phase A [start, start + 0.8]: list-panes, fleet ps and each session roster.
+        deadline_a = start + w.PHASE_TIMEOUT_S
         panes_f = loop.run_in_executor(self._worker_pool, w.read_panes_wide, self.cfg)
         procs_f = loop.run_in_executor(self._worker_pool, w.read_procs, self.cfg)
-        rows = await self._bounded(panes_f, start + w.PHASE_TIMEOUT_S)
-        procs = await self._bounded(procs_f, start + w.PHASE_TIMEOUT_S)
+        roster_f = {s.session_id: loop.run_in_executor(self._worker_pool, panes.read_roster,
+                    self.cfg, s.session_id, w.PHASE_TIMEOUT_S) for s in sessions}
+        rows = await self._bounded(panes_f, deadline_a)
+        procs = await self._bounded(procs_f, deadline_a)
+        rosters = {sid: await self._bounded(f, deadline_a) for sid, f in roster_f.items()}
         # Phase B [end of A, <= start + 1.6]: every seat's capture, concurrently.
         observed_mono, observed_at = time.monotonic(), w.iso_now()
-        plan = self._worker_plan(sessions, rows)
-        targets = sorted({pane.pane_id for _, seats in plan if seats
+        plan = self._worker_plan(sessions, rows, rosters)
+        targets = sorted({pane.pane_id for _, seats, _ in plan if seats
                           for pane in seats.values() if isinstance(pane, w.PaneRow)})
         deadline_b = min(observed_mono + w.PHASE_TIMEOUT_S, start + w.PHASE_B_END_S)
         futures = {pid: loop.run_in_executor(self._worker_pool, w.capture, self.cfg, pid) for pid in targets}
@@ -372,33 +376,38 @@ class Collector:
         await asyncio.sleep(max(0.0, start + w.PUBLISH_OFFSET_S - time.monotonic()))
         self._publish_workers(computed, w.iso_now())
 
-    def _worker_plan(self, sessions: list[LiveSession], rows: Any) -> list[tuple[LiveSession, Any]]:
-        plan: list[tuple[LiveSession, Any]] = []
+    def _worker_plan(self, sessions: list[LiveSession], rows: Any,
+                     rosters: dict[str, tuple[str, ...] | None]) -> list[tuple[LiveSession, Any, Any]]:
+        plan: list[tuple[LiveSession, Any, Any]] = []
         for session in sessions:
-            if rows is None:
-                plan.append((session, None))
-                continue
-            mine = [r for r in rows if r.session_id == session.session_id]
-            key = session.root + session.identity_version
-            plan.append((session, workers_lib.resolve_seats(mine, self._worker_orch_panes.get(key))))
+            roster = rosters.get(session.session_id)
+            seats = None
+            if rows is not None and roster is not None:
+                mine = [r for r in rows if r.session_id == session.session_id]
+                key = session.root + session.identity_version
+                seats = workers_lib.resolve_seats(mine, self._worker_orch_panes.get(key), roster)
+            plan.append((session, seats, roster))
         return plan
 
-    def _compute_workers(self, plan: list[tuple[LiveSession, Any]], inventory_ok: bool, procs: Any,
+    def _compute_workers(self, plan: list[tuple[LiveSession, Any, Any]], inventory_ok: bool, procs: Any,
                          screens: dict[str, str | None],
                          observed_at: str) -> dict[str, tuple[str, bool, list[Any]] | None]:
         w = workers_lib
         out: dict[str, tuple[str, bool, list[Any]] | None] = {}
         alive: set[tuple[str, str]] = set()
-        for session, seats in plan:
+        for session, seats, roster in plan:
             key = session.root + session.identity_version
             if not inventory_ok:
                 # Row 1 for every seat of a session that already had a block; none for the rest.
                 prior = self._workers.get(key)
-                out[key] = None if prior is None else (
-                    observed_at, False, [w.unconfirmed_seat(x.label, x.pane, observed_at) for x in prior.seats])
-                alive.update((key, x.label) for x in (prior.seats if prior else []))
+                # Reuse only this exact session incarnation's previously verified seat list
+                # if both inventory and roster are unavailable.
+                retained = [x for x in prior.seats if roster is None or x.label in roster] if prior else []
+                out[key] = ((observed_at, False, [w.unconfirmed_seat(x.label, x.pane, observed_at) for x in retained])
+                            if retained else None)
+                alive.update((key, x.label) for x in retained)
                 # The outage is not a witnessed period: no start carries across it.
-                for x in (prior.seats if prior else []):
+                for x in retained:
                     mem = self._worker_mem.get((key, x.label))
                     if mem is not None:
                         w.forget_witness(mem)
@@ -407,8 +416,7 @@ class Collector:
                 out[key] = None
                 continue
             result = []
-            for label in w.SEAT_NAMES:
-                pane = seats.get(label)
+            for label, pane in seats.items():
                 screen = "unknown"
                 if isinstance(pane, w.PaneRow):
                     screen = w.classify(w.SEAT_PROVIDER[label], screens.get(pane.pane_id), pane.width)

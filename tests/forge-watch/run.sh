@@ -2187,7 +2187,10 @@ run_status --board | python3 -c 'import json,sys;assert json.load(sys.stdin)["st
 echo "── selftest: sentinel → DELIVERY-UNVERIFIED banner until --confirm ──"              # +4
 new_env tself
 R=$(mk_root proj); live_session forge-1 "$R"
-id=$("$WATCH" selftest | awk '/^sent sentinel/{print $3}')
+selftest_out=$("$WATCH" selftest)
+id=$(printf '%s\n' "$selftest_out" | awk '/^sent sentinel/{print $3}')
+printf '%s\n' "$selftest_out" | grep -qF "import yaml ok" \
+    && ok "selftest verified watcher Python can import yaml" || bad "selftest omitted Python probe"
 notified "sentinel" && ok "selftest fired a (captured) notification" || bad "selftest did not notify"
 [ -n "$id" ] && ok "selftest emitted a sentinel id" || bad "no sentinel id"
 run_status | grep -q "DELIVERY-UNVERIFIED" && ok "unconfirmed selftest → DELIVERY-UNVERIFIED banner" || bad "no selftest banner"

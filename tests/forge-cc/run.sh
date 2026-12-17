@@ -1357,7 +1357,7 @@ echo "── T-HYG-INSTALL: clean-install seeds fail-closed reset-capability ─
 IH="$(mktemp -d)"
 IH="$(cd "$IH" && pwd -P)"
 ( cd "$ROOT" && HOME="$IH" FORGE_CONFIG_DIR="$IH/.config/forge" \
-    FORGE_RESET_CAPABILITY_FILE="$IH/.config/forge/reset-capability.yml" bash install.sh ) >/dev/null 2>&1 || true
+    FORGE_RESET_CAPABILITY_FILE="$IH/.config/forge/reset-capability.yml" bash install.sh --skip-checks --skip-command-center --claude-only ) >/dev/null 2>&1 || true
 if [ -f "$IH/.config/forge/reset-capability.yml" ] \
    && grep -q 'proven: false' "$IH/.config/forge/reset-capability.yml" \
    && ! grep -q 'proven: true' "$IH/.config/forge/reset-capability.yml"; then

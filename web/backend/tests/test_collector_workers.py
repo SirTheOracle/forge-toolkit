@@ -219,7 +219,7 @@ async def test_worker_slots_write_nothing_under_dev(checkout, root, monkeypatch,
 def test_read_panes_contract_is_unchanged():
     import inspect
     assert list(inspect.signature(panes.read_panes).parameters) == ["cfg", "session_id"]
-    assert "worker" not in inspect.getsource(panes)
+    assert "import workers" not in inspect.getsource(panes)
 
 
 # ── cc-worker-idle-since R1: an inventory outage is not a witnessed period ──
@@ -232,7 +232,7 @@ def _slot(c, live, n, screens_by_label):
     at = f"2026-12-14T00:00:{n:02d}.000Z"
     ok = screens_by_label is not None
     rows = rows_for(live.session_id) if ok else None
-    plan = c._worker_plan([live], rows)
+    plan = c._worker_plan([live], rows, {live.session_id: w.SEAT_NAMES})
     screens = {}
     if ok:
         for r in rows:
@@ -259,3 +259,66 @@ def test_inventory_outage_drops_every_start_until_a_witnessed_change(checkout, r
     later = _slot(c, live, 12, {"claude-opus": "idle", "claude-sonnet": "busy"})
     assert later["claude-opus"].since is None
     assert later["claude-sonnet"].state == "working" and later["claude-sonnet"].since == "2026-12-14T00:00:12.000Z"
+
+
+def test_two_sessions_read_independent_rosters_in_worker_and_context_views(checkout, root, monkeypatch):
+    from dataclasses import replace
+
+    cf = checkout.cfg()
+    claude = sess(root, sid="$41", name="claude")
+    mixed = sess(root, sid="$42", name="mixed")
+    sessions = [claude, mixed]
+    claude_names = ("claude-opus", "claude-sonnet")
+    all_names = ("claude-opus", "claude-sonnet", "codex-a", "codex-b")
+    tmux = checkout.tools / "tmux"
+    capture_log = tmux.parent / "captures.log"
+    tmux.write_text("""#!/bin/bash
+case "$1" in
+  -u) shift ;;
+esac
+case "$1" in
+  show-environment)
+    case "$3" in
+      '$41') printf 'FORGE_WORKERS=claude-opus,claude-sonnet\\n' ;;
+      '$42') printf 'unknown variable: FORGE_WORKERS\\n' >&2; exit 1 ;;
+      *) printf 'FORGE_WORKERS=claude-opus,claude-opus\\n' ;;
+    esac ;;
+  list-panes) printf '0\\t%%10\\n1\\t%%11\\n2\\t%%12\\n3\\t%%13\\n4\\t%%14\\n' ;;
+  capture-pane) printf '%s\\n' "$4" >> "$(dirname "$0")/captures.log"; printf 'ctx: 0k (0%%)\\n' ;;
+esac
+""")
+    monkeypatch.setenv("FORGE_WORKERS", ",".join(all_names))
+    rosters = {s.session_id: panes.read_roster(cf, s.session_id) for s in sessions}
+    assert rosters == {"$41": claude_names, "$42": all_names}
+    assert panes.read_roster(cf, "$43") is None
+
+    expected = [0, 1, 2]
+    contexts, pane0 = panes.read_panes(cf, claude.session_id)
+    assert [pane.pane for pane in contexts] == expected
+    assert pane0 is not None and pane0.pane_id == "%10"
+    assert capture_log.read_text().splitlines() == ["%10", "%11", "%12"]
+    contexts, _ = panes.read_panes(cf, mixed.session_id)
+    assert [pane.pane for pane in contexts] == expected + [3, 4]
+
+    c = collector(checkout)
+    # Receipt-free fallback sees all five physical panes. Roster membership, not a
+    # special placeholder label or missing screen, removes the absent Codex seats.
+    rows = ([replace(r, receipt="") for r in rows_for(claude.session_id)]
+            + rows_for(mixed.session_id, base=20))
+    at = "2026-12-14T00:00:02.000Z"
+    plan = c._worker_plan(sessions, rows, rosters)
+    computed = c._compute_workers(plan, True, None, {}, at)
+    assert {s.session_id: [seat.label for seat in computed[s.root + s.identity_version][2]]
+            for s in sessions} == {"$41": list(claude_names), "$42": list(all_names)}
+    c._publish_workers(computed, at)
+
+    # Outage cards must keep only each incarnation's previously verified seats.
+    outage = c._compute_workers(c._worker_plan(sessions, None, {}), False, None, {}, at)
+    assert {s.session_id: [seat.label for seat in outage[s.root + s.identity_version][2]]
+            for s in sessions} == {"$41": list(claude_names), "$42": list(all_names)}
+    next_live = sess(root, sid="$41", name="claude", created="1800000000")
+    assert c._compute_workers(c._worker_plan([next_live], None, {}), False, None, {}, at) == {
+        next_live.root + next_live.identity_version: None
+    }
+    invalid = c._compute_workers(c._worker_plan(sessions, rows, {"$42": all_names}), True, None, {}, at)
+    assert invalid[claude.root + claude.identity_version] is None

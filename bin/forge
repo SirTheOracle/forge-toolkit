@@ -17,6 +17,7 @@
 #   forge ask  --session-scope "<question>"                 (called BY workers)
 #   forge ask  --slug S --stage T --worker W "<question>"
 #   forge asks [list [--session S] [--json]|show ID|close ID --note TEXT [--owner-turn CID|--dispatch DID]|dismiss ID --reason TEXT|reconcile] [--root PATH]
+#   forge doctor [--mode claude-only|claude+codex]
 #   forge preflight [--root PATH] [--allow-api-billing]
 #   forge route --stage STAGE [--root PATH --slug SLUG] [--worker WORKER]
 #   forge register <root> [--force]
@@ -4264,6 +4265,8 @@ case "${1:-help}" in
     # forge-bridge prints help and exits 0, so rc alone proves nothing. It is NOT a JSON
     # projection and must never grow fields.
     web-contract-version) printf 'forge-web-contract/1\n' ;;
+    doctor) shift; exec "$(_toolkit_root)/install.sh" --check-installed "$@" ;;
+    doctor-billing-preflight) billing_preflight "$PWD" 0 ;;
     codex-lane) shift; cmd_codex_lane "$@" ;;
     codex-doctor) shift; cmd_codex_doctor "$@" ;;
     codex-launch) shift; cmd_codex_launch "$@" ;;
@@ -4348,6 +4351,6 @@ PY
     pane-relaunch) shift; cmd_pane_relaunch "$@" ;;
     seat-absent) shift; cmd_seat_absent "$@" ;;
     cli-drift) shift; cmd_cli_drift "$@" ;;
-    -h|--help|help) sed -n '2,62p' "$0" | sed 's/^# \{0,1\}//' ;;
+    -h|--help|help) sed -n '2,/^# Dispatch REUSES/{ /^# Dispatch REUSES/d; p; }' "$0" | sed 's/^# \{0,1\}//' ;;
     *) die "unknown verb '$1' (try: dispatch reply spawn ask asks preflight register worktree root-assets status board tasks gc recover end parked panes-ready pane-relaunch cli-drift codex-broker web-contract-version)" ;;
 esac

@@ -1,4 +1,4 @@
-"""cc-worker-live-activity (core scope, ledger C12): the live state of each Forge session's four
+"""cc-worker-live-activity (core scope, ledger C12): the live state of each Forge session's rostered
 worker seats, re-read every WORKER_PERIOD_S from two witnesses measured reliable in Step 0a.
 
     S  the seat's screen, classified by a per-provider data table (`classify`)
@@ -248,14 +248,15 @@ def capture(cfg: Config, pane_id: str) -> str | None:
 # ── seats ───────────────────────────────────────────────────────────────────
 
 
-def resolve_seats(rows: list[PaneRow], orch_pane_id: str | None) -> dict[str, Any] | None:
+def resolve_seats(rows: list[PaneRow], orch_pane_id: str | None,
+                  roster: tuple[str, ...] = SEAT_NAMES) -> dict[str, Any] | None:
     """seat label -> PaneRow | None (pane gone) | AMBIGUOUS. None = not a Forge layout (no rows,
     or no receipts and no multi-pane window): the session shows no Workers row at all."""
     if not rows:
         return None
     if any(r.receipt for r in rows):
         out: dict[str, Any] = {}
-        for name in SEAT_NAMES:
+        for name in roster:
             matches = [r for r in rows if r.receipt == name]
             out[name] = AMBIGUOUS if len(matches) > 1 else (matches[0] if matches else None)
         return out
@@ -266,13 +267,14 @@ def resolve_seats(rows: list[PaneRow], orch_pane_id: str | None) -> dict[str, An
     if window is None and len(windows) == 1:
         window = windows[0]
     if window is None:
-        return {name: AMBIGUOUS for name in SEAT_NAMES}
+        return {name: AMBIGUOUS for name in roster}
     in_window = sorted((r for r in rows if r.window_id == window), key=lambda r: r.pane_index)
     if len(in_window) < 2:
         return None
     orch = next((r for r in in_window if orch_pane_id and r.pane_id == orch_pane_id), in_window[0])
     after = [r for r in in_window if r.pane_index > orch.pane_index]
-    return {name: (after[i] if i < len(after) else None) for i, name in enumerate(SEAT_NAMES)}
+    return {name: (after[i] if i < len(after) else None)
+            for i, name in enumerate(SEAT_NAMES) if name in roster}
 
 
 def iso(stamp: float | None) -> str | None:

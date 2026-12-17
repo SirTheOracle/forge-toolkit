@@ -9,8 +9,9 @@ const original=resolve(frontend,"../..");
 const base=resolve(frontend,".e2e-checkout");
 const port=process.env.FORGE_WEB_E2E_PORT ?? "8799";
 rmSync(base,{recursive:true,force:true});
-for(const dir of ["bin","tools","web/backend","web/frontend","fixture/.dev/attention/payloads","fixture/.dev/attention/archive","fixture/.dev/forge-tmp/callbacks","home/.config/forge"]) mkdirSync(resolve(base,dir),{recursive:true});
+for(const dir of ["bin","lib","tools","web/backend","web/frontend","fixture/.dev/attention/payloads","fixture/.dev/attention/archive","fixture/.dev/forge-tmp/callbacks","home/.config/forge"]) mkdirSync(resolve(base,dir),{recursive:true});
 cpSync(resolve(original,"bin/forge-web"),resolve(base,"bin/forge-web"));chmodSync(resolve(base,"bin/forge-web"),0o755);
+cpSync(resolve(original,"lib/forge_panes.py"),resolve(base,"lib/forge_panes.py"));
 cpSync(resolve(original,"web/backend/src"),resolve(base,"web/backend/src"),{recursive:true});
 cpSync(resolve(original,"web/backend/pyproject.toml"),resolve(base,"web/backend/pyproject.toml"));
 // FORGE_WEB_E2E_DIST lets a build made into a scratch --outDir stand in for ./dist, so a

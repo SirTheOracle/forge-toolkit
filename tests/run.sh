@@ -19,6 +19,7 @@ for suite in \
   tests/forge-sync-main/run.sh \
   tests/forge-web/run.sh \
   tests/forge-web/docs.sh \
+  tests/fresh-install/run.sh \
   tests/adversarial-skills/run.sh; do
   echo "== $suite =="; bash "$ROOT/$suite"
 done

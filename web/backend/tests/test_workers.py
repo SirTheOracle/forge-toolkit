@@ -374,3 +374,13 @@ def test_stated_delays_are_the_sums_of_their_terms():
 def test_published_times_are_millisecond_iso():
     assert w.iso(T0 + 0.1234) == "2027-01-15T08:00:00.123Z"
     assert w.iso(None) is None
+
+
+def test_claude_roster_restricts_receipts_and_fallback_layout():
+    rows = [row(i, "%%%s" % i, name) for i, name in enumerate(("claude", *w.SEAT_NAMES))]
+    roster = ("claude-opus", "claude-sonnet")
+    assert tuple(w.resolve_seats(rows, "%0", roster)) == roster
+    unlabeled = [row(i, "%%%s" % i) for i in range(5)]
+    assert {label: pane.pane_id for label, pane in w.resolve_seats(unlabeled, "%0", roster).items()} == {
+        "claude-opus": "%1", "claude-sonnet": "%2",
+    }

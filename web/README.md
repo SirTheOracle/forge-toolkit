@@ -7,21 +7,26 @@ own list of saved projects (see [Projects](#projects)).
 
 ## Setup
 
-Prerequisites: Python 3.11+, npm, and tmux. The build/test dependencies support Node 20.x at 20.19+, Node 22.x at 22.12+, or Node 24+. Use the active project Python environment for the backend installation.
+The [full Forge installation](../README.md#from-zero-to-first-pipeline) builds
+the frontend, creates `web/.venv` and installs Forge Gate with its icon. Run
+`forge-web --app` and open `~/Applications/Forge Gate.app` to use the native app
+on `127.0.0.1:58730`. Run `forge-web` for the browser at `127.0.0.1:8765`.
 
-direnv is already active in this repository. **No `source`, no `PYTHONPATH=` prefix.**
+To build just the web layer from the toolkit checkout, use Homebrew Python 3.11+,
+tmux, npm, and Node 20.x at 20.19+, Node 22.x at 22.12+, or Node 24+:
 
-```
-python3 -m pip install -e 'web/backend[test]'
+```bash
+/opt/homebrew/bin/python3 -m venv web/.venv
+web/.venv/bin/pip install -e 'web/backend[test]'
 npm --prefix web/frontend ci
 npm --prefix web/frontend run build
-bin/forge-web                      # or the installed `forge-web`
+bin/forge-web
 ```
 
-`bin/forge-web --check` reports **every** unmet precondition at once and exits 1 without
+`bin/forge-web --check` reports each unmet precondition and exits 1 without
 starting anything. Browser tests need a browser binary:
-`npm --prefix web/frontend run e2e:install` downloads `chromium-headless-shell` into the
-Playwright cache, outside this repository.
+`npm --prefix web/frontend run e2e:install` downloads `chromium-headless-shell`
+into the Playwright cache.
 
 ## What it reads, and what stays authoritative
 
@@ -252,8 +257,9 @@ Changing the acknowledgement scope replaces its exact target, matching preview a
 fleet aggregate. Completed ack output reports actual applied conditions, aggregating details
 outside the visible fleet.
 
-Child PATH pins this checkout and the active Python before preserving operator toolchain
-paths. Startup proves PyYAML is importable by that Python. Operator credentials, billing and
+Child PATH pins this checkout and the Forge venv before preserving operator toolchain
+paths. A standalone web development run uses its backend interpreter when the Forge
+venv is absent. Startup checks PyYAML in the selected child interpreter. Operator credentials, billing and
 configuration remain inherited; ambient tmux/role identity and test seams are removed,
 then trusted Forge binaries and identity enforcement are pinned. Test fixture variables are
 accepted only with the existing server-side test override switch.

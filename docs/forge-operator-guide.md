@@ -7,15 +7,19 @@ prose outside the markers is preserved.
 
 ## Getting Started
 
+### Fresh install (per machine)
+
+Follow [From zero to first pipeline](../README.md#from-zero-to-first-pipeline) on
+Apple Silicon macOS. The walkthrough covers the Forge Python environment,
+subscription logins, notifications, Forge Gate and SwiftBar.
+
 <!-- docs-refresh:start section=getting-started -->
 ### One-time setup per project
 
 Three steps, in order. Nothing creates step 1 for you.
 
 1. **Create `.claude/forge-project.yml`** at the project root. A minimal file
-   is enough when the worktree defaults already fit the project — the parent
-   defaults to the directory containing the repository, the leaf prefix to the
-   repository directory name, and the branch to `forge/<session>`:
+   is enough when the worktree defaults already fit the project.
 
    ```bash
    mkdir -p .claude
@@ -205,6 +209,10 @@ The behavioral rules below apply equally to both modes.
 <!-- docs-refresh:end section=getting-started -->
 
 ## Running a Pipeline
+
+In a Claude-only session, pane 0 drives the two Claude workers. Proposal review
+and implementation can run on Claude Opus. Panes 3 and 4 stay visible as absent
+seats, with queued commit reviews available for a later Codex session.
 
 <!-- docs-refresh:start section=running-a-pipeline -->
 ### Pipeline mode trigger
@@ -1015,14 +1023,10 @@ creation. A mismatched existing provider refuses without changing its panes.
 Omission preserves a qualified existing provider; a new session still defaults
 to Claude. A Codex-only profile does not silently change that default.
 
-Stage candidates from this separate development checkout with
-`bin/forge-orchestrator-package stage --root PATH --provider codex --model MODEL`.
-Staging copies and inventories helpers; it does not qualify or register them.
-Do not edit the checkout backing live `~/bin` symlinks, run the global installer,
-copy credentials, or overwrite an older candidate as part of rollout. Native
-`qualify --native` executes model calls and is outside the local-only acceptance
-scope; it must not be run implicitly by tests or readiness inspection. No new
-profile has been enabled by P6's local acceptance.
+Stage candidates from an independent toolkit checkout for the target physical
+root. Staging copies and inventories helpers. Start with the local procedure
+below. Native qualification (`qualify --native`) executes model calls and
+requires separate opt-in.
 
 ### Local-only registration
 
@@ -1036,13 +1040,21 @@ Only the orchestrator seat uses that isolated namespace: the four worker panes
 launch on the operator's own `HOME`, `~/.claude` and `~/.codex` and their existing
 subscription login, exactly like legacy `forge-start` workers.
 
-From this development checkout, stage **both** providers for the target physical
-`ROOT`. Set `CLAUDE_MODEL` and `CODEX_MODEL` to the intended installed CLI models:
+Complete the [Claude + Codex install](../README.md#adding-codex-later).
+Use a separate clone of the toy repository with `.claude/forge-project.yml`
+and a clean working tree as `ROOT`. Open its shell and record the physical root
+with `ROOT="$(pwd -P)"`. Set `FORGE_TOOLKIT` to an independent toolkit checkout
+and record the initial admission report before staging:
 
 ```bash
-bin/forge-orchestrator-package stage --root "$ROOT" --provider claude --model "$CLAUDE_MODEL"
-bin/forge-orchestrator-package stage --root "$ROOT" --provider codex --model "$CODEX_MODEL"
+forge orchestrator-rollout --root "$ROOT" --provider codex --check
+CLAUDE_MODEL=claude-opus-5-5
+CODEX_MODEL=gpt-6.2-sol
+"$FORGE_TOOLKIT/bin/forge-orchestrator-package" stage --root "$ROOT" --provider claude --model "$CLAUDE_MODEL"
+"$FORGE_TOOLKIT/bin/forge-orchestrator-package" stage --root "$ROOT" --provider codex --model "$CODEX_MODEL"
 ```
+
+For a new root, the initial check exits 3 and reports ineligibility.
 
 Use the returned `package` paths as `CLAUDE_PACKAGE` and `CODEX_PACKAGE`.
 Prepare the protected operator entry once, from a copied package, not source:
@@ -1061,8 +1073,13 @@ An existing management entry must retain its matching original package.
 ```bash
 "$OPERATOR" orchestrator-profile register --root "$ROOT" --provider claude --from "$CLAUDE_CANDIDATE" --expect-revision 0 --accept-local-validation
 "$OPERATOR" orchestrator-profile register --root "$ROOT" --provider codex --from "$CODEX_CANDIDATE" --expect-revision 0 --accept-local-validation
-bin/forge orchestrator-rollout --root "$ROOT" --provider codex --check
+forge orchestrator-rollout --root "$ROOT" --provider codex --check
+cd "$ROOT"
+forge-start --here --orchestrator codex --no-attach
 ```
+
+Record the admitted launch and report. The walkthrough's two build-pipeline
+pass gates use the regular Claude orchestrator.
 
 Revision zero is for first registration only. For updates, inspect with
 `bin/forge orchestrator-profile inspect --root "$ROOT" --provider PROVIDER` and
@@ -1306,8 +1323,8 @@ runs no live tests.
 
 The bridge — not you, and not the orchestrator prose — owns worker `/clear`. A worker
 pane is reset at safe boundaries only: **before a dispatch** (when its evidence says the
-context is dirty or unproven) and at **terminal cleanup** (all four panes, before the
-pipeline's single bare `COMPLETE` is published). You never type `/clear` into a worker
+context is dirty or unproven) and at **terminal cleanup** (every rostered worker, before
+the pipeline's single bare `COMPLETE` is published). You never type `/clear` into a worker
 pane, and `dispatch --clear` no longer sends a raw clear — it coalesces into the same
 confirmed-reset decision.
 
@@ -1323,15 +1340,25 @@ confirmed-reset decision.
 
 A typo'd mode is a hard error, never a silent fall-through.
 
-### Activation preflight (before flipping to enforce)
+### First-run reset proof
 
-Run `forge-bridge hygiene-status`. It refuses to advise `enforce` while any of these
-exist: an open pending, a verify/DONE callback awaiting interpretation, or nonzero
-parked/blocked residue. It also shows each family's reset capability. A fresh install is
-fail-closed: `~/.config/forge/reset-capability.yml` ships both families `proven: false`;
-flip a family to `proven: true` only after the reset-proof spike + a live gate in a
-disposable session proved that family's `/clear` semantics (banner redraw or session-id
-change — idle alone never counts).
+Enforce is on by default. The shipped `reset-capability.yml` seed has
+`proven: false` for each family. After `forge-start`, run the following from the
+orchestrator pane to prove the reset on your installed CLI:
+
+```text
+! forge-bridge reset-prove --worker claude-opus --record
+! forge-bridge reset-prove --worker codex-a --record
+```
+
+Use the second command only in a session with Codex workers. Expect
+`result=confirmed`; `--record` updates the local operator capability file.
+`forge-bridge hygiene-status` shows the capability and any activation blockers.
+If proof fails, capture the pane screen and file an issue. For recovery, set
+`FORGE_WORKER_HYGIENE_DEGRADED_CLAUDE=1` or
+`FORGE_WORKER_HYGIENE_DEGRADED_CODEX=1` for that family's bridge invocations.
+A degraded run yields a qualified completion. Clear this flag before using the
+session to prove a fresh install.
 
 ### Closing a pipeline under enforce
 
@@ -1342,10 +1369,11 @@ change — idle alone never counts).
    --pending-timestamp <ts>`. A CLEAR report with zero residue prints `FINALIZE_READY`;
    with parked/blocked residue it prints `VERIFIED_INCOMPLETE` (resolve each item; the
    last `park --resolve` hands off with `PARK_RESOLVED FINALIZE_READY`).
-3. `forge-bridge finalize --slug <s>` — preflights all four panes first (nothing is
-   cleared if any pane is busy), clears only panes lacking proven coverage, then
-   publishes the completion through a durable outbox. The single bare
-   `COMPLETE completion_id=…` is the only green completion signal.
+3. `forge-bridge finalize --slug <s>` preflights the roster before clearing any
+   worker, then clears rostered seats that lack proven coverage. Before publishing
+   the completion through a durable outbox, it checks the live process tree of
+   each absent seat. The single bare `COMPLETE completion_id=…` is the green
+   completion signal.
 
 ### Retrying finalize
 
@@ -1468,8 +1496,16 @@ Sessions are started from saved **projects** — a name plus a Git directory cho
 browser — and every start gets its own worktree; deleting a project removes only its Command
 Center entry (`web/README.md` § Projects).
 
+The full install builds the native Forge Gate app. Start its backend and open
+the app from your Applications folder:
+
 ```bash
-python3 -m pip install -e 'web/backend[test]'
-npm --prefix web/frontend ci
-npm --prefix web/frontend run build
-forge-web                     # 127.0.0.1:8765; --port N to change, --check to diagnose
+forge-web --app               # 127.0.0.1:58730
+# In a separate terminal:
+open "$HOME/Applications/Forge Gate.app"
+```
+
+For the browser-only entry point, run `forge-web` (port 8765). Use
+`forge-web --check` to diagnose setup or `forge-web --port N` to choose another
+browser port. If the native app loses its backend, start `forge-web --app`
+again and choose Reload.
