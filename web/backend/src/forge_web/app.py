@@ -20,6 +20,7 @@ import time
 from typing import Any, Callable
 
 from fastapi import Body, FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -89,7 +90,30 @@ _STATUS_FOR_CODE = {
     "forbidden_host": 403,
     #: cc-clickable-links: a link target that fails the scheme allowlist or no longer exists.
     "link_refused": 422,
+    #: cc-start-name-error: a body, path or query the request schema refused (FastAPI's
+    #: RequestValidationError), in the same envelope as every other refusal.
+    "invalid_request": 422,
 }
+
+_LOCATIONS = ("body", "query", "path", "header", "cookie")
+
+
+def _validation_detail(errors) -> str:
+    """ONE plain sentence for a request the schema refused, from its first error: the
+    validator's own message (pydantic's "Value error, " prefix removed), or "<field>: <msg>"
+    for any other kind. Never the submitted input and never a JSON dump."""
+    first = next(iter(errors or ()), None)
+    if not isinstance(first, dict):
+        return "The request was not valid."
+    msg = str(first.get("msg") or "is not valid")
+    if first.get("type") == "value_error":
+        if msg.startswith("Value error, "):
+            msg = msg[len("Value error, "):]
+        return msg[:1].upper() + msg[1:]
+    loc = [str(part) for part in (first.get("loc") or ())]
+    if loc and loc[0] in _LOCATIONS:
+        loc = loc[1:]
+    return "%s: %s" % (".".join(loc) or "request", msg)
 
 
 def create_app(cfg: Config | None = None) -> FastAPI:
@@ -155,6 +179,10 @@ def create_app(cfg: Config | None = None) -> FastAPI:
     @app.exception_handler(ReceiptConflict)
     async def _conflict(_request: Request, exc: ReceiptConflict) -> JSONResponse:
         return problem("request_id_conflict", exc.detail)
+
+    @app.exception_handler(RequestValidationError)
+    async def _invalid(_request: Request, exc: RequestValidationError) -> JSONResponse:
+        return problem("invalid_request", _validation_detail(exc.errors()))
 
     @app.middleware("http")
     async def reconcile_before_resolution(request: Request, call_next):
