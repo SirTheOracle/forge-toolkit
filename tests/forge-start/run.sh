@@ -13,7 +13,9 @@ GOLD="$ROOT/tests/forge-start/golden-plain.log"
 # an unresolved WORK makes the --root arguments un-normalizable by sed.
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/fst.XXXXXX")"; WORK="$(cd "$WORK" && pwd -P)"
 RSESS="fstrap-$$"; ROLESESS="fsrole-$$"; SSTAMP="fsstamp-$$"; PRELSESS="fsprel-$$"
-trap 'tmux kill-session -t "$RSESS" 2>/dev/null; tmux kill-session -t "$ROLESESS" 2>/dev/null; tmux kill-session -t "$SSTAMP" 2>/dev/null; tmux kill-session -t "$PRELSESS" 2>/dev/null; rm -rf "$WORK"' EXIT
+# SIZESOCK: a private tmux server (own socket) only T-START-SIZE-LIVE uses; killed on exit.
+SIZESOCK="fssize-$$"
+trap 'tmux kill-session -t "$RSESS" 2>/dev/null; tmux kill-session -t "$ROLESESS" 2>/dev/null; tmux kill-session -t "$SSTAMP" 2>/dev/null; tmux kill-session -t "$PRELSESS" 2>/dev/null; tmux -L "$SIZESOCK" kill-server 2>/dev/null; rm -rf "$WORK"' EXIT
 PASS=0; FAIL=0
 ok(){ PASS=$((PASS+1)); printf '  ok: %s\n' "$1"; }
 bad(){ FAIL=$((FAIL+1)); printf '  FAIL: %s\n' "$1"; }
@@ -323,6 +325,44 @@ out=$(cd "$POPROOT" && HOME="$C_HOME" PATH="$SHIM:$PATH" TMLOG="$TMLOG" HOSTCALL
   bash "$Q/bin/forge-start" --claude-only --orchestrator codex --here refusal 2>&1); rc=$?
 { [ "$rc" = 3 ] && grep -q CLAUDE_ONLY_UNSUPPORTED <<<"$out" && [ ! -s "$TMLOG" ] && [ ! -s "$WORK/host.calls" ]; } \
   && ok "T-START-CLAUDE-ONLY explicit Codex host refuses before route" || bad "T-START-CLAUDE-ONLY explicit Codex rc=$rc out=$out"
+
+echo "── T-START-SIZE-ARGV: plain-mode new-session carries a working size; overrides; bad override falls back (headless-session-size) ──"
+DZ="$WORK/sizeargv"; mkdir -p "$DZ"; git -C "$DZ" init -q
+TMLOG="$WORK/size-env.log"; : > "$TMLOG"
+( cd "$DZ" && TMLOG="$TMLOG" PATH="$SHIM:$PATH" FORGE_DETACHED_COLS=220 FORGE_DETACHED_ROWS=66 FORGE_BRIDGE_BIN="$FB" FORGE_BIN="$RA" HOME="$WORK/h" bash "$START" --here sizeenv >/dev/null 2>&1 )
+grep -q '^new-session -d -s sizeenv -x 220 -y 66 -c ' "$TMLOG" \
+  && ok "T-START-SIZE-ARGV FORGE_DETACHED_COLS/ROWS overrides are honoured" || bad "T-START-SIZE-ARGV override: $(grep new-session "$TMLOG")"
+TMLOG="$WORK/size-bad.log"; : > "$TMLOG"
+err=$( cd "$DZ" && TMLOG="$TMLOG" PATH="$SHIM:$PATH" FORGE_DETACHED_COLS=9999 FORGE_DETACHED_ROWS=-5 FORGE_BRIDGE_BIN="$FB" FORGE_BIN="$RA" HOME="$WORK/h" bash "$START" --here sizebad 2>&1 >/dev/null )
+{ grep -q '^new-session -d -s sizebad -x 200 -y 60 -c ' "$TMLOG" \
+  && [ "$(grep -c 'FORGE_DETACHED_COLS=9999 is not an integer in 80..500; using 200' <<<"$err")" = 1 ] \
+  && [ "$(grep -c 'FORGE_DETACHED_ROWS=-5 is not an integer in 40..200; using 60' <<<"$err")" = 1 ]; } \
+  && ok "T-START-SIZE-ARGV invalid overrides fall back to 200x60 with one warning each" \
+  || bad "T-START-SIZE-ARGV fallback: $(grep new-session "$TMLOG") err=$err"
+
+if command -v tmux >/dev/null 2>&1; then
+  echo "── T-START-SIZE-LIVE: a real detached plain start is 200x60 and every Claude seat is tall enough for its prompt ──"
+  # A private tmux server (-L, no config) so the operator's sessions and tmux.conf are never
+  # touched and default-size is tmux's own 80x24 — the size a headless start used to get.
+  # Pane shells get a stub HOME/ZDOTDIR whose rc pins PATH to stub claude/codex/forge.
+  _realtmux="$(command -v tmux)"; ZS="$WORK/sizeshim"; ZB="$WORK/sizebin"; ZH="$WORK/sizehome"; mkdir -p "$ZS" "$ZB" "$ZH"
+  printf '#!/bin/bash\nexec "%s" -L "%s" -f /dev/null "$@"\n' "$_realtmux" "$SIZESOCK" > "$ZS/tmux"
+  for c in claude codex forge; do printf '#!/bin/bash\nexec sleep 60\n' > "$ZB/$c"; done
+  chmod +x "$ZS/tmux" "$ZB/claude" "$ZB/codex" "$ZB/forge"
+  printf 'export PATH="%s:/usr/bin:/bin:/usr/sbin:/sbin"\n' "$ZB" > "$ZH/.zprofile"; cp "$ZH/.zprofile" "$ZH/.zshrc"
+  cp "$ZH/.zprofile" "$ZH/.bash_profile"; cp "$ZH/.zprofile" "$ZH/.bashrc"
+  DZL="$WORK/sizelive"; mkdir -p "$DZL"; git -C "$DZL" init -q
+  ( cd "$DZL" && env -u TMUX -u FORGE_DETACHED_COLS -u FORGE_DETACHED_ROWS HOME="$ZH" ZDOTDIR="$ZH" PATH="$ZS:$ZB:$PATH" \
+      FORGE_BRIDGE_BIN="$FB" FORGE_BIN="$RA" FORGE_SPAWN_READY_TIMEOUT_S=0 bash "$START" --here --no-attach sizelive >/dev/null 2>&1 ); rc=$?
+  _win=$("$ZS/tmux" display-message -p -t sizelive '#{window_width}x#{window_height}' 2>/dev/null)
+  _hts=$("$ZS/tmux" list-panes -t sizelive:0 -F '#{pane_index} #{pane_height}' 2>/dev/null)
+  { [ "$rc" = 0 ] && [ "$_win" = 200x60 ]; } \
+    && ok "T-START-SIZE-LIVE detached plain start: window 200x60" || bad "T-START-SIZE-LIVE rc=$rc window=$_win"
+  printf '%s\n' "$_hts" | awk '$1<=2 {n++; if ($2<12) short=1} END {exit !(n==3 && !short)}' \
+    && ok "T-START-SIZE-LIVE Claude panes 0,1,2 are at least 12 rows ($(printf '%s' "$_hts" | tr '\n' ' '))" \
+    || bad "T-START-SIZE-LIVE pane heights: $(printf '%s' "$_hts" | tr '\n' ' ')"
+  "$ZS/tmux" kill-server 2>/dev/null || true
+fi
 
 if command -v tmux >/dev/null 2>&1; then
   echo "── T-START-POP-TRAP-LIVE: real tmux, injected failure, session survives ──"

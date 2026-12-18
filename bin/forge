@@ -75,8 +75,24 @@ CC_HOOK_MARK="forge-cc-hook"
 REGISTRY_FILE="${FORGE_REGISTRY_FILE:-$HOME/.config/forge/registry.yml}"
 FORGE_TMUX_BIN="${FORGE_TMUX_BIN:-tmux}"
 FORGE_START_BIN="${FORGE_START_BIN:-$HOME/bin/forge-start}"
+# Size of a session created with no terminal attached (spawn step 6). Without -x/-y tmux uses
+# default-size (80x24), where Claude panes are too short to draw the prompt the readiness
+# check keys on. An attaching terminal still resizes the session (window-size stays latest).
+FORGE_DETACHED_COLS="${FORGE_DETACHED_COLS:-200}"
+FORGE_DETACHED_ROWS="${FORGE_DETACHED_ROWS:-60}"
 
 die() { printf 'forge: %s\n' "$*" >&2; exit 1; }
+
+# _detached_dim NAME VALUE DEFAULT LO HI: VALUE when it is an integer in LO..HI, else DEFAULT
+# with one warning on stderr, so a bad override can never create an unusably small session.
+_detached_dim() {
+    case "$2" in
+        [0-9]|[0-9][0-9]|[0-9][0-9][0-9]|[0-9][0-9][0-9][0-9])
+            if [ "$((10#$2))" -ge "$4" ] && [ "$((10#$2))" -le "$5" ]; then printf '%s' "$((10#$2))"; return 0; fi ;;
+    esac
+    printf 'forge: %s=%s is not an integer in %s..%s; using %s\n' "$1" "$2" "$4" "$5" "$3" >&2
+    printf '%s' "$3"
+}
 
 # Step 6: fire a detached, fail-open forge-watch check after a state-changing write so the board/
 # ambient surface update at ~1s. FORGE_WATCH_TRIGGER=0 disables (tests); the watcher's non-blocking
@@ -2559,10 +2575,14 @@ cmd_spawn() {
         die "spawn: session '$at_root' at $root is unhealthy (${pc:-?} panes, need 5) — needs-repair (recorded to the board), NOT reused/killed. Repair it, or kill it and re-spawn."
     fi
 
+    local cols rows
+    cols="$(_detached_dim FORGE_DETACHED_COLS "$FORGE_DETACHED_COLS" 200 80 500)"
+    rows="$(_detached_dim FORGE_DETACHED_ROWS "$FORGE_DETACHED_ROWS" 60 40 200)"
+
     # 5. Dry-run: report the CREATE plan (billing verdict included), mutate nothing.
     if [ "$dry" = true ]; then
-        printf 'DRY-RUN new-session -d -s %s -c %s -e TMUX_SESSION=%s -e FORGE_INITIATIVE=%s -e FORGE_ROOT=%s billing=%s\n' \
-            "$name" "$root" "$name" "$name" "$root" "$([ "$brc" -eq 0 ] && echo OK || echo FAIL)"
+        printf 'DRY-RUN new-session -d -s %s -x %s -y %s -c %s -e TMUX_SESSION=%s -e FORGE_INITIATIVE=%s -e FORGE_ROOT=%s billing=%s\n' \
+            "$name" "$cols" "$rows" "$root" "$name" "$name" "$root" "$([ "$brc" -eq 0 ] && echo OK || echo FAIL)"
         if [ "$no_populate" = false ]; then
             printf 'DRY-RUN on_spawn: %s %s\n' "$(_spawn_on_spawn_cmd "$root" | tr '\n' ' ')" "$name"
         fi
@@ -2570,8 +2590,8 @@ cmd_spawn() {
     fi
 
     # 6. Name-mutex CREATE (P1a/c). tmux duplicate-session error IS the mutex.
-    #    Substrate first: detached, session-wide stamps via -e (reach every pane).
-    if ! "$FORGE_TMUX_BIN" new-session -d -s "$name" -c "$root" \
+    #    Substrate first: detached at a working size, session-wide stamps via -e (reach every pane).
+    if ! "$FORGE_TMUX_BIN" new-session -d -s "$name" -x "$cols" -y "$rows" -c "$root" \
             -e "TMUX_SESSION=$name" -e "FORGE_INITIATIVE=$name" -e "FORGE_ROOT=$root" 2>/dev/null; then
         local other=""
         other="$(session_root "$name" 2>/dev/null || true)"

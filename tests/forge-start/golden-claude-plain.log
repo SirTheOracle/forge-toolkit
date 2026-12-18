@@ -1,5 +1,5 @@
 has-session -t only
-new-session -d -s only -c __DIR__ -e TMUX_SESSION=only -e FORGE_ROOT=__DIR__ -e FORGE_WORKERS=claude-opus,claude-sonnet
+new-session -d -s only -x 200 -y 60 -c __DIR__ -e TMUX_SESSION=only -e FORGE_ROOT=__DIR__ -e FORGE_WORKERS=claude-opus,claude-sonnet
 show-environment -t only FORGE_WORKERS
 display-message -p -t only #{session_created}
 split-window -v -t only:.0 -c __DIR__ -p 60

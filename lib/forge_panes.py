@@ -37,6 +37,8 @@ SEATS = ((0, "claude"), (1, "claude-opus"), (2, "claude-sonnet"), (3, "codex-a")
 WORKERS = tuple(seat for idx, seat in SEATS if idx)
 SHELLS = {"bash", "zsh", "sh", "fish", "dash", "ksh", "tcsh", "csh", "login"}
 NOT_UP = {"unrecognised", "exited", "dead"}
+# A Claude pane shorter than this does not draw the status line the readiness classifier keys on.
+MIN_PROMPT_ROWS = 12
 EXCERPT_LINES = 12
 EXCERPT_LINE_MAX = 200
 EXCERPT_MAX = 2000
@@ -123,7 +125,7 @@ def current_session(root=None):
 
 
 def list_panes(session):
-    """pane_index -> {pid, command, worker, provider}; None when tmux cannot list the session.
+    """pane_index -> {pid, command, worker, provider, absent, height}; None when tmux cannot list it.
 
     Qualified to the forge window explicitly (window 0, the same constant bin/forge-bridge's
     WINDOW uses): `tmux list-panes -t <session>` with no window lists only the session's
@@ -131,7 +133,8 @@ def list_panes(session):
     would make every forge pane outside it read as missing -> classify() -> "dead"."""
     # -u: tmux >= 3.6 rewrites tabs to "_" under a non-UTF-8 locale (test_tmux_locale.py).
     cp = run([tmux_bin(), "-u", "list-panes", "-t", "%s:0" % session, "-F",
-              "#{pane_index}\t#{pane_pid}\t#{pane_current_command}\t#{@forge-worker}\t#{@forge-provider}\t#{@forge-absent}"])
+              "#{pane_index}\t#{pane_pid}\t#{pane_current_command}\t#{@forge-worker}\t#{@forge-provider}\t#{@forge-absent}"
+              "\t#{pane_height}"])
     if cp is None or cp.returncode != 0:
         return None
     panes = {}
@@ -139,8 +142,10 @@ def list_panes(session):
         parts = line.split("\t")
         if len(parts) < 5 or not parts[0].isdigit():
             continue
+        height = parts[6] if len(parts) > 6 else ""
         panes[int(parts[0])] = {"pid": parts[1], "command": parts[2], "worker": parts[3], "provider": parts[4],
-                                "absent": parts[5:] == ["1"]}
+                                "absent": len(parts) > 5 and parts[5] == "1",
+                                "height": int(height) if height.isdigit() else None}
     return panes
 
 
@@ -359,7 +364,12 @@ def cmd_ready(args):
                                                                  for p in bad)))
         for p in bad:
             lines = [line for line in p["excerpt"].splitlines() if line.strip()]
-            print("  pane %d %s (%s): %s" % (p["idx"], p["worker"], p["state"], lines[-1].strip() if lines else "(no screen text)"))
+            height = ((panes or {}).get(p["idx"]) or {}).get("height")
+            short = ""
+            if p["state"] == "unrecognised" and height is not None and height < MIN_PROMPT_ROWS:
+                short = " \u2014 pane is only %d rows tall, too short to show its prompt" % height
+            print("  pane %d %s (%s): %s%s" % (p["idx"], p["worker"], p["state"],
+                                              lines[-1].strip() if lines else "(no screen text)", short))
             if p["relaunch"]:
                 print("    relaunch: %s" % p["relaunch"])
         if route == "qualified":

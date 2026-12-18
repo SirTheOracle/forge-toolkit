@@ -1,5 +1,5 @@
 has-session -t worktree
-new-session -d -s worktree -c __WT__ -e TMUX_SESSION=worktree -e FORGE_ROOT=__WT__ -e FORGE_WORKERS=claude-opus,claude-sonnet,codex-a,codex-b
+new-session -d -s worktree -x 200 -y 60 -c __WT__ -e TMUX_SESSION=worktree -e FORGE_ROOT=__WT__ -e FORGE_WORKERS=claude-opus,claude-sonnet,codex-a,codex-b
 show-environment -t worktree FORGE_WORKERS
 display-message -p -t worktree #{session_created}
 split-window -v -t worktree:.0 -c __WT__ -p 60

@@ -281,7 +281,8 @@ case "$1" in
                          3) w=codex-a; d=codex ;; 4) w=codex-b; d=codex ;; esac
             p=""; [ "$i" = 0 ] && p="${FAKE_PROVIDER_0:-}"
             a=""; [ "$i" -lt 3 ] || a="${FAKE_ABSENT:-}"
-            printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$i" "$((7000+i))" "${c:-$d}" "$w" "$p" "$a"
+            eval "h=\${FAKE_HEIGHT_$i:-}"
+            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$i" "$((7000+i))" "${c:-$d}" "$w" "$p" "$a" "$h"
           done
         fi ;;
       *) for i in 0 1 2 3 4; do echo "$i"; done ;;
@@ -430,6 +431,43 @@ out=$(TMUX_LOG="$TMUX_LOG" BRIDGE_LOG="$BRIDGE_LOG" FAKE_SECOND_WINDOW="rdywin:0
 { [ "$rc" -eq 0 ] && echo "$out" | grep -q '^PANES-READY @rdywin ' && ! echo "$out" | grep -q dead; } \
   && ok "T-READY-7 a second tmux window active does not turn live forge panes into dead" \
   || bad "T-READY-7 rc=$rc out=$out"
+
+echo "── panes-ready: a short unrecognised pane says why; a tall one does not; token line unchanged (T-READY-SHORT, headless-session-size) ──"
+rdy_repo rdyshort
+rlogs rs
+out=$(TMUX_LOG="$TMUX_LOG" BRIDGE_LOG="$BRIDGE_LOG" FORGE_TMUX_BIN="$RFAKE" FORGE_BRIDGE_BIN="$RBR" FORGE_PANES_PS_FIXTURE="$PSFX" \
+      FAKE_STATE_1=unknown FAKE_STATE_2=unknown FAKE_STATE_3=busy FAKE_HEIGHT_1=6 FAKE_HEIGHT_2=17 FAKE_HEIGHT_3=5 \
+      "$FORGE" panes-ready --session rdyshort --root "$R" --timeout 0 2>&1); rc=$?
+{ [ "$rc" -eq 1 ] \
+  && printf '%s\n' "$out" | grep -qx 'PANES-NOT-READY @rdyshort 1:claude-opus:unrecognised 2:claude-sonnet:unrecognised 3:codex-a:busy' \
+  && printf '%s\n' "$out" | grep -qx '  pane 1 claude-opus (unrecognised): last line of pane 1 — pane is only 6 rows tall, too short to show its prompt' \
+  && printf '%s\n' "$out" | grep -qx '  pane 2 claude-sonnet (unrecognised): last line of pane 2' \
+  && printf '%s\n' "$out" | grep -qx '  pane 3 codex-a (busy): last line of pane 3'; } \
+  && ok "T-READY-SHORT 6-row unrecognised pane names its height; 17-row pane and a short busy pane do not; token line byte-identical" \
+  || bad "T-READY-SHORT rc=$rc out=$out"
+grep -q 'pane_height' "$TMUX_LOG" && ok "T-READY-SHORT list-panes reads #{pane_height}" || bad "T-READY-SHORT no pane_height read: $(cat "$TMUX_LOG")"
+
+echo "── spawn: detached new-session carries a working size; overrides honoured; bad override falls back (T-SIZE, headless-session-size) ──"
+rdy_repo size1
+rlogs sz1
+out=$(READY_T=0 rspawn sizedef --root "$R" 2>"$WORK/sz1.err"); rc=$?
+{ [ "$rc" -eq 0 ] && grep -q '^new-session -d -s sizedef -x 200 -y 60 -c ' "$TMUX_LOG" && [ ! -s "$WORK/sz1.err" ]; } \
+  && ok "T-SIZE-1 default: new-session argv carries -x 200 -y 60, no warning" || bad "T-SIZE-1 rc=$rc log=$(grep new-session "$TMUX_LOG") err=$(cat "$WORK/sz1.err")"
+rlogs sz2
+out=$(READY_T=0 FORGE_DETACHED_COLS=240 FORGE_DETACHED_ROWS=70 rspawn sizeenv --root "$R" 2>"$WORK/sz2.err"); rc=$?
+{ [ "$rc" -eq 0 ] && grep -q '^new-session -d -s sizeenv -x 240 -y 70 -c ' "$TMUX_LOG" && [ ! -s "$WORK/sz2.err" ]; } \
+  && ok "T-SIZE-2 FORGE_DETACHED_COLS/ROWS overrides are honoured" || bad "T-SIZE-2 rc=$rc log=$(grep new-session "$TMUX_LOG")"
+rlogs sz3
+out=$(READY_T=0 FORGE_DETACHED_COLS=20 FORGE_DETACHED_ROWS=abc rspawn sizebad --root "$R" 2>"$WORK/sz3.err"); rc=$?
+{ [ "$rc" -eq 0 ] && grep -q '^new-session -d -s sizebad -x 200 -y 60 -c ' "$TMUX_LOG" \
+  && [ "$(grep -c 'FORGE_DETACHED_COLS=20 is not an integer in 80..500; using 200' "$WORK/sz3.err")" = 1 ] \
+  && [ "$(grep -c 'FORGE_DETACHED_ROWS=abc is not an integer in 40..200; using 60' "$WORK/sz3.err")" = 1 ]; } \
+  && ok "T-SIZE-3 out-of-range / non-integer overrides fall back to 200x60 with one warning each" \
+  || bad "T-SIZE-3 rc=$rc log=$(grep new-session "$TMUX_LOG") err=$(cat "$WORK/sz3.err")"
+rlogs sz4
+out=$(FORGE_DETACHED_ROWS=45 rspawn sizedry --root "$R" --dry-run 2>&1); rc=$?
+{ [ "$rc" -eq 0 ] && echo "$out" | grep -q "^DRY-RUN new-session -d -s sizedry -x 200 -y 45 -c " && ! grep -q '^new-session' "$TMUX_LOG"; } \
+  && ok "T-SIZE-4 DRY-RUN line shows the size and creates nothing" || bad "T-SIZE-4 rc=$rc out=$out"
 
 echo "── pane-relaunch: launch table == forge-start's launch lines, populate and plain forms (T-RELAUNCH-TABLE, step 16) ──"
 new_repo relroot
