@@ -175,3 +175,96 @@ describe("RichText links", () => {
     expect(ui.container.textContent).toBe(text);
   });
 });
+
+describe("message tables", () => {
+  const sample = [
+    "| Setting | Value | ActiveCampaign name |",
+    "|---|---|---|",
+    "| Automation | 31 | GoParentai Prep Pass |",
+    "| Paid tag | 27 | GPA – Prep Pass Active |",
+    "| Pass-end field | 9 | Prep Pass end date (a Date field) |",
+    "| Reminder field | 8 | Prep Pass reminder |",
+    "| Title field | 7 | Workshop title |",
+    "| Adopt legacy-automation buyers | Off | |",
+    "| Prep Pass active | On | |",
+  ].join("\n");
+
+  it("renders the full Prep Pass example between prose and a question", () => {
+    const { container } = render(<RichText text={"Settings\n" + sample + "\nWhat should I change?"} />);
+    expect(screen.getByRole("table")).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Message table" })).toHaveAttribute("tabindex", "0");
+    expect(container.querySelectorAll('thead th[scope="col"]')).toHaveLength(3);
+    expect(container.querySelectorAll("tbody tr")).toHaveLength(7);
+    expect(screen.getAllByRole("cell")).toHaveLength(21);
+    expect(screen.getByRole("cell", { name: "On" })).toBeInTheDocument();
+    expect(container.querySelectorAll("tbody td:empty")).toHaveLength(2);
+    expect(screen.getByText("What should I change?").tagName).toBe("P");
+    expect(container.querySelector("pre")).toBeNull();
+  });
+
+  it("supports optional outer pipes, CRLF, short dividers and column alignment", () => {
+    render(<RichText text={"Item | Unit | Qty\r\n:- | :-: | -:\r\nA | hours | 22"} />);
+    expect(screen.getByRole("columnheader", { name: "Item" })).toHaveStyle({ textAlign: "left" });
+    expect(screen.getByRole("cell", { name: "hours" })).toHaveStyle({ textAlign: "center" });
+    expect(screen.getByRole("cell", { name: "22" })).toHaveStyle({ textAlign: "right" });
+  });
+
+  it("keeps escaped pipes and code pipes in a single cell and supports bold", () => {
+    const { container } = render(<RichText text={"A|B|C\n---|---|---\nx\\|y|`foo|bar`|**Done**"} />);
+    expect(screen.getByRole("cell", { name: "x|y" })).toBeInTheDocument();
+    expect(container.querySelector("td code")).toHaveTextContent("foo|bar");
+    expect(container.querySelector("td strong")).toHaveTextContent("Done");
+  });
+
+  it("never runs HTML or resolves links in table cells", () => {
+    const { links, resolve, open } = fakeLinks({});
+    const { container } = render(<RichText text={"|a|b|\n|---|---|\n|<img src=x>|https://t.test|\n|/tmp/app.ts|`../a.js`|"} links={links} />);
+    expect(screen.getByText("<img src=x>")).toBeInTheDocument();
+    expect(container.querySelector("img, button, a")).toBeNull();
+    expect(resolve).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("keeps a fenced table literal and separates adjacent tables from lists", () => {
+    const { container } = render(<RichText text={"```md\n" + sample + "\n```\n- next\n" + sample + "\n" + sample + "\n1. Done"} />);
+    expect(container.querySelector("pre")?.textContent).toBe(sample);
+    expect(screen.getAllByRole("table")).toHaveLength(2);
+    expect(container.querySelectorAll("li")).toHaveLength(2);
+  });
+
+  it.each([
+    "| a | b |\n|---|---|",
+    "| a | b |\n|---|---|\n|one|",
+    "| a | b |\n|---|---|\n|one|two|three|",
+    "| a | b |\n|---|---|---|\n|one|two|",
+    "| a | b |\n| === | --- |\n|one|two|",
+  ])("preserves incomplete or ragged source verbatim for %s", (text) => {
+    const { container } = render(<RichText text={text} />);
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(container.querySelector("pre")?.textContent).toBe(text);
+  });
+
+  it("keeps headings, lists and standalone commands outside the table", () => {
+    const command = "printf name | sort";
+    const text = [
+      "A|B", "-|-", "C|D", "# More | information", "- List | with a pipe", "", command,
+    ].join("\n");
+    render(<RichText text={text} />);
+    expect(screen.getAllByRole("cell")).toHaveLength(2);
+    expect(screen.getByText("More | information")).toHaveClass("rich-heading");
+    expect(screen.getByRole("listitem")).toHaveTextContent("List | with a pipe");
+    expect(screen.getByText(command).tagName).toBe("P");
+  });
+
+  it("keeps a bare ragged block literal", () => {
+    const text = "A | B\n- | -\nC | D | E";
+    const { container } = render(<RichText text={text} />);
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(container.querySelector("pre")?.textContent).toBe(text);
+  });
+
+  it("leaves ordinary prose with a pipe alone", () => {
+    render(<RichText text="Use A | B as a label." />);
+    expect(screen.getByText("Use A | B as a label.").tagName).toBe("P");
+  });
+});

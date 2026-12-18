@@ -1,5 +1,5 @@
 /// <reference types="node" />
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { readFileSync, readdirSync } from "node:fs";
@@ -112,6 +112,36 @@ describe("OrchestratorView links", () => {
     wrap(<TranscriptPanel detail={detail({ orchestrator: orch([question]) })} />);
     expect(await screen.findByRole("button", { name: "Open folder /p/a/docs in Finder" })).toBeInTheDocument();
     expect(await screen.findByRole("button", { name: "Show web/x.py in Finder" })).toBeInTheDocument();
+  });
+
+  it("renders tables in matched turns, expanded interims and unmatched questions without resolving cells", async () => {
+    const table = (label: string) => `${label} | Path | URL\n- | - | -\nReady | /p/a/inert | https://cell.test`;
+    const question = (text: string): AwaitingOwner => ({
+      kind: "message", text, question: text, pane_label: null, options: [],
+      question_count: null, tool_name: null, command: null, ask_key: null,
+      answerable: false, dialog_id: null, evidence: "exact", detail: "",
+    });
+    const matched = table("Matched turn") + "\nShould I continue?";
+    const unmatched = table("Unmatched prompt") + "\nWhich option?";
+    confirm({ "/p/a/prose": "directory", "/p/a/inert": "file" });
+    vi.mocked(api.getTranscript).mockResolvedValue(pageOf([
+      msg("1", "orchestrator", "Working in /p/a/prose\n" + table("Interim"), { kind: "interim", message_id: "t:1:m:1" }),
+      msg("2", "orchestrator", matched),
+    ]));
+    const { container } = wrap(<TranscriptPanel detail={detail({ orchestrator: orch([question(matched), question(unmatched)]) })} />);
+    const thread = container.querySelector<HTMLElement>(".transcript-list")!;
+    await within(thread).findByRole("columnheader", { name: "Matched turn" });
+    const turn = container.querySelector<HTMLElement>(".message.asking")!;
+    expect(within(turn).getByRole("table")).toBeInTheDocument();
+    expect(within(turn).getByText("Should I continue?").closest("table")).toBeNull();
+    const prompt = container.querySelector<HTMLElement>(".open-item.asking")!;
+    expect(within(prompt).getByRole("columnheader", { name: "Unmatched prompt" })).toBeInTheDocument();
+    const interim = container.querySelector<HTMLDetailsElement>("details.interim")!;
+    fireEvent.click(interim.querySelector("summary")!);
+    expect(within(interim).getByRole("columnheader", { name: "Interim" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Open folder /p/a/prose in Finder" })).toBeInTheDocument();
+    expect(api.checkLinks).toHaveBeenCalledExactlyOnceWith("s-1", ["/p/a/prose"]);
+    expect(screen.queryByRole("button", { name: /cell\.test|inert/ })).toBeNull();
   });
 
   it("asks once for every message together, and never again on polls (D5)", async () => {

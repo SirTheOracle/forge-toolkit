@@ -665,3 +665,20 @@ pre { font-size: var(--fs-12); white-space: pre-wrap; word-break: break-word; ba
 /* The inbox summary: static, muted, tabular; the at-a-prompt count in the warn colour. */
 .row-workers { font-size: var(--fs-12); color: var(--muted); font-variant-numeric: tabular-nums; }
 .row-workers-prompt { color: var(--warn); font-weight: 600; }
+
+/* Keep a wide table inside its own viewport, including in narrow session panes. */
+.rich:has(> .rich-table-scroll),
+.bubble:has(.rich-table-scroll),
+.open-text:has(.rich-table-scroll),
+.interim-body:has(.rich-table-scroll) { min-width: 0; max-width: 100%; }
+.rich-table-scroll { min-width: 0; max-width: 100%; margin-block: 12px; overflow-x: auto; }
+.rich-table-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.rich-table { width: 100%; border-collapse: collapse; color: var(--text); font-size: var(--fs-13);
+  line-height: 1.45; font-variant-numeric: tabular-nums; }
+.rich-table :is(th, td) { padding: 5px 10px; min-width: 6ch; vertical-align: top;
+  overflow-wrap: anywhere; border-bottom: 1px solid var(--line); }
+.rich-table th { overflow-wrap: normal; font-weight: 600; background: var(--inboxBg); }
+.rich-table code { white-space: normal; }
+@container (max-width: 550px) {
+  .rich-table :is(th, td) { padding-inline: 5px; }
+}
