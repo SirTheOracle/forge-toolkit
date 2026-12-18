@@ -825,6 +825,43 @@ it("a lost Resume response renders the error and Reconcile same request in the r
  await within(dialog).findByText("Resumed existing worktree /project/w for session old-1.");
  await waitFor(()=>expect(vi.mocked(api.getDormantSessions).mock.calls.length).toBeGreaterThan(before));
 });
+// cc-start-name-error: the operator's own case. Nothing happened, no warning, no error.
+it("a spaced name says the rule, sends nothing, and Use My-Project-Headless makes Start work",async()=>{
+ vi.mocked(api.postSpawn).mockResolvedValue({...receipt(),action:"spawn",session_key:null});
+ mount();await screen.findByRole("button",{name:/^a · /});await openSpawn();
+ fireEvent.change(screen.getByLabelText("Spawn name"),{target:{value:"My Project - Headless"}});
+ expect(screen.getByText(/^Name can use letters, digits, - and _ only/)).toBeInTheDocument();
+ expect(screen.getByRole("button",{name:"Start session"})).toBeDisabled();
+ fireEvent.click(screen.getByRole("button",{name:"Start session"}));
+ expect(api.postSpawn).not.toHaveBeenCalled();
+ fireEvent.click(screen.getByRole("button",{name:"Use My-Project-Headless"}));
+ expect(screen.getByLabelText("Spawn name")).toHaveValue("My-Project-Headless");
+ expect(screen.getByRole("button",{name:"Start session"})).toBeEnabled();
+ fireEvent.click(screen.getByRole("button",{name:"Start session"}));
+ await waitFor(()=>expect(api.postSpawn).toHaveBeenCalledWith(expect.objectContaining({name:"My-Project-Headless"})));
+});
+it("a server refusal of Start shows its sentence under Start, never a code or [object Object], and Start works again",async()=>{
+ vi.mocked(api.postSpawn).mockRejectedValueOnce(new api.ApiProblem(422,{code:"invalid_request",detail:"Name can use letters, digits, - and _ only (no spaces or dots), up to 64 characters, and can't start with -.",revision:null,current_object_key:null}))
+  .mockResolvedValue({...receipt(),action:"spawn",session_key:null});
+ mount();await screen.findByRole("button",{name:/^a · /});await openSpawn();
+ fireEvent.change(screen.getByLabelText("Spawn name"),{target:{value:"ok-name"}});
+ fireEvent.click(screen.getByRole("button",{name:"Start session"}));
+ const dialog=screen.getByRole("dialog",{name:"Start a new session"});
+ const alert=await within(dialog).findByRole("alert");
+ expect(alert).toHaveTextContent(/^Name can use letters/);
+ expect(alert.textContent).not.toMatch(/undefined|\[object Object\]|invalid_request/);
+ expect(within(dialog).getByRole("button",{name:"Start session"})).toBeEnabled();
+ fireEvent.click(within(dialog).getByRole("button",{name:"Start session"}));
+ await waitFor(()=>expect(api.postSpawn).toHaveBeenCalledTimes(2));
+});
+it("a 5xx on Start shows its sentence without the code",async()=>{
+ vi.mocked(api.postSpawn).mockRejectedValueOnce(new api.ApiProblem(502,{code:"http_502",detail:"Bad Gateway",revision:null,current_object_key:null}));
+ mount();await screen.findByRole("button",{name:/^a · /});await openSpawn();
+ fireEvent.click(screen.getByRole("button",{name:"Start session"}));
+ const dialog=screen.getByRole("dialog",{name:"Start a new session"});
+ expect(await within(dialog).findByRole("alert")).toHaveTextContent("Bad Gateway");
+ expect(within(dialog).getByRole("alert").textContent).not.toContain("http_502");
+});
 it("a Resume that the launch had to start fresh says so above the backend sentence",async()=>{
  vi.mocked(api.getDormantSessions).mockResolvedValue(dormantList([drow("old-1")]));
  vi.mocked(api.postSpawn).mockResolvedValue({...receipt(),action:"spawn",session_key:null});

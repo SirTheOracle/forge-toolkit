@@ -856,8 +856,8 @@ class SpawnRequest(ActionEnvelope):
         if v is None:
             return None
         if not re.match(SESSION_NAME_RE, v):
-            raise ValueError("name must be 1..64 letters, digits, _ or - (no dots or spaces), "
-                             "not starting with -")
+            raise ValueError("Name can use letters, digits, - and _ only (no spaces or dots), "
+                             "up to 64 characters, and can't start with -.")
         return v
 
 
