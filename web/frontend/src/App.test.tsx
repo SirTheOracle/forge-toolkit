@@ -36,7 +36,8 @@ function dormantList(items: DormantSession[], project_id=PID, over: Partial<Dorm
 }
 const drow=(name:string, over: Partial<DormantSession> = {}): DormantSession=>({name,branch:"forge/"+name,last_activity:null,status:"dormant",reason:null,...over});
 it("shows the brand mark beside the product name as decoration, and the name stays the text (command-center-logo)",async()=>{
- mount();const name=await screen.findByText("Forge Command Center");
+ const { container } = mount();
+ const name = container.querySelector<HTMLElement>(".fi-brand")!;
  expect(name).toHaveClass("fi-brand");expect(name).toHaveTextContent(/^Forge Command Center$/);
  const mark=name.querySelector(".fi-mark");expect(mark).not.toBeNull();expect(mark).toHaveAttribute("aria-hidden","true");
  expect(mark).toBeEmptyDOMElement();expect(name.firstElementChild).toBe(mark);
@@ -563,6 +564,64 @@ it("with no live session and Sessions collapsed, the launch form is still one co
  expect(screen.getByRole("button",{name:"Collapse Sessions panel"})).toHaveAttribute("aria-expanded","true");
  expect(await screen.findByRole("button",{name:"Start session"})).toBeVisible();
  expect(screen.queryByRole("button",{name:"Expand Sessions to start a session"})).toBeNull();
+});
+it.each([
+ { projects: false, sessions: false },
+ { projects: true, sessions: false },
+ { projects: false, sessions: true },
+ { projects: true, sessions: true },
+])("Focus restores the exact saved panel pair %o, preserving the selected session and draft", async (initial) => {
+ const storageKey = "forge-web.collapsed-panels";
+ window.localStorage.setItem(storageKey, JSON.stringify(initial));
+ const first = mount();
+ const draft = await screen.findByLabelText("message");
+ fireEvent.change(draft, { target: { value: "Draft while focused" } });
+ const focus = screen.getByRole("button", { name: "Focus on thread" });
+ fireEvent.click(focus);
+ expect(screen.getByRole("button", { name: "Restore panels" })).toBe(focus);
+ expect(document.getElementById("forge-project-panel")).not.toBeVisible();
+ expect(document.getElementById("forge-inbox-panel")).not.toBeVisible();
+ expect(screen.getByLabelText("message")).toBe(draft);
+ expect(draft).toHaveValue("Draft while focused");
+ expect(JSON.parse(window.localStorage.getItem(storageKey)!)).toEqual(initial);
+ fireEvent.click(focus);
+ expect(document.querySelector(".fi-rail")?.hasAttribute("data-collapsed")).toBe(initial.projects);
+ expect(document.querySelector(".fi-inbox")?.hasAttribute("data-collapsed")).toBe(initial.sessions);
+ fireEvent.click(focus);
+ first.unmount();
+ mount();
+ expect(await screen.findByLabelText("message")).toHaveValue("Draft while focused");
+ expect(screen.getByRole("button", { name: "Focus on thread" })).toBeInTheDocument();
+ expect(document.querySelector(".fi-rail")?.hasAttribute("data-collapsed")).toBe(initial.projects);
+ expect(document.querySelector(".fi-inbox")?.hasAttribute("data-collapsed")).toBe(initial.sessions);
+});
+it("leaves Focus and persists the visible pair after a manual fold change", async () => {
+ mount();
+ await screen.findByLabelText("message");
+ fireEvent.click(screen.getByRole("button", { name: "Focus on thread" }));
+ fireEvent.click(screen.getByRole("button", { name: "Expand Projects panel" }));
+ expect(screen.getByRole("button", { name: "Focus on thread" })).toBeInTheDocument();
+ expect(screen.getByRole("button", { name: "Collapse Projects panel" })).toBeInTheDocument();
+ expect(screen.getByRole("button", { name: "Expand Sessions panel" })).toBeInTheDocument();
+ expect(JSON.parse(window.localStorage.getItem("forge-web.collapsed-panels")!)).toEqual({ projects: false, sessions: true });
+});
+it("the toolbar Needs you count opens the scoped filter and preserves the selected draft", async () => {
+ const snapshot = twoProjects();
+ snapshot.sessions = snapshot.sessions.map((s) => ({ ...s, open_ask_count: 1 }));
+ vi.mocked(api.getFleet).mockResolvedValue(snapshot);
+ mount();
+ await screen.findByRole("button", { name: /^a · / });
+ fireEvent.click(screen.getByRole("button", { name: "Show only demo" }));
+ await waitFor(() => expect(rowNames()).toEqual(["a"]));
+ fireEvent.change(await screen.findByLabelText("message"), { target: { value: "This draft belongs to a" } });
+ fireEvent.click(screen.getByRole("button", { name: "Focus on thread" }));
+ fireEvent.click(screen.getByRole("button", { name: "1 needs you" }));
+ expect(screen.getByRole("button", { name: "Expand Projects panel" })).toBeInTheDocument();
+ expect(within(screen.getByRole("group", { name: "Inbox filter" })).getByRole("button", { name: /^Needs you/ }))
+   .toHaveAttribute("aria-pressed", "true");
+ expect(rowNames()).toEqual(["a"]);
+ expect(screen.getByLabelText("message")).toHaveValue("This draft belongs to a");
+ expect(JSON.parse(window.localStorage.getItem("forge-web.project-scope")!)).toEqual([PID]);
 });
 it("Stop is on the selected row and requests a stop for that exact session after a rapid selection change",async()=>{
  vi.mocked(api.postAction).mockResolvedValue({...receipt("exited"),action:"stop",session_key:"b",summary:"Stop REQUESTED for b."});

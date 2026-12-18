@@ -23,7 +23,7 @@ for (const scheme of ["dark", "light"] as const) {
     const row = (await brand(page).boundingBox())!;
     expect([box.width, box.height]).toEqual([24, 24]);
     expect(Math.abs(box.y + box.height / 2 - (row.y + row.height / 2))).toBeLessThanOrEqual(1);
-    expect((await page.locator(".fi-top").boundingBox())!.height).toBe(55);       // desktop header row height unchanged (baseline 55px)
+    expect((await page.locator(".fi-top").boundingBox())!.height).toBe(50);       // compact desktop header, with no wrapped controls
     // the art decodes and paints the mark's orange (a malformed SVG still serves 200 and computes a url)
     const orange = await page.evaluate((url) => new Promise<number>((done, fail) => {
       const img = new Image();

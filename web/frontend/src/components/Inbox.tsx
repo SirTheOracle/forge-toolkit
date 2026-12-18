@@ -104,7 +104,7 @@ export function InboxRow({ row, selected, onSelect, membership, accent, onStop, 
       </button>
       {selected && onStop && (
         <button type="button" className="fi-btn fi-stop" aria-label={`Request stop for ${card.identity.name}`}
-          title={STOP_CAVEAT} disabled={stopDisabled} onClick={onStop}><Icon name="square" /> Stop pipeline</button>
+          title={STOP_CAVEAT} disabled={stopDisabled} onClick={onStop}><Icon name="square" /> <span>Stop<span className="fi-stop-extra"> pipeline</span></span></button>
       )}
     </li>
   );

@@ -73,7 +73,9 @@ export default function App() {
   // must find any live session (recovery, receipts, a just-launched session) read `allSessions`.
   const [scope, setScope] = useState<Scope>(loadScope);
   const [shownTests, setShownTests] = useState<string[]>(loadTests);
-  const [panels, setPanels] = useState<Panels>(loadPanels);
+  const [savedPanels, setSavedPanels] = useState<Panels>(loadPanels);
+  const [threadFocused, setThreadFocused] = useState(false);
+  const panels = threadFocused ? { projects: true, sessions: true } : savedPanels;
   const [filter, setFilter] = useState<InboxFilter>("all");
   // The session pane's "Context used" disclosure (command-center-activity-banner, C7): held here,
   // above the keyed SessionDetail, so a session switch, polling and rail toggles keep the choice.
@@ -88,7 +90,7 @@ export default function App() {
   const projectsToggle = useRef<HTMLButtonElement>(null);
   useEffect(() => { saveScope(scope); }, [scope]);
   useEffect(() => { saveTests(shownTests); }, [shownTests]);
-  useEffect(() => { savePanels(panels); }, [panels]);
+  useEffect(() => { savePanels(savedPanels); }, [savedPanels]);
   const allSessions = fleet.data;
   // Deleted projects leave the saved scope and disclosures (only an OK store reconciles).
   useEffect(() => {
@@ -316,7 +318,7 @@ export default function App() {
       setScope((old) => (old === null || old.includes(owner) ? old : normalizeScope([...old, owner], projectItems)));
     }
   }, [snapshot, allSessions, spawn, update, members, projectItems]);
-  const count = rows ? needCount(rows) : 0;
+  const count = (scoped ? needCount(scoped) : 0) + (snapshot?.unattributed_prompt_rows?.length ?? 0);
   const selectedDetail = details.selectedDetail;
   const boardOk = Boolean(snapshot && snapshot.board.collection_state === "ok" && !snapshot.board.stale
     && !snapshot.board.unavailable_reason && snapshot.board.last_success_age_s !== null);
@@ -422,7 +424,15 @@ export default function App() {
     }
     setFilter("all");
   };
-  const togglePanel = (panel: keyof Panels) => setPanels((old) => ({ ...old, [panel]: !old[panel] }));
+  const changePanels = (next: Panels) => {
+    setThreadFocused(false);
+    setSavedPanels(next);
+  };
+  const togglePanel = (panel: keyof Panels) => changePanels({ ...panels, [panel]: !panels[panel] });
+  const showNeedsYou = () => {
+    changePanels({ ...panels, sessions: false });
+    setFilter("needs");
+  };
   const scopedProject = scope && scope.length === 1 ? projectItems.find((p) => p.id === scope[0]) : undefined;
   const toggleSpawn = () => {
     if (!spawnOpen && scopedProject?.launchable) setProjectId(scopedProject.id);
@@ -437,6 +447,8 @@ export default function App() {
   const projectsWritable = Boolean(snapshot && snapshot.mutations_enabled && snapshot.projects.state !== "unavailable");
   const saveable = selected ? allSessions?.projects?.unassigned.find((u) => u.session_key === selected && u.in_git) : undefined;
   const boardAge = snapshot?.board.last_success_age_s ?? null;
+  const boardState = snapshot?.board.collection_state;
+  const boardStatus = boardOk ? "Live" : `Board ${boardState === "ok" && snapshot?.board.stale ? "stale" : boardState}`;
   const boardTitle = !snapshot ? "" : boardOk ? `Session data last read ${Math.floor(boardAge ?? 0)}s ago`
     : [`Last successful read ${boardAge === null ? "never" : `${Math.floor(boardAge)}s ago`}`,
        snapshot.board.unavailable_reason, snapshot.board.stale ? "Source heartbeat stale." : null].filter(Boolean).join(" · ");
@@ -453,15 +465,31 @@ export default function App() {
   );
   return <div className="shell">
     <header className="fi-top product-head">
-      <span className="fi-brand product-name"><span className="fi-mark" aria-hidden="true" />Forge Command Center</span>
+      <span className="fi-brand product-name"><span className="fi-mark" aria-hidden="true" />Forge<span className="brand-extra"> Command Center</span></span>
       <ProjectPicker projects={projectItems} scope={scope} onToggle={toggleProject} onAll={() => onlyProject(null)} />
-      <span className="head-actions">
-        {snapshot && <span className={boardOk ? "fi-board fi-board-ok" : "fi-board"} title={boardTitle}>
-          {boardOk ? "Live" : `Board ${snapshot.board.collection_state}`}</span>}
+      <div className="head-actions">
+        {snapshot && <details className="fi-board-status" onKeyDown={(event) => {
+          if (event.key === "Escape" && event.currentTarget.open) {
+            event.currentTarget.open = false;
+            event.currentTarget.querySelector("summary")?.focus();
+          }
+        }}>
+          <summary className={boardOk ? "fi-board fi-board-ok" : "fi-board"} title={boardTitle}>{boardStatus}</summary>
+          <p className="fi-pop">{boardTitle}</p>
+        </details>}
         {snapshot && !snapshot.mutations_enabled && <span className="fi-board" title={snapshot.mutations_detail}>Read-only</span>}
-        {count > 0 && <span className="need-count">{count} need you</span>}
-        <button type="button" className="fi-btn theme-toggle" onClick={theme.toggle}>{theme.label}</button>
-      </span>
+        {count > 0 && <button type="button" className="fi-btn need-count" aria-controls="forge-inbox-panel" onClick={showNeedsYou}>
+          {count} {count === 1 ? "needs" : "need"} you
+        </button>}
+        <button type="button" className="fi-btn fi-top-icon" aria-controls="forge-project-panel forge-inbox-panel"
+          aria-label={threadFocused ? "Restore panels" : "Focus on thread"} title={threadFocused ? "Restore panels" : "Focus on thread"}
+          onClick={() => setThreadFocused((focused) => !focused)}>
+          <Icon name={threadFocused ? "minimize" : "maximize"} />
+        </button>
+        <button type="button" className="fi-btn fi-top-icon theme-toggle" aria-label={theme.label} title={theme.label} onClick={theme.toggle}>
+          <Icon name={theme.shown === "dark" ? "sun" : "moon"} />
+        </button>
+      </div>
     </header>
     <div className="fi-columns" data-projects-collapsed={panels.projects || undefined} data-sessions-collapsed={panels.sessions || undefined}>
     <nav className="fi-rail" aria-label="Projects" data-panel="projects" data-collapsed={panels.projects || undefined}>
