@@ -4,12 +4,12 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { FleetSnapshot, OperationReceipt, PaneContext, SessionDetailView, WorkersBlock } from "../types";
 import { sessionLinks } from "../links";
 import type { ActionBody } from "../api";
-import { Receipt, useActionDrafts } from "./ActionCards";
+import { deliveryLabel, QuestionTray, Receipt, useActionDrafts } from "./ActionCards";
 import Composer from "./Composer";
 import Icon from "./Icon";
 import SessionDetailsPanel from "./SessionDetailsPanel";
 import { InitiativeStrip, hasInitiative } from "./InitiativeProgress";
-import { ActivityBanner, QuestionTray, TranscriptPanel } from "./OrchestratorView";
+import { ActivityBanner, TranscriptPanel } from "./OrchestratorView";
 import WorkerRow from "./WorkerRow";
 import { useReplyTarget } from "../hooks/useReplyTarget";
 
@@ -182,6 +182,8 @@ export default function SessionDetail(props: Props) {
   const drafts = useActionDrafts(detail.identity.key);
   const disabled = props.busy || !props.mutationsEnabled;
   const inDetails = Boolean(outcome && DETAILS_ACTIONS.has(outcome.action));
+  const compactLabel = outcome?.receipt && !outcome.error && !outcome.recovery && !props.busy
+    ? deliveryLabel(outcome.receipt) : null;
   const input = useRef<HTMLTextAreaElement | null>(null);
   const noop = useRef((_key: string | undefined) => undefined).current;
   const reply = useReplyTarget(detail, props.chosenAsk, props.onChooseAsk ?? noop);
@@ -225,10 +227,13 @@ export default function SessionDetail(props: Props) {
     props.onSaveAsProject?.(trigger);
   };
 
+  const chooseAndFocus = (askKey: string | undefined) => {
+    reply.choose(askKey);
+    input.current?.focus();
+  };
   const insertResume = () => {
     props.onDraftChange("forge-resume");
-    reply.choose(undefined);                       // programmatic text is a plain message
-    input.current?.focus();
+    chooseAndFocus(undefined);                     // programmatic text is a plain message
   };
 
   return (
@@ -313,7 +318,7 @@ export default function SessionDetail(props: Props) {
             onOpenChange={(next) => { setReadout(null); setContextOpen(next); }} />
         </div>
       </div>
-      <TranscriptPanel detail={detail} hidden={open} onAnswer={props.onAction} busy={props.busy} outcome={outcome}
+      <TranscriptPanel detail={detail} now={props.now} hidden={open} onAnswer={props.onAction} busy={props.busy} outcome={outcome}
         mutationsEnabled={props.mutationsEnabled} />
       {open && (
         <SessionDetailsPanel detail={detail} mutationsEnabled={props.mutationsEnabled} onAction={props.onAction}
@@ -321,15 +326,23 @@ export default function SessionDetail(props: Props) {
           outcome={outcome && inDetails ? <OutcomeView outcome={outcome} /> : null} />
       )}
       <footer className="composer-dock">
-        {!open && <QuestionTray detail={detail} onAnswer={reply.choose} onDismiss={props.onAction}
+        {!open && <QuestionTray detail={detail} onAnswer={chooseAndFocus} onDismiss={props.onAction}
           busy={props.busy} mutationsEnabled={props.mutationsEnabled} />}
-        {outcome && !inDetails && (
+        {outcome && !inDetails && !compactLabel && (
           <div className="dock-outcome"><OutcomeView outcome={outcome} /></div>
         )}
         <Composer detail={detail} mutationsEnabled={props.mutationsEnabled} draft={props.draft}
           onDraftChange={props.onDraftChange} onAction={props.onSend ?? props.onAction} busy={props.busy}
-          sendLabel={props.sendLabel} target={reply.target} onChoose={reply.choose} notice={reply.notice}
-          onDismissNotice={reply.dismiss} inputRef={input} />
+          sendLabel={props.sendLabel} target={reply.target} onChoose={chooseAndFocus} notice={reply.notice}
+          onDismissNotice={reply.dismiss} inputRef={input} workerTrayVisible={!open}
+          delivery={compactLabel && outcome?.receipt && (
+            <details className="delivery-outcome" key={outcome.requestId}>
+              <summary><Icon name="circle-check" />{compactLabel}
+                {outcome.receipt.duplicate && <span> · duplicate request</span>}
+              </summary>
+              <div className="dock-outcome"><Receipt receipt={outcome.receipt} /></div>
+            </details>
+          )} />
       </footer>
     </div>
   );

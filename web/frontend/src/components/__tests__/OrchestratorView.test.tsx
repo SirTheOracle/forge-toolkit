@@ -3,7 +3,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactElement } from "react";
 import * as api from "../../api";
-import { ActivityBanner, OpenItems, QuestionTray, TranscriptPanel } from "../OrchestratorView";
+import { QuestionTray } from "../ActionCards";
+import { ActivityBanner, OpenItems, TranscriptPanel } from "../OrchestratorView";
 import SessionDetail from "../SessionDetail";
 import type {
   AwaitingOwner, BoardItem, OperationReceipt, OrchestratorView, SessionDetailView, TranscriptMessage, TranscriptPage,
@@ -606,10 +607,10 @@ describe("TranscriptPanel", () => {
     const thinking = detail({ generated_at: "2026-09-14T10:00:07Z",
       orchestrator: orch({ state: "working", activity: "Thinking or writing", live }) });
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const ui = render(<QueryClientProvider client={client}><TranscriptPanel detail={thinking} /></QueryClientProvider>);
+    const ui = render(<QueryClientProvider client={client}><TranscriptPanel detail={thinking} now="2026-09-14T10:00:08Z" /></QueryClientProvider>);
     await screen.findByText("please do X");
     const row = ui.container.querySelector(".thinking-row") as HTMLElement;
-    expect(row).toHaveTextContent("OrchestratorThinking · 7s");
+    expect(row).toHaveTextContent("OrchestratorThinking · 8s");
     expect(row.querySelector(".thinking-dots")).toHaveAttribute("aria-hidden", "true");
     // the row follows the transcript list, so it sits under the owner's message
     expect(ui.container.querySelector(".transcript-list")!.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();

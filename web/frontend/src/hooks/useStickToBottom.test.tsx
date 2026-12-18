@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { renderHook } from "@testing-library/react";
 import { useStickToBottom } from "./useStickToBottom";
 
@@ -50,6 +50,66 @@ describe("useStickToBottom (plan §3.4 item 4)", () => {
     geo.height = 1200;
     view.rerender({ first: "m1", last: "m10" });
     expect(geo.top).toBe(1200);
+  });
+
+  it("keeps following when a queued scroll event arrives between a resize and its observer", () => {
+    let resize = () => {};
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(callback: () => void) { resize = callback; }
+      observe() {}
+      disconnect() {}
+    });
+    try {
+      const { el, geo, ref } = box(1000, 300);
+      const view = mount(ref, { first: "m1", last: "m9" });
+      geo.top = 700;
+      el.dispatchEvent(new Event("scroll"));
+      geo.client = 140;
+      el.dispatchEvent(new Event("scroll"));
+      resize();
+      expect(geo.top).toBe(1000);
+      view.unmount();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("restores the visible row offset after height changes above it during reflow", () => {
+    let resize = () => {};
+    class LayoutObserver {
+      constructor(callback: () => void) { resize = callback; }
+      observe() {}
+      disconnect() {}
+    }
+    vi.stubGlobal("ResizeObserver", LayoutObserver);
+    try {
+      const { el, geo, ref } = box(1000);
+      const original = document.createElement("ol");
+      const row = document.createElement("li");
+      row.dataset.threadAnchor = "";
+      let rowTop = 140;
+      el.append(original);
+      original.append(row);
+      el.getBoundingClientRect = () => DOMRect.fromRect({ y: 0, height: geo.client });
+      row.getBoundingClientRect = () => DOMRect.fromRect({ y: rowTop - geo.top, height: 280 });
+
+      const view = mount(ref, { first: "m1", last: "m9" });
+      geo.top = 170;
+      el.dispatchEvent(new Event("scroll"));
+      rowTop += 95;
+      geo.height += 95;
+      resize();
+      expect(geo.top).toBe(265);
+      expect(row.getBoundingClientRect().top).toBe(-30);
+
+      view.rerender({ first: "m1", last: "m9", hidden: true });
+      geo.top = 0;
+      view.rerender({ first: "m1", last: "m9", hidden: false });
+      expect(geo.top).toBe(265);
+      view.unmount();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("measures nothing while hidden, follows on reveal, and keeps prepend arithmetic on real heights", () => {

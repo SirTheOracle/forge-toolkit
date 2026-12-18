@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
 import SessionDetail, { ContextDisclosure, ContextMeters } from "../SessionDetail";
 import EndSession from "../EndSession";
-import { awaiting, makeAsk, makeDetail, makeInitiative, makeMessage, orchestrator, stageFacts } from "../../test-fixtures";
+import { awaiting, makeAsk, makeDetail, makeInitiative, makeMessage, makeReceipt, orchestrator, stageFacts } from "../../test-fixtures";
 import type { PaneContext, SessionDetailView } from "../../types";
 
 vi.mock("../../api", async () => {
@@ -120,6 +120,52 @@ describe("Question tray", () => {
     const readOnlyDismiss = Array.from(details.querySelectorAll("button"))
       .find((button) => button.textContent === "Dismiss");
     expect(readOnlyDismiss).toBeDisabled();
+  });
+});
+
+describe("Delivery outcome", () => {
+  it("folds a duplicate confirmed delivery with its technical record intact", () => {
+    render(pane(makeDetail("a"), undefined, { outcome: {
+      action: "message", requestId: "rid", receipt: makeReceipt({ duplicate: true, stdout: "dispatch record" }),
+    } }));
+    const summary = screen.getByText("Message delivered");
+    expect(summary).toBeVisible();
+    expect(summary).toHaveTextContent("duplicate request");
+    expect(screen.getByText("Delivered to pane 0.")).not.toBeVisible();
+    fireEvent.click(summary);
+    expect(screen.getByText("Delivered to pane 0.")).toBeVisible();
+    fireEvent.click(screen.getByText("Technical record"));
+    expect(screen.getByText("dispatch record")).toBeVisible();
+  });
+
+  it.each([
+    { state: "queued" as const },
+    { state: "refused" as const },
+    { rc: 1 },
+    { uncertainty: "Reconciliation needed" },
+    { stderr: "Delivery emitted a warning" },
+    { truncated_output: true },
+    { components: { ...makeReceipt().components, delivered: false, offers_redispatch: true } },
+    { components: { ...makeReceipt().components, cleanup: "failed" as const } },
+    { components: { ...makeReceipt().components, cleanup: "unknown" as const } },
+  ])("keeps an exceptional receipt expanded (%o)", (override) => {
+    render(pane(makeDetail("a"), undefined, { outcome: {
+      action: "message", requestId: "rid", receipt: makeReceipt(override),
+    } }));
+    expect(screen.queryByText("Message delivered")).toBeNull();
+    expect(screen.getByText("Delivered to pane 0.")).toBeVisible();
+  });
+
+  it("explicitly chooses a worker ask and focuses the editor before any send", () => {
+    const choose = vi.fn();
+    const action = vi.fn();
+    const ask = makeAsk("worker-1", { worker: "codex-a" });
+    render(pane(makeDetail("a", { asks: [ask] }), undefined, { onChooseAsk: choose, onAction: action }));
+    expect(screen.queryByRole("button", { name: /Answer .* instead/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Answer" }));
+    expect(choose).toHaveBeenCalledExactlyOnceWith(ask.object_key);
+    expect(screen.getByRole("textbox", { name: "message" })).toHaveFocus();
+    expect(action).not.toHaveBeenCalled();
   });
 });
 

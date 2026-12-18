@@ -4,7 +4,7 @@ import { ApiProblem, getTranscript } from "../api";
 import type {
   AwaitingOwner, FleetSnapshot, OperationReceipt, SessionDetailView, TranscriptMessage, TranscriptPage,
 } from "../types";
-import { AskCards, TERMINAL_REQUIRED } from "./ActionCards";
+import { TERMINAL_REQUIRED } from "./ActionCards";
 import Icon from "./Icon";
 import type { IconName } from "./Icon";
 import RichText from "./RichText";
@@ -148,7 +148,7 @@ function TerminalBlock({ item, name, onAnswer, busy, outcome, mutationsEnabled }
   };
   const showButtons = item.answerable && Boolean(item.dialog_id) && Boolean(onAnswer);
   return (
-    <div className="open-item terminal-required">
+    <div className="open-item terminal-required" data-thread-anchor="">
       <p className="open-meta">Answer in the terminal{item.pane_label ? ` · ${item.pane_label}` : ""}</p>
       {item.question && <p className="open-text">{item.question}</p>}
       <p>{item.text}</p>
@@ -204,14 +204,14 @@ export function OpenItems({ detail, matched, onAnswer, busy, outcome, mutationsE
         name={detail.identity.name} onAnswer={onAnswer} busy={busy} outcome={outcome}
         mutationsEnabled={mutationsEnabled} />)}
       {questions.map((item, n) => (
-        <div className="open-item asking" key={`m${n}`}>
+        <div className="open-item asking" data-thread-anchor="" key={`m${n}`}>
           <p className="open-meta">Orchestrator is asking</p>
           <div className="open-text"><RichText text={item.question ?? item.text} links={links} /></div>
         </div>
       ))}
       {notices.map((item, n) => {
         const heading = `A worker (${item.pane_label ?? "another pane"}) is waiting for terminal permission.`;
-        return <div className="open-item worker-notice" key={`w${n}${item.text}`}>
+        return <div className="open-item worker-notice" data-thread-anchor="" key={`w${n}${item.text}`}>
           <p className="open-meta">{heading}</p>
           {item.text && item.text !== heading && <p>{item.text}</p>}
           <p className="provenance">It never means the orchestrator is waiting. {item.detail}</p>
@@ -219,19 +219,6 @@ export function OpenItems({ detail, matched, onAnswer, busy, outcome, mutationsE
       })}
     </div>
   );
-}
-
-export function QuestionTray({ detail, onAnswer, onDismiss, busy, mutationsEnabled }: {
-  detail: SessionDetailView;
-  onAnswer: (key: string | undefined) => void;
-  onDismiss: Parameters<typeof AskCards>[0]["onDismiss"];
-  busy: boolean;
-  mutationsEnabled: boolean;
-}) {
-  const asks = detail.asks.filter((ask) => ask.actionable);
-  if (asks.length === 0) return null;
-  return <div className="question-tray"><AskCards asks={asks} onAnswer={onAnswer}
-    onDismiss={onDismiss} busy={busy} mutationsEnabled={mutationsEnabled} /></div>;
 }
 
 function speaker(m: TranscriptMessage): string {
@@ -256,7 +243,7 @@ function MessageItem({ m, now, asking, links }: {
   const age = relativeAge(m.occurred_at, now);
   const firstLine = m.text.split(/\r?\n/, 1)[0] || "Intermediate update";
   return (
-    <li className={`message message-${m.role}${asking ? " asking" : ""}${m.kind === "interim" ? " message-interim" : ""}`}>
+    <li data-thread-anchor="" className={`message message-${m.role}${asking ? " asking" : ""}${m.kind === "interim" ? " message-interim" : ""}`}>
       <div className="message-head">
         <span className={asking ? "speaker open-meta" : "speaker"}>{asking ? "Orchestrator is asking" : speaker(m)}</span>
         {" "}
@@ -297,8 +284,8 @@ function merge(a: TranscriptMessage[], b: TranscriptMessage[]): TranscriptMessag
 /** The conversation, always mounted for the selected session (hidden, not unmounted, while Details
  * is open). Keyed by session + transcript revision so a bare 2 s poll never refetches; earlier
  * pages are kept across revisions. Open items follow the last message. */
-export function TranscriptPanel({ detail, hidden = false, onAnswer, busy, outcome, mutationsEnabled }: {
-  detail: SessionDetailView; hidden?: boolean;
+export function TranscriptPanel({ detail, hidden = false, onAnswer, busy, outcome, mutationsEnabled, now }: {
+  detail: SessionDetailView; hidden?: boolean; now?: string;
   onAnswer?: TerminalAnswerAction; busy?: boolean; outcome?: TerminalAnswerOutcome | null;
   mutationsEnabled?: boolean;
 }) {
@@ -361,7 +348,7 @@ export function TranscriptPanel({ detail, hidden = false, onAnswer, busy, outcom
   const messages = merge(older, page?.messages ?? []);
   // The thinking row sits after the last message, where the owner's own message just landed. It
   // counts as a new last item so an owner at the bottom is kept at the bottom when it appears.
-  const signals = activitySignals(detail);
+  const signals = activitySignals(detail, [], now ?? null);
   const lastId = messages[messages.length - 1]?.message_id;
   useStickToBottom(scroller, messages[0]?.message_id,
     signals.thinking && lastId !== undefined ? `${lastId}:thinking` : lastId, hidden);
@@ -394,7 +381,7 @@ export function TranscriptPanel({ detail, hidden = false, onAnswer, busy, outcom
             links={links} />)}
         </ol>
         {signals.thinking && (
-          <div className="thinking-row">
+          <div className="thinking-row" data-thread-anchor="">
             <p className="message-head"><span className="speaker">Orchestrator</span></p>
             <p className="thinking-bubble">
               <ThinkingDots />

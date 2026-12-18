@@ -46,6 +46,9 @@ export default function App() {
   // selection is an input to the default, read once.
   const stored = useRef(window.localStorage.getItem("forge-web.selection"));
   const [selected, setSelected] = useState<string | null>(null);
+  // An explicit reconciliation can settle after its session has already departed. Keep that
+  // request's receipt reachable until the owner chooses another session.
+  const reviewedRecovery = useRef<{ owner: string; requestId: string } | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>(() => {
     try { return JSON.parse(window.sessionStorage.getItem("forge-web.drafts") || "{}"); } catch { return {}; }
   });
@@ -152,7 +155,12 @@ export default function App() {
     const intent=current.current[chosen ?? ""];
     const ended=Boolean(intent?.action==="end" && intent.receipt?.components.end_components
       ?.some(row=>row.name==="tmux" && row.state==="done"));
-    if (chosen !== null && (live || (intentOpen(intent) && !ended))) { defaulted.current = true; return; }
+    const recovered = reviewedRecovery.current;
+    const reviewing = recovered?.owner === chosen && recovered.requestId === intent?.body.request_id;
+    if (chosen !== null && (live || (!ended && (intentOpen(intent) || reviewing)))) {
+      defaulted.current = true;
+      return;
+    }
     const visible = { ...settled.fleet, sessions: scoped.map((row) => row.card) };
     const next = defaultSelection(visible, scoped, defaulted.current ? null : stored.current, current.current);
     defaulted.current = true;
@@ -263,7 +271,11 @@ export default function App() {
     setAnnounce(`Stop requested for ${name}.`);
   }, [actOn, allSessions, snapshot]);
   // A manual selection cancels a pending "Send and next".
-  const select = useCallback((key: string) => { setAdvance(null); setSelected(key); }, []);
+  const select = useCallback((key: string) => {
+    reviewedRecovery.current = null;
+    setAdvance(null);
+    setSelected(key);
+  }, []);
   // "Send and next" when at least one OTHER Needs-you row is not covered, whichever group the
   // selected session is in (plan §3.6).
   const sendLabel = scoped && scoped.some(r => r.key !== selected && r.group === "needs" && !r.covered) ? "Send and next" : "Send";
@@ -390,7 +402,13 @@ export default function App() {
   const selectedIntent = selected ? intents[selected] : undefined;
   const draftKey = selected ? `${selected}:composer` : "";
   const retry = (i: Intent | undefined) => i?.retry && !i.uncertain && (
-    <button onClick={() => { void submit(i); }}>Reconcile same request</button>
+    <button onClick={() => {
+      if (i.owner !== "spawn") {
+        reviewedRecovery.current = { owner: i.owner, requestId: i.body.request_id };
+        if (allSessions && !allSessions.sessions.some((row) => row.identity.key === i.owner)) setAdvance(null);
+      }
+      void submit(i);
+    }}>Reconcile same request</button>
   );
   const spawnForm = <SpawnForm snapshot={snapshot} projectId={chosenProject} onProject={setProjectId} name={name} onName={setName}
     busy={Boolean(spawn && pending(spawn))}

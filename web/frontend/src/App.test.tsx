@@ -177,8 +177,16 @@ it("recovers the exact lost intent after switching, departure and reload",async(
  await screen.findByText(/Session absent from/);
  fireEvent.click(await screen.findByRole("button",{name:"Reconcile same request"}));
  await screen.findByText(/callback cleanup FAILED/);
+ const polls = vi.mocked(api.getFleet).mock.calls.length;
+ vi.mocked(api.getFleet).mockResolvedValue({ ...departed, revision: departed.revision + 1 });
+ await waitFor(() => expect(api.getFleet).toHaveBeenCalledTimes(polls + 1), { timeout: 3000 });
+ expect(screen.getByText(/callback cleanup FAILED/)).toBeVisible();
+ expect(window.localStorage.getItem("forge-web.selection")).toBe("a");
  expect(mutations).toBe(1);expect(api.postAction).toHaveBeenCalledTimes(2);
  expect(vi.mocked(api.postAction).mock.calls[0]).toEqual(vi.mocked(api.postAction).mock.calls[1]);
+ fireEvent.click(screen.getByRole("button",{name:/^b · /}));
+ await waitFor(()=>expect(screen.getByRole("heading",{name:"b"})).toBeInTheDocument());
+ expect(screen.queryByText(/callback cleanup FAILED/)).toBeNull();
 });
 
 function echo(state: OperationReceipt["state"], delivered: boolean | null, sessionKey = "a") {
@@ -281,7 +289,7 @@ it("with an ask open and nothing chosen, Send posts a plain message (C13)",async
 it("an explicit answer choice posts answer and survives a remount and a reload (C11)",async()=>{
  withAsks(["a"]);const first=mount();fireEvent.click(await screen.findByRole("button",{name:/^a · /}));
  fireEvent.change(await screen.findByLabelText("message"),{target:{value:"take path A"}});
- fireEvent.click(await screen.findByRole("button",{name:"Answer ask-a instead"}));
+ fireEvent.click(await screen.findByRole("button",{name:"Answer"}));
  await screen.findByText(/Answering ask-a from codex-a/);
  expect(JSON.parse(window.sessionStorage.getItem("forge-web.draft-targets")||"{}")).toEqual({"a:composer":"k-a"});
  first.unmount();mount();                                   // a reload: fresh render reading sessionStorage
@@ -293,9 +301,10 @@ it("an explicit answer choice posts answer and survives a remount and a reload (
 it("an ask arriving mid-draft does not change the target",async()=>{
  mount();fireEvent.click(await screen.findByRole("button",{name:/^a · /}));
  fireEvent.change(await screen.findByLabelText("message"),{target:{value:"draft"}});
- expect(screen.queryByText(/Plain message/)).toBeNull();
+ expect(screen.getByText("Plain message to the orchestrator")).toBeVisible();
+ expect(screen.queryByRole("button",{name:"Answer"})).toBeNull();
  withAsks(["a"]);const f=await vi.mocked(api.getFleet)();vi.mocked(api.getFleet).mockResolvedValue({...f,revision:2});
- await screen.findByText(/Plain message/,{},{timeout:5000});
+ await screen.findByRole("button",{name:"Answer"},{timeout:5000});
  expect(screen.getByLabelText("message")).toHaveValue("draft");
  fireEvent.click(screen.getByRole("button",{name:"Send"}));
  await waitFor(()=>expect(api.postAction).toHaveBeenCalledWith("a","message",expect.objectContaining({text:"draft"})));
@@ -303,7 +312,7 @@ it("an ask arriving mid-draft does not change the target",async()=>{
 it("clears the draft and its stored choice on confirmed delivery of a composer answer",async()=>{
  withAsks(["a"]);vi.mocked(api.postAction).mockImplementation(echo("exited", true));
  await openA();fireEvent.change(screen.getByLabelText("message"),{target:{value:"path A"}});
- fireEvent.click(screen.getByRole("button",{name:"Answer ask-a instead"}));await screen.findByText(/Answering ask-a/);
+ fireEvent.click(screen.getByRole("button",{name:"Answer"}));await screen.findByText(/Answering ask-a/);
  fireEvent.click(screen.getByRole("button",{name:"Send"}));
  await waitFor(()=>expect(screen.getByLabelText("message")).toHaveValue(""));
  await waitFor(()=>expect(JSON.parse(window.sessionStorage.getItem("forge-web.draft-targets")||"{}")).toEqual({}));
@@ -359,7 +368,7 @@ it("an answer recorded but not delivered keeps the draft, drops the vanished cho
      components:{...receipt().components,recorded:true,delivered:false,cleanup:null,offers_redispatch:true}};});
  mount();fireEvent.click(await screen.findByRole("button",{name:/^a · /}));
  fireEvent.change(await screen.findByLabelText("message"),{target:{value:"path A"}});
- fireEvent.click(await screen.findByRole("button",{name:"Answer ask-alpha instead"}));await screen.findByText(/Answering ask-alpha/);
+ fireEvent.click(await screen.findByRole("button",{name:"Answer"}));await screen.findByText(/Answering ask-alpha/);
  fireEvent.click(screen.getByRole("button",{name:"Send"}));
  await screen.findByText("That question is no longer open. This will be sent as a plain message.",{},{timeout:5000});
  expect(screen.getByLabelText("message")).toHaveValue("path A");
@@ -377,7 +386,7 @@ it("labels Send, not Send and next, when the only other Needs-you row is already
  vi.mocked(api.postAction).mockImplementation(()=>new Promise(()=>{}));          // b's answer stays pending
  mount();fireEvent.click(await screen.findByRole("button",{name:/^b · /}));
  fireEvent.change(await screen.findByLabelText("message"),{target:{value:"for b"}});
- fireEvent.click(await screen.findByRole("button",{name:"Answer ask-b instead"}));await screen.findByText(/Answering ask-b/);
+ fireEvent.click(await screen.findByRole("button",{name:"Answer"}));await screen.findByText(/Answering ask-b/);
  fireEvent.click(screen.getByRole("button",{name:"Send and next"}));
  await waitFor(()=>expect(api.postAction).toHaveBeenCalledWith("b","answer",expect.objectContaining({ask_key:"k-b"})));
  fireEvent.click(screen.getByRole("button",{name:/^a · /}));
