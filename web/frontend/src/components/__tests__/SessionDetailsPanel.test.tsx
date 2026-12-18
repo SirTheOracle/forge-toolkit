@@ -1,4 +1,4 @@
-import { render } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import SessionDetailsPanel from "../SessionDetailsPanel";
 import { InitiativeStrip } from "../InitiativeProgress";
@@ -48,4 +48,15 @@ describe("Details: the Initiative row (cc-initiative-progress-bar S12b, R2)", ()
       unmount();
     }
   });
+});
+
+it("moves keyboard focus to each Details section without opening or closing the thread", () => {
+  panel(makeDetail("a"));
+  for (const name of ["Session", "Stage facts", "Actions", "Feed", "Sources"]) {
+    const button = screen.getByRole("button", { name });
+    const destination = screen.getByRole("region", { name });
+    expect(button).toHaveAttribute("aria-controls", destination.id);
+    fireEvent.click(button);
+    expect(destination).toHaveFocus();
+  }
 });

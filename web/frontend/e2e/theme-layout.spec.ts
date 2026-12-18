@@ -1,3 +1,4 @@
+import { pausePipeline } from "./helpers";
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import { collapseDiagnostics, expandDiagnostics, fixtureCli, resetFixture } from "./helpers";
@@ -38,7 +39,7 @@ for (const scheme of ["light", "dark"] as const) {
   test(`Details is styled from the tokens in the ${scheme} theme`, async ({ page }, info) => {
     await page.emulateMedia({ colorScheme: scheme });
     await openSession(page);
-    await page.getByRole("button", { name: "Pause pipeline", exact: true }).click();
+    await pausePipeline(page);
     await expect(page.locator(".receipt").first()).toBeVisible();
     await expandDiagnostics(page);
     await expect(page.getByRole("heading", { name: "Stage facts" })).toBeVisible();
@@ -81,6 +82,8 @@ test("at 800px the three columns stay side by side; at 390px the session pane dr
 test("at 390px the page scrolls vertically and the composer stays reachable at the end (container on #root)", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await openSession(page);
+  longConversation(4);
+  await expect(page.locator(".conversation").getByText(/^answer 4:/)).toBeVisible({ timeout: 15_000 });
   expect(await page.evaluate(() => document.scrollingElement!.scrollHeight > window.innerHeight)).toBe(true);
   await page.evaluate(() => window.scrollTo(0, document.scrollingElement!.scrollHeight));
   await expect(page.locator(".composer-dock")).toBeInViewport();
@@ -126,7 +129,7 @@ test("at 320px both independent panels and the composer remain reachable", async
   await page.setViewportSize({ width: 320, height: 700 });
   await openSession(page);
   const projects = page.getByRole("navigation", { name: "Projects" });
-  const sessions = page.getByRole("region", { name: "Sessions" });
+  const sessions = page.getByRole("region", { name: "Sessions", exact: true });
   const toggle = page.getByRole("button", { name: "Focus on thread" });
   const input = page.getByLabel("message");
   await input.fill("narrow draft");

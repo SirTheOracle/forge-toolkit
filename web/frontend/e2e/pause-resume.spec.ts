@@ -1,3 +1,4 @@
+import { revealDelivery, pausePipeline } from "./helpers";
 import { resetFixture } from "./helpers";
 import { expect, test } from "@playwright/test";
 test.beforeEach(resetFixture);
@@ -9,7 +10,7 @@ test("pause sends the fixed literal phrase with no pointer, and says REQUESTED",
     await page.getByRole("button", { name: /^forge-e2e/ }).click();
     const before = dispatchCalls().length;
     await expect(page.getByRole("button", { name: "Details", exact: true })).toHaveAttribute("aria-expanded", "false");
-    await page.getByRole("button", { name: "Pause pipeline", exact: true }).click();     // in the header
+    await pausePipeline(page);     // in the header
     await expect(page.getByText(/Pause REQUESTED/)).toBeVisible();
 
     const argv = dispatchCalls()[before];
@@ -30,6 +31,7 @@ test("resume goes through the composer; there is no Resume or Skip control anywh
     await expect(page.getByLabel("message")).toHaveValue("forge-resume");
     await expect(page.getByLabel("message")).toBeFocused();
     await page.getByRole("button", { name: "Send" }).click();
+    await revealDelivery(page);
     await expect(page.getByText(/Delivered to pane 0/)).toBeVisible();
 
     const argv = dispatchCalls()[before];

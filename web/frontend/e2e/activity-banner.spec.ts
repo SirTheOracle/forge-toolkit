@@ -8,8 +8,18 @@ import { FIXTURE, alterFixture, collapseDiagnostics, expandDiagnostics, fixtureC
 // The fixture's panes print `ctx: 10k (10%)`, so the orchestrator (pane 0) reads 10%.
 test.beforeEach(resetFixture);
 
-const banner = (page: Page) => page.getByRole("region", { name: "Orchestrator activity" });
-const disclosure = (page: Page) => page.locator("details.context-disclosure");
+const banner = (page: Page) => page.locator(".session-readouts");
+const activityToggle = (page: Page) => page.getByRole("button", { name: /^Orchestrator activity · / });
+const activityPanel = (page: Page) => page.getByRole("region", { name: "Orchestrator activity" });
+const disclosure = (page: Page) => page.getByRole("button", { name: /^Context used · / });
+async function showActivity(page: Page) {
+  if (await activityToggle(page).getAttribute("aria-expanded") === "false") await activityToggle(page).click();
+  await expect(activityPanel(page)).toBeVisible();
+}
+async function showDeliveredReceipt(page: Page) {
+  await page.getByText("Message delivered", { selector: ".delivery-outcome summary" }).click();
+  await expect(page.getByText(/Delivered to pane 0/)).toBeVisible();
+}
 const box = async (page: Page, selector: string) => (await page.locator(selector).first().boundingBox())!;
 async function open(page: Page, name = "forge-e2e") {
   await page.goto("/");
@@ -31,18 +41,25 @@ function longConversation(turns: number) {
 }
 
 for (const scheme of ["dark", "light"] as const) {
-  test(`C3: header, banner with its footer pair, a collapsed Context used, the conversation, then the composer (${scheme}, 1024x700)`,
+  test(`C3: header, compact activity and context, conversation and composer (${scheme}, 1024x700)`,
     async ({ page }, info) => {
       await page.emulateMedia({ colorScheme: scheme });
       await page.setViewportSize({ width: 1024, height: 700 });
       await open(page);
-      await expect(banner(page).locator(".activity-completed")).toContainText("Last completed");
-      await expect(banner(page).locator(".activity-needs")).toContainText("Needs you");
+      await expect(activityToggle(page)).toHaveAttribute("aria-expanded", "false");
+      await expect(banner(page).locator(".activity-owed")).toContainText("Needs you");
+      const distance = () => page.locator(".conversation").evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop);
+      await expect.poll(distance).toBeLessThan(1.5);
+      await showActivity(page);
+      await expect.poll(distance).toBeLessThan(1.5);
+      await expect(activityPanel(page).locator(".activity-completed")).toContainText("Last completed");
+      await expect(activityPanel(page).locator(".activity-needs")).toContainText("Needs you");
+      await activityToggle(page).click();
       await expect(disclosure(page)).toBeVisible({ timeout: 15_000 });                  // pane readings arrive with collection
-      await expect(disclosure(page)).not.toHaveAttribute("open");
-      await expect(disclosure(page).locator("summary")).toContainText("Orchestrator · 10%");
+      await expect(disclosure(page)).toHaveAttribute("aria-expanded", "false");
+      await expect(disclosure(page)).toHaveAccessibleName("Context used · 10%");
       await expect(page.getByLabel("Context used per pane")).toBeHidden();
-      const order = [".session-head", ".activity-banner", ".context-disclosure", ".conversation", ".composer-dock"];
+      const order = [".session-head", ".session-readouts", ".conversation", ".composer-dock"];
       const tops = [];
       for (const selector of order) tops.push((await box(page, selector)).y);
       for (let i = 1; i < tops.length; i++) expect(tops[i]!).toBeGreaterThan(tops[i - 1]!);
@@ -61,14 +78,14 @@ for (const scheme of ["dark", "light"] as const) {
         .evaluate((el) => el.scrollHeight <= el.clientHeight + 1)).toBe(true);
       await notClipped();
       await expect(page.getByLabel("message")).toBeInViewport();
-      await disclosure(page).locator("summary").click();
-      await expect(disclosure(page)).toHaveAttribute("open", "");
+      await disclosure(page).click();
+      await expect(disclosure(page)).toHaveAttribute("aria-expanded", "true");
       await notClipped();
       const expandedDock = await box(page, ".composer-dock");
       expect(expandedDock.y + expandedDock.height).toBeLessThanOrEqual(700);
       await expect(page.getByLabel("message")).toBeInViewport();
-      await disclosure(page).locator("summary").click();
-      await expect(disclosure(page)).not.toHaveAttribute("open");
+      await disclosure(page).click();
+      await expect(disclosure(page)).toHaveAttribute("aria-expanded", "false");
       // The signal colour is a theme token, and the label pairs it with words.
       const signal = await banner(page).evaluate((el) => getComputedStyle(el.querySelector(".activity-label")!).color);
       const warn = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--warn").trim());
@@ -78,32 +95,26 @@ for (const scheme of ["dark", "light"] as const) {
     });
 }
 
-// command-center-end-session round 4, E1: "Pause pipeline" and "End session" keep their full
-// labels in the header at every viewport (C4). Below 1200px "Save as project" moves into Details,
-// so at 1024 the header buttons stay on one row; from 1200px up the header is unchanged.
 for (const scheme of ["dark", "light"] as const) {
   for (const [width, height] of [[1440, 900], [1024, 700], [800, 900], [390, 844]] as const) {
-    test(`E1: the header keeps Pause pipeline and End session; Save as project moves into Details below 1200px (${scheme}, ${width}x${height})`,
+    test(`E1: session actions keep Pause, End, and Save as project reachable (${scheme}, ${width}x${height})`,
       async ({ page }, info) => {
         await page.emulateMedia({ colorScheme: scheme });
         await page.setViewportSize({ width, height });
         await open(page);
         const head = page.locator(".session-head");
+        const menu = head.getByRole("button", { name: "Session actions" });
+        await menu.click();
         await expect(head.getByRole("button", { name: "Pause pipeline", exact: true })).toBeVisible();
         await expect(head.getByRole("button", { name: "End session", exact: true })).toBeVisible();
-        const headSave = head.getByRole("button", { name: "Save as project" });
-        if (width >= 1200) {
-          await expect(headSave).toBeVisible();
-        } else {
-          await expect(headSave).toBeHidden();
-          await head.getByRole("button", { name: "Details" }).click();
-          await expect(page.getByRole("region", { name: "Details" }).getByRole("button", { name: "Save as project" })).toBeVisible();
-          await head.getByRole("button", { name: "Details" }).click();
-        }
+        await expect(head.getByRole("button", { name: "Save as project" })).toBeVisible();
+        await page.keyboard.press("Escape");
+        await expect(menu).toBeFocused();
+        await expect(menu).toHaveAttribute("aria-expanded", "false");
         if (width >= 1024) {
-          const tops = await head.locator(".session-actions button").evaluateAll((els) =>
-            els.filter((el) => (el as HTMLElement).offsetParent !== null).map((el) => Math.round(el.getBoundingClientRect().top)));
-          expect(new Set(tops).size).toBe(1);                                      // one row, no wrap
+          const tops = await head.locator(".session-actions > button, .session-menu > button").filter({ visible: true })
+            .evaluateAll((buttons) => buttons.map((button) => Math.round(button.getBoundingClientRect().top)));
+          expect(new Set(tops).size).toBe(1);
         }
         await page.screenshot({ path: info.outputPath(`header-${scheme}-${width}.png`) });
       });
@@ -125,7 +136,9 @@ test("acceptance 1: a queued message and a completed verify stage are legible at
   const key = fleet.sessions.find((s: { identity: { name: string } }) => s.identity.name === "forge-e2e").identity.key;
   const summary = (await (await page.request.get(`/api/sessions/${encodeURIComponent(key)}`)).json()).orchestrator.summary;
   expect([summary.state, summary.queued_count, summary.evidence]).toEqual(["queued", 1, "exact"]);  // the backend's own facts
-  await expect(banner(page).locator(".activity-now")).toContainText("1 message is waiting to be picked up");
+  await expect(banner(page).locator(".activity-recent")).toContainText("Last · verify");
+  await showActivity(page);
+  await expect(activityPanel(page).locator(".activity-now")).toContainText("1 message is waiting to be picked up");
   await expect(banner(page).locator(".activity-now")).not.toContainText("completed");
   await expect(banner(page).locator(".activity-completed")).toContainText("verify");
   await expect(banner(page).locator(".activity-needs")).toContainText("No action needed");
@@ -137,12 +150,14 @@ test("acceptance 1: a queued message and a completed verify stage are legible at
 test("acceptance 3: a pane-0 prompt leads Needs you and points to the terminal, without an answer control", async ({ page }) => {
   await open(page);
   fixtureCli("perm", "--name", "forge-e2e", "--question", "Allow the edit?", "--options", "yes,no");
-  const needs = banner(page).locator(".activity-needs");
+  await expect(banner(page).locator(".activity-owed")).toContainText("Terminal input");
+  await showActivity(page);
+  const needs = activityPanel(page).locator(".activity-needs");
   await expect(needs).toContainText("Answer in the terminal: Allow the edit?", { timeout: 15_000 });
   await expect(needs).toContainText("+1 more");
-  await expect(banner(page).getByRole("button")).toHaveCount(0);
+  await expect(activityPanel(page).getByRole("button")).toHaveCount(0);
   await expect(page.locator(".terminal-required").filter({ hasText: "Answer in the terminal · pane 0" })).toBeVisible();
-  await expect(page.locator(".ask-block").filter({ hasText: "Choose a path for alpha" })).toBeVisible();  // still reachable
+  await expect(page.locator(".question-tray").filter({ hasText: "Choose a path for alpha" })).toBeVisible();  // still reachable
   await page.screenshot({ path: test.info().outputPath("terminal.png") });
 });
 
@@ -150,28 +165,28 @@ test("acceptance 4: Context used opens by keyboard and stays open through a poll
   const cleanup = seedSecond("forge-two");
   try {
     await open(page);
-    const summary = disclosure(page).locator("summary");
+    const summary = disclosure(page);
     await summary.focus();
     await expect(summary).toBeFocused();
     await page.keyboard.press("Enter");
-    await expect(disclosure(page)).toHaveAttribute("open", "");
+    await expect(disclosure(page)).toHaveAttribute("aria-expanded", "true");
     await expect(page.getByLabel("Context used per pane")).toBeVisible();
     await expect(page.getByTitle("orchestrator: 10% of its context used (10k tokens)")).toContainText("10%");
     await page.waitForTimeout(2500);                                                         // a poll
-    await expect(disclosure(page)).toHaveAttribute("open", "");
+    await expect(disclosure(page)).toHaveAttribute("aria-expanded", "true");
     for (const name of ["Collapse Projects panel", "Collapse Sessions panel", "Expand Sessions panel", "Expand Projects panel"]) {
       await page.getByRole("button", { name }).click();
-      await expect(disclosure(page)).toHaveAttribute("open", "");
+      await expect(disclosure(page)).toHaveAttribute("aria-expanded", "true");
     }
     await page.getByRole("button", { name: /^forge-two · / }).click();
     await expect(page.getByRole("heading", { name: "forge-two" })).toBeVisible();
-    await expect(disclosure(page)).toHaveAttribute("open", "");
-    await disclosure(page).locator("summary").focus();
+    await expect(disclosure(page)).toHaveAttribute("aria-expanded", "true");
+    await disclosure(page).focus();
     await page.keyboard.press("Space");
-    await expect(disclosure(page)).not.toHaveAttribute("open");
+    await expect(disclosure(page)).toHaveAttribute("aria-expanded", "false");
     await page.getByRole("button", { name: /^forge-e2e · / }).click();
     await expect(page.getByRole("heading", { name: "forge-e2e" })).toBeVisible();
-    await expect(disclosure(page)).not.toHaveAttribute("open");
+    await expect(disclosure(page)).toHaveAttribute("aria-expanded", "false");
   } finally { cleanup(); }
 });
 
@@ -182,7 +197,7 @@ test("switching sessions never carries the previous session's activity into the 
     await open(page);
     fixtureCli("turn-start", "--name", "forge-e2e", "--text", "work request");
     fixtureCli("tool-start", "--name", "forge-e2e", "--summary", "pytest -q");
-    await expect(banner(page)).toContainText("Running a command: pytest -q", { timeout: 5000 });
+    await expect(banner(page).locator(".activity-preview")).toContainText("Running a command: pytest -q", { timeout: 5000 });
     await page.getByRole("button", { name: /^forge-two · / }).click();
     await expect(page.getByRole("heading", { name: "forge-two" })).toBeVisible();
     await expect(banner(page)).not.toContainText("pytest");
@@ -209,7 +224,8 @@ test("acceptance 2 and 5: a stale view is labelled Last known, and history keeps
   const fetched = transcripts.length;
   stale = true;
   await expect(banner(page).locator(".activity-label")).toContainText("Last known · ", { timeout: 15_000 });
-  await expect(banner(page).locator(".activity-evidence")).toContainText("collection deferred; showing the last good view");
+  await showActivity(page);
+  await expect(activityPanel(page).locator(".activity-evidence")).toContainText("collection deferred; showing the last good view");
   await expect(banner(page).locator(".activity-needs")).toContainText("Last known: Choose a path");
   await expect(heading).toHaveText("Retained transcript");
   await expect(page.locator(".conversation-col > .provenance").first()).toHaveText(note!);
@@ -234,7 +250,7 @@ test("acceptance 5: a banner-only update keeps the reader's place; earlier pages
   const transcripts: string[] = [];
   page.on("request", (r) => { if (r.url().includes("/transcript")) transcripts.push(r.url()); });
   fixtureCli("tool-start", "--name", "forge-e2e", "--summary", "pytest -q");                // activity only
-  await expect(banner(page)).toContainText("Running a command: pytest -q", { timeout: 5000 });
+  await expect(banner(page).locator(".activity-preview")).toContainText("Running a command: pytest -q", { timeout: 5000 });
   await page.waitForTimeout(2500);
   expect(await conversation.evaluate((el) => el.scrollTop)).toBeGreaterThanOrEqual(119);
   expect(await conversation.evaluate((el) => el.scrollTop)).toBeLessThanOrEqual(121);
@@ -247,15 +263,23 @@ test("acceptance 5: a banner-only update keeps the reader's place; earlier pages
   const same = page.locator(".transcript-list > li").filter({ hasText: anchorText.slice(0, 40) }).first();
   await expect(same).toBeInViewport();
   expect(await conversation.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+  const readingOffset = () => same.evaluate((row) =>
+    row.getBoundingClientRect().top - row.closest(".conversation")!.getBoundingClientRect().top);
+  const offset = await readingOffset();
+  await page.getByRole("button", { name: "Collapse Sessions panel" }).click();
+  await expect.poll(async () => Math.abs(await readingOffset() - offset)).toBeLessThan(1.2);
+  await page.getByRole("button", { name: "Expand Sessions panel" }).click();
+  await expect.poll(async () => Math.abs(await readingOffset() - offset)).toBeLessThan(1.2);
   // Details and back, then a normal reply with its receipt.
   await expandDiagnostics(page);
   await expect(page.getByRole("heading", { name: "Latest reply" })).toBeVisible();
   await collapseDiagnostics(page);
+  await expect.poll(async () => Math.abs(await readingOffset() - offset)).toBeLessThan(1.2);
   await expect(banner(page)).toBeVisible();
   fixtureCli("turn-complete", "--name", "forge-e2e", "--text", "done with 15");
   await page.getByLabel("message").fill("thanks");
   await page.getByRole("button", { name: "Send" }).click();
-  await expect(page.getByText(/Delivered to pane 0/)).toBeVisible();
+  await showDeliveredReceipt(page);
   await expect(page.locator(".transcript-list").getByText("reply: thanks")).toBeAttached({ timeout: 15_000 });
 });
 
@@ -280,7 +304,8 @@ for (const scheme of ["dark", "light"] as const) {
       const details = await page.getByRole("button", { name: "Details", exact: true }).boundingBox();
       const card = await banner(page).boundingBox();
       expect(details!.y + details!.height).toBeLessThanOrEqual(card!.y + 1);           // the banner never covers the controls
-      const foot = banner(page).locator(".activity-foot > div");
+      await showActivity(page);
+      const foot = activityPanel(page).locator(".activity-foot > div");
       const [completed, needs] = [await foot.nth(0).boundingBox(), await foot.nth(1).boundingBox()];
       if (width === 390) expect(needs!.y).toBeGreaterThan(completed!.y);              // stacked when narrow
       await page.evaluate(() => window.scrollTo(0, document.scrollingElement!.scrollHeight));
@@ -306,7 +331,7 @@ for (const scheme of ["dark", "light"] as const) {
         await open(page);
         await disclosure(page).waitFor({ state: "visible", timeout: 15_000 });
         for (const expanded of [false, true]) {
-          if (expanded) await disclosure(page).locator("summary").click();
+          if (expanded) await disclosure(page).click();
           await page.waitForTimeout(150);
           const reply = page.getByLabel("message");
           const send = page.getByRole("button", { name: "Send" });
@@ -320,89 +345,50 @@ for (const scheme of ["dark", "light"] as const) {
           expect(sendHit).toBe("Send");                                      // fully visible AND actually painted, not just in-bounds
           // the tray's own Dismiss is reachable by scrolling inside the tray or the dock, even
           // when it is not immediately visible (it need not be, only the reply box must be)
-          const dismiss = page.locator(".ask-block").filter({ hasText: "Choose a path for alpha" })
+          const dismiss = page.locator(".question-tray").filter({ hasText: "Choose a path for alpha" })
             .getByRole("button", { name: "Dismiss" });
           await dismiss.scrollIntoViewIfNeeded();
           await expect(dismiss).toBeInViewport();
-          if (expanded) await disclosure(page).locator("summary").click();
+          if (expanded) await disclosure(page).click();
         }
       });
   }
 }
 
-// qa-fix round 3 (G3, D1): at 390px wide, the pre-existing #114 rule that sticks
-// `.composer-dock` to the viewport bottom (styles.css, `@container (max-width: 620px)`,
-// untouched by this round) still visually covers the banner's own footer and the Context
-// used row at the top of the page (scrollY 0) when a question is open — confirmed to be a
-// pre-existing condition (also reproduced at baseline `cdf3e51`'s StageLine+SummaryStrip,
-// not something this feature introduced). What round 3 must hold, per the operator's own
-// reading of G3's "visible or reachable by scrolling": once the page is scrolled down
-// (an ordinary wheel gesture; the document itself scrolls at this width, not the pane),
-// the footer and the disclosure clear the dock's pinned region and are reachable by a real
-// click, and by real Tab navigation + Enter, with the expanded Context meters then also
-// clear of the dock. `document.elementFromPoint` is used, not presence/bounding-box alone,
-// since that is exactly what a naive `isVisible()`/count assertion would miss — and a raw
-// `page.mouse.click`/real `Shift+Tab` is used rather than a locator `.click()`/`.focus()`,
-// since Playwright's own actionability auto-scroll can silently clear an occlusion a real
-// click at a fixed point would not (that gap is what let this exact defect through before).
+// Verify the pixels hit the compact controls and their contents on the narrow product shell.
 for (const scheme of ["dark", "light"] as const) {
-  test(`G3/D1: scrolled past the pinned composer-dock, the banner footer and Context used are reachable by a real click and real keyboard (${scheme})`,
+  test(`G3/D1: narrow activity and context controls accept pointer and keyboard input (${scheme})`,
     async ({ page }) => {
       await page.emulateMedia({ colorScheme: scheme });
       await page.setViewportSize({ width: 390, height: 844 });
       await open(page);
-      await expect(banner(page).locator(".activity-needs")).toContainText("Needs you", { timeout: 15_000 });
-      // Wait for the disclosure's own final, settled content (pane readings arrive with
-      // collection, same as every other test here) before measuring geometry, so a late
-      // reflow mid-scroll never flips a measurement taken a moment too early.
-      await expect(disclosure(page)).toBeVisible({ timeout: 15_000 });
-      await expect(disclosure(page).locator("summary")).toContainText("Orchestrator · 10%");
-      const hits = async (locator: Locator, within: string) => {
-        const box = (await locator.boundingBox())!;
+      const hits = async (locator: Locator, selector: string) => {
+        await locator.scrollIntoViewIfNeeded();
+        const rect = (await locator.boundingBox())!;
         return page.evaluate(({ x, y, selector }) =>
           (document.elementFromPoint(x, y) as HTMLElement | null)?.closest(selector) != null,
-          { x: box.x + box.width / 2, y: box.y + box.height / 2, selector: within });
+          { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2, selector });
       };
-      const summary = disclosure(page).locator("summary");
-
-      // At rest (scrollY 0) the dock does cover the footer and the disclosure — the
-      // pre-existing condition this test's own comment above documents, not asserted as a
-      // regression here (tracked separately), only established as the starting point.
-      expect(await hits(banner(page).locator(".activity-needs"), ".activity-foot")).toBe(false);
-      expect(await hits(summary, ".context-disclosure")).toBe(false);
-
-      // A real wheel scroll clears all three; checked against the exact pixel each sits at.
-      await page.mouse.wheel(0, 220);
-      await page.waitForTimeout(150);
-      expect(await hits(banner(page).locator(".activity-completed"), ".activity-foot")).toBe(true);
-      expect(await hits(banner(page).locator(".activity-needs"), ".activity-foot")).toBe(true);
-      expect(await hits(summary, ".context-disclosure")).toBe(true);
-
-      // A real click (fixed coordinates, no Playwright actionability auto-scroll) opens it,
-      // and the expanded meters are themselves clear of the dock, not just the summary.
-      const summaryBox = (await summary.boundingBox())!;
-      await page.mouse.click(summaryBox.x + summaryBox.width / 2, summaryBox.y + summaryBox.height / 2);
-      await expect(disclosure(page)).toHaveAttribute("open", "");
-      await page.waitForTimeout(200);
+      await showActivity(page);
+      expect(await hits(activityPanel(page).locator(".activity-needs"), ".activity-foot")).toBe(true);
+      const context = disclosure(page);
+      expect(await hits(context, "button.context-summary")).toBe(true);
+      const rect = (await context.boundingBox())!;
+      await page.mouse.click(rect.x + rect.width / 2, rect.y + rect.height / 2);
+      await expect(context).toHaveAttribute("aria-expanded", "true");
+      await expect(activityToggle(page)).toHaveAttribute("aria-expanded", "false");
       expect(await hits(page.getByLabel("Context used per pane"), ".context-disclosure")).toBe(true);
-      await page.mouse.click(summaryBox.x + summaryBox.width / 2, summaryBox.y + summaryBox.height / 2);
-      await expect(disclosure(page)).not.toHaveAttribute("open");
-      await page.waitForTimeout(200);
-
-      // Real Tab order (Shift+Tab back from the reply box) reaches the summary, and Enter
-      // opens it with the meters reachable the same way.
-      await page.mouse.wheel(0, -220);
-      await page.mouse.wheel(0, 220);
-      await page.getByLabel("message").focus();
-      let reachedSummary = false;
-      for (let i = 0; i < 15 && !reachedSummary; i++) {
-        await page.keyboard.press("Shift+Tab");
-        reachedSummary = await page.evaluate(() => document.activeElement?.className === "context-summary");
-      }
-      expect(reachedSummary).toBe(true);
+      await context.focus();
       await page.keyboard.press("Enter");
-      await expect(disclosure(page)).toHaveAttribute("open", "");
-      await page.waitForTimeout(200);
+      await expect(context).toHaveAttribute("aria-expanded", "false");
+
+      await page.getByLabel("message").focus();
+      for (let i = 0; i < 20 && !await context.evaluate((el) => el === document.activeElement); i++) {
+        await page.keyboard.press("Shift+Tab");
+      }
+      await expect(context).toBeFocused();
+      await page.keyboard.press("Space");
+      await expect(context).toHaveAttribute("aria-expanded", "true");
       expect(await hits(page.getByLabel("Context used per pane"), ".context-disclosure")).toBe(true);
     });
 }
@@ -421,8 +407,9 @@ test("F3: legacy evidence with nothing left in the owner queue reads Unconfirmed
     await open(page);
     await page.getByLabel("message").fill("status check");
     await page.getByRole("button", { name: "Send" }).click();
-    await expect(page.getByText(/Delivered to pane 0/)).toBeVisible();
-    await expect(banner(page).locator(".activity-needs")).toContainText("Unconfirmed", { timeout: 15_000 });
+    await showDeliveredReceipt(page);
+    await showActivity(page);
+    await expect(activityPanel(page).locator(".activity-needs")).toContainText("Unconfirmed", { timeout: 15_000 });
     await expect(banner(page).locator(".activity-label")).not.toContainText("Waiting for you");
     const fleet = await (await page.request.get("/api/fleet")).json();
     const key = fleet.sessions.find((s: { identity: { name: string } }) => s.identity.name === "forge-e2e").identity.key;

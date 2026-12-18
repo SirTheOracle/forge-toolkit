@@ -25,6 +25,7 @@ test("a long single-line question stays inside the session view (I-A01)", async 
   const longLine = "please look carefully at this one single unbroken sentence that keeps going "
     + "and going without any line breaks at all so that it is exactly the pathological shape a "
     + "real worker escalation written as flowing prose would actually take in production use today";
+  removeAsk("alpha");
   writeAsk("ask-longq", longLine, longLine.slice(0, 80));
   await page.setViewportSize({ width: 1280, height: 720 });
   await open(page);
@@ -55,7 +56,7 @@ test("the collapsed tray stays height-bounded at a narrow viewport with three op
   await page.setViewportSize({ width: 375, height: 812 });
   await open(page);
   await expect(page.locator(".ask-block")).toHaveCount(3);
-  // three collapsed cards lay out to ~280px unclipped; the bound must cut that well down.
+  await expect(page.locator(".questions-list > summary")).toContainText("3 questions");
   const tray = (await page.locator(".question-tray").boundingBox())!;
   expect(tray.height).toBeLessThanOrEqual(120);
 });
@@ -79,7 +80,7 @@ for (const [width, height] of [[1280, 720], [1024, 700], [1440, 900]] as const) 
       await expect(page.locator(".ask-block")).toHaveCount(3);
       await page.getByLabel("message").fill("status check");
       await page.getByRole("button", { name: "Send" }).click();
-      await expect(page.getByText("Message: delivered")).toBeVisible({ timeout: 15_000 });
+      await expect(page.getByText("Message delivered", { exact: true })).toBeVisible({ timeout: 15_000 });
       await expect(page.locator(".conversation").getByText("reply: status check")).toBeVisible({ timeout: 15_000 });
 
       // the newest conversation message is actually painted, not covered by the dock
@@ -122,6 +123,7 @@ for (const [width, height] of [[1280, 720], [1024, 700], [1440, 900]] as const) 
       expect(sendHit).toBe("Send");
 
       // the last question card's Dismiss can be scrolled into view inside the tray and clicked
+      await page.locator(".questions-list > summary").click();
       const lastDismiss = page.locator(".ask-block").last().getByRole("button", { name: "Dismiss" });
       await lastDismiss.scrollIntoViewIfNeeded();
       await lastDismiss.click();

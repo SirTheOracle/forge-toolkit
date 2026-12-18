@@ -1,3 +1,4 @@
+import { revealDelivery } from "./helpers";
 import { resetFixture } from "./helpers";
 import { expect, test } from "@playwright/test";
 test.beforeEach(resetFixture);
@@ -10,6 +11,7 @@ test("a browser message reaches pane 0 with seat, pointer and the expectation tu
     const before = dispatchCalls().length;
     await page.getByLabel("message").fill("hello from the browser");
     await page.getByRole("button", { name: "Send" }).click();
+    await revealDelivery(page);
     await expect(page.getByText(/Delivered to pane 0/)).toBeVisible();
 
     const calls = dispatchCalls();

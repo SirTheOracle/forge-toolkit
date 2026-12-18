@@ -494,7 +494,14 @@ textarea::placeholder { color: var(--muted); }
   margin-bottom: 12px; color: var(--text); }
 .card h3 { margin: 0 0 8px; font-size: var(--fs-14); font-weight: 600; }
 .card .card { background: var(--bg); }
-.details-col > .card { margin-bottom: 0; }
+.details-nav { display: flex; flex-wrap: wrap; gap: 5px; }
+.details-nav > button::after { content: none; }
+.details-section { min-width: 0; display: grid; gap: 12px; scroll-margin-top: 10px; }
+.details-section > h3 { margin: 0; font-size: var(--fs-14); }
+.details-section > .card { margin-bottom: 0; }
+@media (pointer: coarse) {
+  .details-nav > button { min-height: var(--tap); }
+}
 .details-col textarea, .card textarea { display: block; width: 100%; min-height: 4.2rem; background: var(--bg); color: var(--text);
   border: 1px solid var(--line); border-radius: var(--r-8); padding: 8px 10px; resize: vertical; }
 .card label { display: block; color: var(--muted); font-size: var(--fs-12); }

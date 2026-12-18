@@ -1,3 +1,4 @@
+import { revealDelivery } from "./helpers";
 import { expect, test } from "@playwright/test";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -95,7 +96,7 @@ test("a terminal-only session offers no answer target, and its dialog has no but
   await expect(dialog).toContainText("Answer in the terminal");
   await expect(dialog.getByRole("button")).toHaveCount(0);
   await expect(page.getByRole("button", { name: /^Answer .* instead$/ })).toHaveCount(0);
-  await expect(page.getByText(/Plain message/)).toHaveCount(0);
+  await expect(page.getByText("Plain message to the orchestrator")).toBeVisible();
 });
 
 // cc-initiative-progress-bar: a companion, not an inversion — this fixture session has no plan, so it
@@ -116,12 +117,13 @@ test("with an ask open and nothing chosen, Send is a plain message and the ask s
   const before = dispatchCalls().length;
   await page.getByLabel("message").fill("just a note");
   await page.getByRole("button", { name: "Send", exact: true }).click();
+  await revealDelivery(page);
   await expect(page.getByText(/Delivered to pane 0/)).toBeVisible();
   const argv = dispatchCalls()[before]!;
   expect(argv[argv.length - 1]).toBe("just a note");
   expect(argv).not.toContain("--answers");
   await page.waitForTimeout(2500);
-  await expect(page.getByRole("button", { name: "Answer ask-alpha instead" })).toBeVisible();
+  await expect(page.locator(".question-tray").getByRole("button", { name: "Answer", exact: true })).toBeVisible();
   await expect(needs(page).getByRole("button", { name: /^forge-e2e/ })).toBeVisible();
 });
 
@@ -135,6 +137,7 @@ test("an explicit answer choice and its draft survive a reload (C11)", async ({ 
   await expect(page.getByText(/Answering ask-alpha/)).toBeVisible();
   const before = dispatchCalls().length;
   await page.getByRole("button", { name: "Send", exact: true }).click();
+  await revealDelivery(page);
   await expect(page.getByText(/Delivered to pane 0/)).toBeVisible();
   const argv = dispatchCalls()[before]!;
   expect(argv).toContain("--answers");

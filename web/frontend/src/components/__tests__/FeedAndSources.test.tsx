@@ -116,4 +116,19 @@ describe("source drawer", () => {
     expect(screen.getByText(/oversized/)).toBeInTheDocument();
     expect(screen.getByText(/exceeds the 1048576 byte cap/)).toBeInTheDocument();
   });
+
+  it("keeps a slow response from replacing the source chosen afterward", async () => {
+    let resolveFirst!: (response: Response) => void;
+    vi.stubGlobal("fetch", vi.fn()
+      .mockImplementationOnce(() => new Promise<Response>((resolve) => { resolveFirst = resolve; }))
+      .mockResolvedValueOnce(new Response("Second source", { status: 200 })));
+    render(<SourceDrawer sessionKey="s-1" sources={[source, { ...source, key: "s-1:events", label: "Events" }]} />);
+    await userEvent.click(screen.getByRole("button", { name: source.label }));
+    expect(screen.getByRole("status")).toHaveTextContent("Loading source");
+    await userEvent.click(screen.getByRole("button", { name: "Events" }));
+    expect(await screen.findByText("Second source")).toBeVisible();
+    resolveFirst(new Response("Late first source", { status: 200 }));
+    await waitFor(() => expect(screen.getByText("Second source")).toBeVisible());
+    expect(screen.queryByText("Late first source")).toBeNull();
+  });
 });

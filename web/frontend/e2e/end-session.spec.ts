@@ -1,3 +1,4 @@
+import { sessionActions } from "./helpers";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { expect, test } from "@playwright/test";
@@ -21,7 +22,7 @@ const endDirectly = (name: string) => fixtureCli(...endArgs(name));
 const open = async (page: import("@playwright/test").Page) => {
   await page.goto("/");
   await page.getByRole("button", { name: /^forge-e2e/ }).click();
-  await page.getByRole("button", { name: "End session", exact: true }).click();
+  await (await sessionActions(page)).getByRole("button", { name: "End session", exact: true }).click();
 };
 
 test("End: confirmation shows populated facts and names what will be lost, then the receipt", async ({ page }) => {
@@ -58,9 +59,9 @@ test("End: Keep session and Escape both cancel without ending, and Keep session 
 
   await page.getByRole("button", { name: "Keep session" }).click();
   await expect(group).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "End session", exact: true })).toHaveAttribute("aria-expanded", "false");
+  await expect(page.getByRole("button", { name: "Session actions" })).toBeFocused();
 
-  await page.getByRole("button", { name: "End session", exact: true }).click();
+  await (await sessionActions(page)).getByRole("button", { name: "End session", exact: true }).click();
   await expect(confirm).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(group).toHaveCount(0);

@@ -261,6 +261,33 @@ function pane(detail: SessionDetailView, client = new QueryClient({ defaultOptio
   return <QueryClientProvider client={client}><SessionDetail detail={detail} {...props} {...extra} /></QueryClientProvider>;
 }
 
+it("focuses Actions for a new Details outcome and respects closing it", () => {
+  const detail = makeDetail("a");
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const onDetailsOpen = vi.fn();
+  const requestId = "details-resolve-focus";
+  const resolved = { action: "resolve", requestId, receipt: makeReceipt({ action: "resolve", request_id: requestId, summary: "Resolved." }) };
+  const { rerender } = render(pane(detail, client, { onDetailsOpen }));
+  expect(screen.queryByRole("region", { name: "Details" })).not.toBeInTheDocument();
+
+  rerender(pane(detail, client, { onDetailsOpen, outcome: resolved }));
+  const actions = screen.getByRole("region", { name: "Actions" });
+  expect(actions).toHaveFocus();
+  expect(actions).toHaveTextContent("Resolved.");
+
+  fireEvent.click(screen.getByRole("button", { name: "Thread" }));
+  rerender(pane(detail, client, { onDetailsOpen, outcome: { ...resolved } }));
+  expect(screen.queryByRole("region", { name: "Details" })).not.toBeInTheDocument();
+  expect(onDetailsOpen).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole("button", { name: "Details" }));
+  expect(screen.getByRole("region", { name: "Actions" })).not.toHaveFocus();
+
+  const failed = { action: "ack", requestId: "details-ack-focus", error: "Acknowledgement failed." };
+  rerender(pane(detail, client, { onDetailsOpen, outcome: failed }));
+  expect(screen.getByRole("region", { name: "Actions" })).toHaveFocus();
+  expect(screen.getByRole("alert")).toHaveTextContent("Acknowledgement failed.");
+});
+
 describe("Session pane layout (command-center-activity-banner)", () => {
   it("orders header, banner, a collapsed Context used, the conversation and the composer, with the banner outside the transcript", async () => {
     const { container } = render(pane(makeDetail("a", { pane_context: PANES })));

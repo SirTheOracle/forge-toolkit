@@ -136,6 +136,7 @@ export function ContextDisclosure({ panes, open, onOpenChange }: {
 export default function SessionDetail(props: Props) {
   const { detail, outcome } = props;
   const [open, setOpen] = useState(false);
+  const [actionsOutcomeId, setActionsOutcomeId] = useState<string | null>(null);
   const [ownContext, setOwnContext] = useState(false);
   const contextOpen = props.contextOpen ?? ownContext;
   const panes = detail.pane_context ?? [];
@@ -200,16 +201,17 @@ export default function SessionDetail(props: Props) {
   const toggle = (next: boolean) => {
     setOpen(next);
     if (next) props.onDetailsOpen?.();
+    else setActionsOutcomeId(null);
   };
 
-  // A park/resolve/ack outcome opens Details ONCE per request id (survives reload), so the owner
-  // sees it; closing it again is respected for that same outcome.
+  // Bring each new park, resolve or acknowledgement outcome into view once per request.
   useEffect(() => {
     if (!outcome || !inDetails || !(outcome.receipt || outcome.error || outcome.recovery)) return;
     let seen: string[] = [];
     try { seen = JSON.parse(window.sessionStorage.getItem(OPENED) || "[]"); } catch { seen = []; }
     if (seen.includes(outcome.requestId)) return;
     window.sessionStorage.setItem(OPENED, JSON.stringify([...seen, outcome.requestId].slice(-50)));
+    setActionsOutcomeId(outcome.requestId);
     toggle(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [outcome, inDetails]);
@@ -323,7 +325,7 @@ export default function SessionDetail(props: Props) {
       {open && (
         <SessionDetailsPanel detail={detail} mutationsEnabled={props.mutationsEnabled} onAction={props.onAction}
           busy={props.busy} receipt={null} problem={null} drafts={drafts} onInsertResume={insertResume}
-          outcome={outcome && inDetails ? <OutcomeView outcome={outcome} /> : null} />
+          actionsOutcomeId={actionsOutcomeId} outcome={outcome && inDetails ? <OutcomeView outcome={outcome} /> : null} />
       )}
       <footer className="composer-dock">
         {!open && <QuestionTray detail={detail} onAnswer={chooseAndFocus} onDismiss={props.onAction}
