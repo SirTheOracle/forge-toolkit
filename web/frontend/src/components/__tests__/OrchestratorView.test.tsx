@@ -80,7 +80,7 @@ const openItems = (d: SessionDetailView, extra: Partial<Parameters<typeof OpenIt
 
 beforeEach(() => { vi.resetAllMocks(); window.sessionStorage.clear(); });
 
-const banner = (d: SessionDetailView) => render(<ActivityBanner detail={d} />);
+const banner = (d: SessionDetailView) => render(<ActivityBanner detail={d} open />);
 const q = (container: HTMLElement, selector: string) => container.querySelector(selector) as HTMLElement;
 
 // command-center-activity-banner: the former StageLine/SummaryStrip cases, run against the adapted
@@ -191,7 +191,7 @@ describe("ActivityBanner (the StageLine rules)", () => {
       live: { ...orch().summary.live, state: "waiting_owner",
               line: "Waiting for your reply · 1 background task still running." } }) });
     const { container } = banner(d);
-    expect(q(container, ".activity-state")).toHaveTextContent(/^Waiting for you$/);
+    expect(q(container, ".activity-label")).toHaveTextContent(/^Waiting for you$/);
     expect(q(container, ".activity-now")).toHaveTextContent(/^1 background task still running$/);
   });
 
@@ -203,7 +203,7 @@ describe("ActivityBanner (the StageLine rules)", () => {
       evidence: "legacy", progress: { phase: "running", text: "coding is running for alpha on claude-sonnet · started 3m ago (context file)",
         slug: "alpha", stage: "coding", worker: "claude-sonnet", started_at: null, source_at: null, fresh: false } }, { collection: "stale" }) });
     const { container } = banner(d);
-    expect(q(container, ".activity-state")).toHaveTextContent(/^Last known · Queuedcoding$/);
+    expect(q(container, ".activity-label")).toHaveTextContent(/^Last known · Queued$/);
     expect(q(container, ".activity-pending")).toHaveTextContent("coding");
     expect(q(container, ".activity-now")).toHaveTextContent(
       /^A message is waiting to be picked up · coding is running for alpha on claude-sonnet · started 3m ago · not recently confirmed$/);
@@ -333,7 +333,7 @@ describe("ActivityBanner: current status, completion and owner attention", () =>
     expect(needs).toHaveTextContent("Answer in the terminal: Pick?");
     expect(needs).toHaveTextContent("+1 more");
     expect(needs.querySelector(".activity-route")).toBeNull();                   // the line already says where
-    expect(screen.queryByRole("button")).toBeNull();                             // no answer control in the banner
+    expect(q(container, ".activity-detail").querySelector("button")).toBeNull();
   });
 
   it("a conversational question points to the conversation and a Forge ask to the question tray", () => {
@@ -409,6 +409,24 @@ describe("ActivityBanner: current status, completion and owner attention", () =>
     expect(q(container, ".activity-now")).toHaveTextContent(long);
   });
 
+  it("discloses evidence on request while the same live region stays mounted", () => {
+    const onOpenChange = vi.fn();
+    const d = detail({ stage: verified, orchestrator: orch({ state: "queued", queued_count: 1 }) });
+    const ui = render(<ActivityBanner detail={d} onOpenChange={onOpenChange} />);
+    const status = screen.getByRole("status");
+    const toggle = screen.getByRole("button", { name: /^Orchestrator activity · Queued/ });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByText("Last · verify")).toBeVisible();
+    expect(screen.getByText("1 message is waiting to be picked up")).not.toBeVisible();
+    fireEvent.click(toggle);
+    expect(onOpenChange).toHaveBeenCalledWith(true);
+    ui.rerender(<ActivityBanner detail={d} open onOpenChange={onOpenChange} />);
+    const panel = screen.getByRole("region", { name: "Orchestrator activity" });
+    expect(toggle).toHaveAttribute("aria-controls", panel.id);
+    expect(panel).toHaveTextContent("1 message is waiting to be picked up");
+    expect(screen.getByRole("status")).toBe(status);
+  });
+
   it("announces only the state and the owner obligation, so age-only polls stay quiet", () => {
     const view = (generated_at: string, line: string, awaiting_owner: AwaitingOwner[] = []) => detail({ generated_at,
       orchestrator: orch({ state: "working", awaiting_owner, live: { ...orch().summary.live, state: "working", line, kind: "tool",
@@ -417,7 +435,7 @@ describe("ActivityBanner: current status, completion and owner attention", () =>
     const status = screen.getByRole("status");
     expect(status).toHaveTextContent("Orchestrator Working. Needs you: No action needed.");
     ui.rerender(<ActivityBanner detail={view("2026-09-14T10:09:10Z", "Running a command: b")} />);
-    expect(screen.getByText(/Running a command: b · 9m$/)).toBeInTheDocument();
+    expect(q(ui.container, ".activity-preview")).toHaveTextContent("Running a command: b · 9m");
     expect(status).toHaveTextContent("Orchestrator Working. Needs you: No action needed.");   // unchanged
     const question: AwaitingOwner = { ...terminal(), kind: "message", pane_label: null, text: "May be waiting.", question: "Which table?" };
     ui.rerender(<ActivityBanner detail={view("2026-09-14T10:09:12Z", "Running a command: b", [question])} />);
@@ -682,7 +700,7 @@ describe("Live activity and interim messages", () => {
         since: "2026-09-14T10:00:00Z", kind: state === "waiting_work" ? "worker_stage" : "tool",
         unknown_reason } });
       const ui = render(<ActivityBanner detail={detail({ orchestrator: view, generated_at: "2026-09-14T10:00:40Z" })} />);
-      expect(screen.getByText(new RegExp(`${line} · 40s`))).toBeInTheDocument();
+      expect(q(ui.container, ".activity-now")).toHaveTextContent(`${line} · 40s`);
       ui.unmount();
     }
   });
@@ -754,11 +772,13 @@ describe("SessionDetail layout", () => {
     expect(screen.getByRole("button", { name: "Pause pipeline" })).toHaveAttribute("title",
       "Asks the orchestrator to pause after the current stage. The session stays open.");
     expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();               // on the selected inbox row instead
+    fireEvent.click(screen.getByRole("button", { name: "Session actions" }));
     expect(screen.getByRole("button", { name: "Clear context" })).toBeInTheDocument();
+    fireEvent.keyDown(screen.getByRole("button", { name: "Clear context" }), { key: "Escape" });
     const toggle = screen.getByRole("button", { name: "Details" });
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(toggle);
-    expect(screen.getByText("Stage facts")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Stage facts" })).toBeInTheDocument();
     expect(screen.getByText("Source excerpt")).toBeInTheDocument();
     expect(screen.getByLabelText("message")).toBeInTheDocument();          // the composer stays
   });
@@ -800,9 +820,9 @@ describe("SessionDetail layout", () => {
   it("opens Details ONCE per park/resolve/ack outcome and shows it there", () => {
     const outcome = { action: "ack", requestId: "req-9", receipt: receipt("ack", "req-9") };
     const ui = wrap(<SessionDetail {...base} detail={detail()} outcome={outcome} />);
-    expect(screen.getByRole("button", { name: "Details" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "Thread" })).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByRole("region", { name: "Details" })).toHaveTextContent("ack outcome");
-    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    fireEvent.click(screen.getByRole("button", { name: "Thread" }));
     ui.rerender(<QueryClientProvider client={new QueryClient()}><SessionDetail {...base} detail={{ ...detail(), revision: 2 }} outcome={outcome} /></QueryClientProvider>);
     expect(screen.getByRole("button", { name: "Details" })).toHaveAttribute("aria-expanded", "false");
     ui.unmount();                                   // a session switch or reload remounts the pane
@@ -826,7 +846,7 @@ describe("SessionDetail layout", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Show earlier messages" }));
     expect(await screen.findByText("oldest")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Details" }));
-    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    fireEvent.click(screen.getByRole("button", { name: "Thread" }));
     expect(screen.getByText("oldest")).toBeVisible();
     expect(api.getTranscript).toHaveBeenCalledTimes(2);
   });

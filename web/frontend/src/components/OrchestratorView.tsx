@@ -31,63 +31,76 @@ function ThinkingDots() {
   return <span className="thinking-dots" aria-hidden="true"><i /><i /><i /></span>;
 }
 
-/** The approved Status banner (command-center-activity-banner): what the orchestrator is doing
- * now, then a ruled footer with Last completed and Needs you. It sits above the transcript and
- * never creates transcript rows; the full questions stay in the transcript and question tray. */
-export function ActivityBanner({ detail, now }: { detail: SessionDetailView; now?: string }) {
+/** The compact activity line and its full readout share one set of signals. */
+export function ActivityBanner({ detail, now, open = false, onOpenChange }: {
+  detail: SessionDetailView; now?: string; open?: boolean; onOpenChange?: (open: boolean) => void;
+}) {
   const id = useId();
-  // `now` is the fleet poll clock; activitySignals compares against the later of it and the
-  // detail's own generated_at. The transcript (MessageItem) keeps detail.generated_at (C8).
   const a = activitySignals(detail, detail.orchestrator ? [] : boardTerminal(detail), now ?? null);
   const owed = a.needs.kind === "terminal" || a.needs.kind === "ask" || a.needs.kind === "message";
   const evidence = [...a.evidence, ...(a.observed ? [a.observed] : [])];
+  const nowLine = a.activity.map((part, index) => (
+    <Fragment key={part.key}>{index > 0 && " · "}<span title={part.title}>{part.text}</span></Fragment>
+  ));
   return (
-    <section className={`activity-banner activity-${a.tone}`} aria-labelledby={id} data-state={a.state}
-      data-stale={a.stale || undefined} data-thinking={a.thinking || undefined}>
-      <div className="activity-head">
+    <>
+      <button type="button" className={`activity-banner readout-toggle activity-${a.tone}`}
+        aria-label={`Orchestrator activity · ${a.label}${a.thinkingFor ? ` · ${a.thinkingFor}` : ""}`}
+        aria-controls={id} aria-expanded={open} onClick={() => onOpenChange?.(!open)}
+        data-state={a.state} data-stale={a.stale || undefined} data-thinking={a.thinking || undefined}>
         <span className="activity-orb">
           {a.thinking ? <ThinkingDots /> : <Icon name={a.stale ? "clock-3" : STATE_ICON[a.state]} />}
         </span>
-        <div className="activity-main">
-          <h4 className="activity-title" id={id}>Orchestrator activity</h4>
-          <p className="activity-state">
-            <strong className="activity-label">{a.label}</strong>
-            {a.pendingStage && <span className="activity-pending">{a.pendingStage}</span>}
+        <strong className="activity-label">{a.label}</strong>
+        {a.thinkingFor && <span className="activity-duration">· {a.thinkingFor}</span>}
+        {!open && !a.thinking && (a.state === "working" || a.state === "waiting_work")
+          && <span className="activity-preview">{nowLine}</span>}
+        <Icon name="chevron-down" className="readout-chevron" />
+      </button>
+      {a.completed.stage && (
+        <span className="activity-recent" data-complete={!a.completed.outcome || undefined}>
+          <Icon name={a.completed.outcome ? "minus" : "circle-check"} />
+          <span>Last · {a.completed.text}</span>
+        </span>
+      )}
+      {owed && (
+        <span className="activity-owed">
+          {a.needs.kind === "terminal" ? "Terminal input" : "Needs you"}{a.needs.more > 0 && ` · +${a.needs.more}`}
+        </span>
+      )}
+      <section className={`activity-detail readout-panel activity-${a.tone}`} id={id}
+        aria-label="Orchestrator activity" hidden={!open} tabIndex={open ? 0 : undefined}>
+        <h4 className="activity-title">Orchestrator activity</h4>
+        {a.pendingStage && <p className="activity-pending">{a.pendingStage}</p>}
+        <p className="activity-now">{nowLine}</p>
+        {evidence.length > 0 && (
+          <p className={a.stale ? "activity-evidence activity-stale" : "activity-evidence"}>
+            {a.stale && <Icon name="clock-3" />}<span>{evidence.join(" · ")}</span>
           </p>
-          <p className="activity-now">
-            {a.activity.map((part, index) => (
-              <Fragment key={part.key}>{index > 0 && " · "}<span title={part.title}>{part.text}</span></Fragment>
-            ))}
-          </p>
-          {evidence.length > 0 && (
-            <p className={a.stale ? "activity-evidence activity-stale" : "activity-evidence"}>
-              {a.stale && <Icon name="clock-3" />}<span>{evidence.join(" · ")}</span>
-            </p>
-          )}
-        </div>
-      </div>
-      <div className="activity-foot">
-        <div className={a.completed.stage && !a.completed.outcome ? "activity-aux activity-completed is-complete" : "activity-aux activity-completed"}>
-          <Icon name={a.completed.stage ? "circle-check" : "minus"} />
-          <div>
-            <p className="activity-aux-label">Last completed</p>
-            <p className="activity-aux-value">{a.completed.text}</p>
+        )}
+        <div className="activity-foot">
+          <div className={a.completed.stage && !a.completed.outcome ? "activity-aux activity-completed is-complete" : "activity-aux activity-completed"}>
+            <Icon name={a.completed.stage ? "circle-check" : "minus"} />
+            <div>
+              <p className="activity-aux-label">Last completed</p>
+              <p className="activity-aux-value">{a.completed.text}</p>
+            </div>
+          </div>
+          <div className={owed ? "activity-aux activity-needs is-needed" : "activity-aux activity-needs"}>
+            <Icon name={!owed ? "minus" : a.needs.kind === "terminal" ? "terminal" : "message-square"} />
+            <div>
+              <p className="activity-aux-label">Needs you</p>
+              <p className="activity-aux-value">
+                {owed && a.needs.lastKnown ? "Last known: " : ""}{a.needs.text}
+                {a.needs.more > 0 && <span className="activity-more"> +{a.needs.more} more</span>}
+              </p>
+              {a.needs.route && <p className="activity-route">{a.needs.route}</p>}
+            </div>
           </div>
         </div>
-        <div className={owed ? "activity-aux activity-needs is-needed" : "activity-aux activity-needs"}>
-          <Icon name={!owed ? "minus" : a.needs.kind === "terminal" ? "terminal" : "message-square"} />
-          <div>
-            <p className="activity-aux-label">Needs you</p>
-            <p className="activity-aux-value">
-              {owed && a.needs.lastKnown ? "Last known: " : ""}{a.needs.text}
-              {a.needs.more > 0 && <span className="activity-more"> +{a.needs.more} more</span>}
-            </p>
-            {a.needs.route && <p className="activity-route">{a.needs.route}</p>}
-          </div>
-        </div>
-      </div>
+      </section>
       <p className="fi-sr-only" role="status" aria-atomic="true">{announcement(a)}</p>
-    </section>
+    </>
   );
 }
 

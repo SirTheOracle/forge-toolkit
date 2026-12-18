@@ -20,7 +20,7 @@ beforeEach(()=>{vi.resetAllMocks();localStorage.clear();sessionStorage.clear();v
 it("first press is preview-only and confirm sends only the token",async()=>{
  vi.mocked(api.postEndPreview).mockResolvedValue(preview("a".repeat(32)) as never);vi.mocked(api.postAction).mockResolvedValue(queued("11111111-1111-4111-a111-111111111111") as never);
  vi.mocked(api.getOperation).mockResolvedValue({...queued("11111111-1111-4111-a111-111111111111"),state:"exited",rc:0,components:{...queued("x").components,end_result:"ended"}} as never);
- mount();fireEvent.click(await screen.findByRole("button",{name:/^a · /}));fireEvent.click(await screen.findByRole("button",{name:"End session"}));
+ mount();fireEvent.click(await screen.findByRole("button",{name:/^a · /}));fireEvent.click(await screen.findByRole("button",{name:"Session actions"}));fireEvent.click(screen.getByRole("button",{name:"End session"}));
  await screen.findByRole("button",{name:"End session a"});expect(api.postEndPreview).toHaveBeenCalledWith("a");expect(api.postAction).not.toHaveBeenCalled();
  fireEvent.click(screen.getByRole("button",{name:"End session a"}));await waitFor(()=>expect(api.postAction).toHaveBeenCalledTimes(1));
  const body=vi.mocked(api.postAction).mock.calls[0]![2];expect(body.preview_token).toBe("a".repeat(32));expect(body).not.toHaveProperty("name");expect(body).not.toHaveProperty("root");expect(body).not.toHaveProperty("session_id");
@@ -28,9 +28,48 @@ it("first press is preview-only and confirm sends only the token",async()=>{
 it("stale receipt reopens in place and requires a second press",async()=>{
  vi.mocked(api.postEndPreview).mockResolvedValue(preview("a".repeat(32)) as never);vi.mocked(api.postAction).mockResolvedValue(queued("11111111-1111-4111-a111-111111111111") as never);
  vi.mocked(api.getOperation).mockResolvedValue({...queued("11111111-1111-4111-a111-111111111111"),state:"refused",components:{...queued("x").components,refusal_code:"preview_stale",end_preview:preview("b".repeat(32),"changed")}} as never);
- mount();fireEvent.click(await screen.findByRole("button",{name:/^a · /}));fireEvent.click(await screen.findByRole("button",{name:"End session"}));fireEvent.click(await screen.findByRole("button",{name:"End session a"}));
+ mount();fireEvent.click(await screen.findByRole("button",{name:/^a · /}));fireEvent.click(await screen.findByRole("button",{name:"Session actions"}));fireEvent.click(screen.getByRole("button",{name:"End session"}));fireEvent.click(await screen.findByRole("button",{name:"End session a"}));
  await screen.findByText(/facts changed/i);expect(api.postAction).toHaveBeenCalledTimes(1);fireEvent.click(screen.getByRole("button",{name:"End session a"}));
  await waitFor(()=>expect(api.postAction).toHaveBeenCalledTimes(2));expect(vi.mocked(api.postAction).mock.calls[1]![2].preview_token).toBe("b".repeat(32));
+});
+it("selects the next live session when a reconciled End confirms tmux closed", async () => {
+ const running = { ...fleet(), sessions: [makeCard("a"), makeCard("b")] };
+ vi.mocked(api.getFleet).mockResolvedValue(running);
+ vi.mocked(api.getSession).mockImplementation(async key => makeDetail(key, { revision: 1 }));
+ vi.mocked(api.postEndPreview).mockResolvedValue(preview("a".repeat(32)) as never);
+ vi.mocked(api.postAction).mockRejectedValueOnce(new TypeError("lost response"));
+ vi.mocked(api.postAction).mockImplementation(async (_owner, _action, body) => ({
+   ...queued(body.request_id),
+   state: "exited",
+   rc: 0,
+   duplicate: true,
+   components: {
+     ...queued(body.request_id).components,
+     end_result: "ended",
+     end_components: fullComponents({ tmux: { state: "done", detail: "closed" } }),
+   },
+ }) as never);
+
+ mount();
+ fireEvent.click(await screen.findByRole("button", { name: /^a · / }));
+ fireEvent.click(await screen.findByRole("button", { name: "Session actions" }));
+ fireEvent.click(screen.getByRole("button", { name: "End session" }));
+ fireEvent.click(await screen.findByRole("button", { name: "End session a" }));
+ await screen.findByRole("button", { name: "Reconcile same request" });
+
+ vi.mocked(api.getSession).mockImplementation(async key => {
+   if (key === "a") throw new api.ApiProblem(404, { code: "not_found", detail: "gone", revision: null, current_object_key: null });
+   return makeDetail(key, { revision: 2 });
+ });
+ vi.mocked(api.getFleet).mockResolvedValue({ ...running, revision: 2, sessions: [makeCard("b")] });
+ await waitFor(() => expect(screen.queryByRole("button", { name: /^a · / })).not.toBeInTheDocument(), { timeout: 3000 });
+ expect(localStorage.getItem("forge-web.selection")).toBe("a");
+
+ fireEvent.click(screen.getByRole("button", { name: "Reconcile same request" }));
+ await screen.findByRole("heading", { name: "b" });
+ expect(localStorage.getItem("forge-web.selection")).toBe("b");
+ expect(api.postAction).toHaveBeenCalledTimes(2);
+ expect(vi.mocked(api.postAction).mock.calls[1]).toEqual(vi.mocked(api.postAction).mock.calls[0]);
 });
 it("durable notice survives selection loss and Finish uses the persisted intent endpoint",async()=>{
  const f=fleet();f.sessions=[];f.ended=[{end_id:"e1",end_key:"o-11111111",name:"gone",root:"/r",finished_at:null,result:"partial",

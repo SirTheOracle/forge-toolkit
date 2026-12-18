@@ -26,19 +26,48 @@ function mount(onAction = vi.fn()) {
 describe("Clear context", () => {
   it("asks once before sending, and sends the clear action only after confirming", () => {
     const onAction = mount();
+    fireEvent.click(screen.getByRole("button", { name: "Session actions" }));
     fireEvent.click(screen.getByRole("button", { name: "Clear context" }));
     expect(onAction).not.toHaveBeenCalled();
     expect(screen.getByText("The orchestrator will forget this conversation.")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Clear it" }));
     expect(onAction).toHaveBeenCalledWith("clear", { control: "clear" });
-    expect(screen.getByRole("button", { name: "Clear context" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Session actions" })).toHaveFocus();
   });
 
   it("sends nothing when the owner keeps the context", () => {
     const onAction = mount();
+    fireEvent.click(screen.getByRole("button", { name: "Session actions" }));
     fireEvent.click(screen.getByRole("button", { name: "Clear context" }));
     fireEvent.click(screen.getByRole("button", { name: "Keep it" }));
     expect(onAction).not.toHaveBeenCalled();
+  });
+});
+
+describe("Session actions", () => {
+  it("posts Stop once for the active pane and restores focus on Escape", () => {
+    const onAction = mount();
+    const trigger = screen.getByRole("button", { name: "Session actions" });
+    fireEvent.click(trigger);
+    const stop = screen.getByRole("button", { name: "Stop pipeline" });
+    stop.focus();
+    fireEvent.keyDown(stop, { key: "Escape" });
+    expect(trigger).toHaveFocus();
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    expect(onAction).not.toHaveBeenCalled();
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole("button", { name: "Stop pipeline" }));
+    expect(onAction).toHaveBeenCalledExactlyOnceWith("stop", { control: "stop" });
+  });
+
+  it("keeps read-only actions disabled and dismisses the menu on an outside pointer", () => {
+    render(pane(makeDetail("a"), undefined, { mutationsEnabled: false }));
+    const trigger = screen.getByRole("button", { name: "Session actions" });
+    fireEvent.click(trigger);
+    expect(screen.getByRole("button", { name: "Stop pipeline" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Clear context" })).toBeDisabled();
+    fireEvent.pointerDown(screen.getByRole("textbox", { name: "message" }));
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
   });
 });
 
@@ -137,10 +166,11 @@ const PANES: PaneContext[] = [
 describe("ContextDisclosure (C7)", () => {
   it("is collapsed by default, names the orchestrator's reading, and keeps the meters behind it", () => {
     const { container } = render(<ContextDisclosure panes={PANES} open={false} onOpenChange={vi.fn()} />);
-    const details = container.querySelector("details.context-disclosure")!;
-    expect(details).not.toHaveAttribute("open");
-    expect(screen.getByText("Context used").closest("summary")).not.toBeNull();
-    expect(screen.getByText("Orchestrator · 17%")).toBeInTheDocument();
+    const details = container.querySelector(".context-disclosure")!;
+    const button = screen.getByRole("button", { name: "Context used · 17%" });
+    expect(details).toHaveAttribute("hidden");
+    expect(button).toHaveAttribute("aria-expanded", "false");
+    expect(button).toHaveAttribute("aria-controls", details.id);
     expect(screen.getByLabelText("Context used per pane")).not.toBeVisible();
   });
 
@@ -153,18 +183,17 @@ describe("ContextDisclosure (C7)", () => {
     expect(screen.getByTitle("codex-b: context usage could not be read from this pane")).toHaveTextContent("–");
   });
 
-  it("uses an unavailable label for an unreadable orchestrator, and no line without a pane-0 reading", () => {
+  it("uses an unavailable label for an unreadable orchestrator, including when pane 0 is absent", () => {
     const unread = render(<ContextDisclosure panes={[{ ...PANES[0]!, used_pct: null, tokens: null }]} open={false} onOpenChange={vi.fn()} />);
-    expect(screen.getByText("Orchestrator · unavailable")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Context used · Unavailable" })).toBeInTheDocument();
     unread.unmount();
-    const { container } = render(<ContextDisclosure panes={PANES.slice(1)} open={false} onOpenChange={vi.fn()} />);
-    expect(container.querySelector(".context-line")).toBeNull();
-    expect(screen.getByText("Context used")).toBeInTheDocument();
+    render(<ContextDisclosure panes={PANES.slice(1)} open={false} onOpenChange={vi.fn()} />);
+    expect(screen.getByRole("button", { name: "Context used · Unavailable" })).toBeInTheDocument();
   });
 
   it("measured zero for the orchestrator stays 0%", () => {
-    render(<ContextDisclosure panes={[{ ...PANES[0]!, used_pct: 0 }]} open={false} onOpenChange={vi.fn()} />);
-    expect(screen.getByText("Orchestrator · 0%")).toBeInTheDocument();
+    render(<ContextDisclosure panes={[PANES[1]!, { ...PANES[0]!, used_pct: 0 }]} open={false} onOpenChange={vi.fn()} />);
+    expect(screen.getByRole("button", { name: "Context used · 0%" })).toBeInTheDocument();
   });
 
   it("is absent when the session has no pane readings", () => {
@@ -175,7 +204,7 @@ describe("ContextDisclosure (C7)", () => {
   it("reports a pointer toggle to its owner", async () => {
     const onOpenChange = vi.fn();
     render(<ContextDisclosure panes={PANES} open={false} onOpenChange={onOpenChange} />);
-    fireEvent.click(screen.getByText("Context used"));
+    fireEvent.click(screen.getByRole("button", { name: /^Context used/ }));
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(true));
   });
 });
@@ -196,35 +225,43 @@ describe("Session pane layout (command-center-activity-banner)", () => {
       expect(order[i - 1]!.compareDocumentPosition(order[i]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     }
     expect(container.querySelector(".conversation")!.contains(order[1]!)).toBe(false);
-    expect(container.querySelector(".context-disclosure")).not.toHaveAttribute("open");
+    expect(container.querySelector(".context-disclosure")).toHaveAttribute("hidden");
     expect(container.querySelector(".summary-strip, .stage-line")).toBeNull();     // replaced, not duplicated
     await waitFor(() => expect(api.getTranscript).toHaveBeenCalled());
   });
 
   it("omits Context used when the session has no pane readings", () => {
     render(pane(makeDetail("a", { pane_context: [] })));
-    expect(screen.queryByText("Context used")).toBeNull();
-    expect(screen.getByRole("region", { name: "Orchestrator activity" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Context used/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /Orchestrator activity/i })).toBeInTheDocument();
+  });
+
+  it("opens activity without resetting the app's Context preference when pane data is absent", () => {
+    const onContextOpenChange = vi.fn();
+    render(pane(makeDetail("a", { pane_context: [] }), undefined, { contextOpen: true, onContextOpenChange }));
+    fireEvent.click(screen.getByRole("button", { name: /^Orchestrator activity/ }));
+    expect(screen.getByRole("region", { name: "Orchestrator activity" })).toBeVisible();
+    expect(onContextOpenChange).not.toHaveBeenCalled();
   });
 
   it("without an owner, keeps its own disclosure choice across a poll", async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const ui = render(pane(makeDetail("a", { pane_context: PANES }), client));
-    fireEvent.click(screen.getByText("Context used"));
-    await waitFor(() => expect(ui.container.querySelector(".context-disclosure")).toHaveAttribute("open"));
+    fireEvent.click(screen.getByRole("button", { name: /^Context used/ }));
+    await waitFor(() => expect(ui.container.querySelector(".context-disclosure")).not.toHaveAttribute("hidden"));
     ui.rerender(pane(makeDetail("a", { revision: 2, pane_context: PANES.map((p) => ({ ...p, used_pct: p.used_pct === null ? null : p.used_pct + 1 })) }), client));
-    expect(ui.container.querySelector(".context-disclosure")).toHaveAttribute("open");
-    expect(screen.getByText("Orchestrator · 18%")).toBeInTheDocument();
+    expect(ui.container.querySelector(".context-disclosure")).not.toHaveAttribute("hidden");
+    expect(screen.getByRole("button", { name: "Context used · 18%" })).toBeInTheDocument();
   });
 
   it("follows the owner's choice when App holds it (the keyed remount of a session switch)", async () => {
     const onContextOpenChange = vi.fn();
     const first = render(pane(makeDetail("a", { pane_context: PANES }), undefined, { contextOpen: true, onContextOpenChange }));
-    expect(first.container.querySelector(".context-disclosure")).toHaveAttribute("open");
+    expect(first.container.querySelector(".context-disclosure")).not.toHaveAttribute("hidden");
     first.unmount();
     const second = render(pane(makeDetail("b", { pane_context: PANES }), undefined, { contextOpen: true, onContextOpenChange }));
-    expect(second.container.querySelector(".context-disclosure")).toHaveAttribute("open");
-    fireEvent.click(screen.getByText("Context used"));
+    expect(second.container.querySelector(".context-disclosure")).not.toHaveAttribute("hidden");
+    fireEvent.click(screen.getByRole("button", { name: /^Context used/ }));
     await waitFor(() => expect(onContextOpenChange).toHaveBeenCalledWith(false));
   });
 
@@ -245,7 +282,7 @@ describe("Session pane layout (command-center-activity-banner)", () => {
     box.dispatchEvent(new Event("scroll"));
     ui.rerender(pane({ ...before, revision: 2, orchestrator: orchestrator({ state: "working",
       live: { ...orchestrator().summary.live, state: "working", line: "Running a command: pytest -q", kind: "tool", observed_by: "hook" } }) }, client));
-    expect(screen.getByText("Running a command: pytest -q")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Orchestrator activity · Working/ })).toHaveTextContent("Running a command: pytest -q");
     expect(ui.container.querySelectorAll(".transcript-list > li")).toHaveLength(2);
     expect(api.getTranscript).toHaveBeenCalledTimes(1);
     expect(ui.container.querySelector(".conversation")).toBe(box);               // not remounted
@@ -257,7 +294,8 @@ describe("Session pane layout (command-center-activity-banner)", () => {
       live: { ...orchestrator().summary.live, state: "idle", line: "Idle · last turn complete.", observed_by: "hook",
         observed_at: "2026-12-04T11:49:00Z" } }, { collection: "stale" }) });
     render(pane(stale, undefined, { now: "2026-12-04T12:00:00Z" }));
-    expect(screen.getByRole("region", { name: "Orchestrator activity" })).toHaveTextContent("Last observed 11m ago");
+    fireEvent.click(screen.getByRole("button", { name: /Orchestrator activity/i }));
+    expect(screen.getByText(/Last observed 11m ago/)).toBeVisible();
   });
 
   it("acceptance 5: fresh and stale banners leave Transcript / Retained transcript and the exact note to the history data", async () => {
@@ -283,7 +321,7 @@ describe("Details keeps what the summary strip used to show", () => {
       orchestrator: orchestrator({ latest_update: { text: reply, occurred_at: null, age: "1m ago", text_state: "truncated",
         predates_open_turn: true, association: "proved", legacy: false } }) });
     const { container } = render(pane(d));
-    expect(screen.getByRole("region", { name: "Orchestrator activity" })).not.toHaveTextContent("bold");
+    expect(container.querySelector(".session-summary")).not.toHaveTextContent("bold");
     fireEvent.click(screen.getByRole("button", { name: "Details" }));
     const details = screen.getByRole("region", { name: "Details" });
     expect(details).toHaveTextContent("Build the banner");
@@ -320,7 +358,7 @@ describe("Initiative strip in the pane (cc-initiative-progress-bar S11)", () => 
       { endPanel: <div className="end-panel-probe">end</div> }));
     const summary = container.querySelector(".session-summary")!;
     const kids = Array.from(summary.children).map((el) => el.className.split(" ")[0]);
-    expect(kids.slice(0, 3)).toEqual(["end-panel-probe", "initiative-strip", "activity-banner"]);
+    expect(kids.slice(0, 3)).toEqual(["end-panel-probe", "initiative-area", "session-readouts"]);
     expect(container.querySelector(".session-view")!.children[1]).toBe(summary);       // still the second grid row
   });
 
@@ -334,10 +372,13 @@ describe("Initiative strip in the pane (cc-initiative-progress-bar S11)", () => 
     expect(container.querySelector(".initiative-meta")).toHaveTextContent("1 of 3 steps");
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     expect(onAction).toHaveBeenCalledWith("message", { text: "a reply" });
-    const disclosure = container.querySelector(".context-disclosure") as HTMLDetailsElement;
-    fireEvent.click(disclosure.querySelector("summary")!);
-    expect(container.querySelector(".context-meters")).not.toBeNull();
+    const activity = screen.getByRole("button", { name: /Orchestrator activity/i });
+    fireEvent.click(activity);
     expect(container.querySelector(".activity-pending")).toHaveTextContent("coding");
+    expect(activity).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(screen.getByRole("button", { name: /^Context used/ }));
+    expect(container.querySelector(".context-meters")).toBeVisible();
+    expect(activity).toHaveAttribute("aria-expanded", "false");
   });
 
   it("leaves the context meters exactly as they were with, without and with an unreadable initiative (outside C6)", () => {

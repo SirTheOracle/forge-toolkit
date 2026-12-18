@@ -441,7 +441,9 @@ export default function App() {
   const openManager = (entry: HTMLElement | null, open: ManagerOpen) => { managerEntry.current = entry; setManager(open); };
   const closeManager = () => {
     setManager(null);
-    (panels.projects ? projectsToggle.current : managerEntry.current)?.focus();
+    const entry = managerEntry.current;
+    if (entry?.isConnected && !entry.closest("[hidden]") && window.getComputedStyle(entry).display !== "none") entry.focus();
+    else projectsToggle.current?.focus();
   };
   const controlsEnabled = Boolean(snapshot && snapshot.mutations_enabled && snapshot.tmux_state === "ok");
   const projectsWritable = Boolean(snapshot && snapshot.mutations_enabled && snapshot.projects.state !== "unavailable");
@@ -555,7 +557,7 @@ export default function App() {
         <SessionDetail key={selected} detail={selectedDetail}
           mutationsEnabled={snapshot.mutations_enabled && snapshot.tmux_state === "ok"}
           projectName={members.get(selected)?.project.name ?? null}
-          onSaveAsProject={saveable ? () => openManager(document.activeElement as HTMLElement | null, { projectId: null,
+          onSaveAsProject={saveable ? (trigger) => openManager(trigger, { projectId: null,
             prefill: { name: saveable.suggested_name ?? "", directory: saveable.suggested_directory } }) : undefined}
           saveAsProjectDisabled={!projectsWritable}
           endOpen={endOpen} onEndOpen={() => { void openEnd(); }}
