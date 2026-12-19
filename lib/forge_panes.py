@@ -367,7 +367,7 @@ def cmd_ready(args):
             height = ((panes or {}).get(p["idx"]) or {}).get("height")
             short = ""
             if p["state"] == "unrecognised" and height is not None and height < MIN_PROMPT_ROWS:
-                short = " \u2014 pane is only %d rows tall, too short to show its prompt" % height
+                short = " - pane is only %d rows tall, too short to show its prompt" % height
             print("  pane %d %s (%s): %s%s" % (p["idx"], p["worker"], p["state"],
                                               lines[-1].strip() if lines else "(no screen text)", short))
             if p["relaunch"]:

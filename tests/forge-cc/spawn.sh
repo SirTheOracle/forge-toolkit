@@ -440,7 +440,7 @@ out=$(TMUX_LOG="$TMUX_LOG" BRIDGE_LOG="$BRIDGE_LOG" FORGE_TMUX_BIN="$RFAKE" FORG
       "$FORGE" panes-ready --session rdyshort --root "$R" --timeout 0 2>&1); rc=$?
 { [ "$rc" -eq 1 ] \
   && printf '%s\n' "$out" | grep -qx 'PANES-NOT-READY @rdyshort 1:claude-opus:unrecognised 2:claude-sonnet:unrecognised 3:codex-a:busy' \
-  && printf '%s\n' "$out" | grep -qx '  pane 1 claude-opus (unrecognised): last line of pane 1 — pane is only 6 rows tall, too short to show its prompt' \
+  && printf '%s\n' "$out" | grep -qx '  pane 1 claude-opus (unrecognised): last line of pane 1 - pane is only 6 rows tall, too short to show its prompt' \
   && printf '%s\n' "$out" | grep -qx '  pane 2 claude-sonnet (unrecognised): last line of pane 2' \
   && printf '%s\n' "$out" | grep -qx '  pane 3 codex-a (busy): last line of pane 3'; } \
   && ok "T-READY-SHORT 6-row unrecognised pane names its height; 17-row pane and a short busy pane do not; token line byte-identical" \

@@ -364,6 +364,60 @@ if command -v tmux >/dev/null 2>&1; then
   "$ZS/tmux" kill-server 2>/dev/null || true
 fi
 
+echo "── T-START-ATTACH-ARGV: an attaching start is sized by its terminal, as before; hooks are installed (headless-session-size g2) ──"
+TMLOG="$WORK/size-attach.log"; : > "$TMLOG"; : > "$RALOG"
+( cd "$DZ" && TMLOG="$TMLOG" PATH="$SHIM:$PATH" FORGE_START_ATTACH=1 FORGE_BRIDGE_BIN="$FB" FORGE_BIN="$RA" HOME="$WORK/h" bash "$START" --here sizeatt >/dev/null 2>&1 )
+{ grep -q '^new-session -d -s sizeatt -c ' "$TMLOG" && ! grep '^new-session' "$TMLOG" | grep -q -- ' -[xy] '; } \
+  && ok "T-START-ATTACH-ARGV attached-mode new-session carries no fixed size" || bad "T-START-ATTACH-ARGV: $(grep new-session "$TMLOG")"
+grep -qx 'layout-rebalance --install --session sizeatt' "$RALOG" \
+  && ok "T-START-ATTACH-ARGV plain start installs the layout re-balance hooks" || bad "T-START-ATTACH-ARGV hooks: $(cat "$RALOG")"
+TMLOG="$WORK/size-pop.log"; : > "$TMLOG"; : > "$RALOG"
+TMLOG="$TMLOG" PATH="$SHIM:$PATH" FAKE_HAS_RC=0 FAKE_PANES=1 FAKE_DISP="$POPROOT" FORGE_BIN="$RA" FORGE_BRIDGE_BIN="$FB" HOME="$WORK/h" bash "$START" --populate-existing sizepop >/dev/null 2>&1
+grep -qx 'layout-rebalance --install --session sizepop' "$RALOG" \
+  && ok "T-START-ATTACH-ARGV populate start installs the layout re-balance hooks" || bad "T-START-ATTACH-ARGV populate hooks: $(cat "$RALOG")"
+
+if command -v tmux >/dev/null 2>&1; then
+  echo "── T-START-REBALANCE-LIVE: a 200x60 headless session keeps its proportions when real terminals attach ──"
+  # Same private server and stubs as T-START-SIZE-LIVE. FORGE_BIN forwards layout-rebalance to
+  # this checkout's bin/forge (the hook then runs it from inside tmux) and stubs everything else.
+  ZF="$WORK/rebalance-forge"
+  printf '#!/bin/bash\n[ "$1" = layout-rebalance ] && exec "%s" "$@"\nexec "%s" "$@"\n' "$ROOT/bin/forge" "$RA" > "$ZF"; chmod +x "$ZF"
+  ZP="$WORK/ptyattach.py"
+  cat > "$ZP" <<'PY'
+import fcntl, os, pty, select, struct, sys, termios, time
+cols, rows = int(sys.argv[1]), int(sys.argv[2])
+pid, fd = pty.fork()
+if pid == 0:
+    fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+    os.execvp(sys.argv[3], sys.argv[3:])
+end = time.monotonic() + 2
+while time.monotonic() < end:
+    if select.select([fd], [], [], 0.1)[0]:
+        try:
+            os.read(fd, 65536)
+        except OSError:
+            break
+os.kill(pid, 9); os.waitpid(pid, 0)
+PY
+  DRB="$WORK/rebalancelive"; mkdir -p "$DRB"; git -C "$DRB" init -q
+  ( cd "$DRB" && env -u TMUX -u FORGE_DETACHED_COLS -u FORGE_DETACHED_ROWS HOME="$ZH" ZDOTDIR="$ZH" PATH="$ZS:$ZB:$PATH" \
+      FORGE_BRIDGE_BIN="$FB" FORGE_BIN="$ZF" FORGE_SPAWN_READY_TIMEOUT_S=0 bash "$START" --here --no-attach rebal >/dev/null 2>&1 )
+  # within 2 rows of 40/30/30 of the window height, every pane at least 5 rows
+  _rb_ok() { "$ZS/tmux" list-panes -t rebal:0 -F '#{pane_index} #{pane_height} #{window_height}' 2>/dev/null | awk '
+    function abs(v) { return v < 0 ? -v : v }
+    { n++; t = ($1 == 0) ? $3 * 0.4 : $3 * 0.3; if ($2 < 5 || abs($2 - t) > 2) bad = 1 }
+    END { exit !(n == 5 && !bad) }'; }
+  _rb_hts() { "$ZS/tmux" list-panes -t rebal:0 -F '#{pane_height}' 2>/dev/null | tr '\n' /; "$ZS/tmux" display-message -p -t rebal '#{window_width}x#{window_height}' 2>/dev/null; }
+  _rb_wait() { local i; for i in 1 2 3 4 5 6 7 8 9 10; do _rb_ok && return 0; sleep 0.3; done; return 1; }
+  python3 "$ZP" 80 24 "$ZS/tmux" attach-session -t rebal >/dev/null 2>&1
+  _rb_wait && ok "T-START-REBALANCE-LIVE 80x24 attach keeps 40/30/30, every pane >= 5 rows ($(_rb_hts))" \
+    || bad "T-START-REBALANCE-LIVE 80x24 attach: $(_rb_hts)"
+  python3 "$ZP" 190 74 "$ZS/tmux" attach-session -t rebal >/dev/null 2>&1
+  _rb_wait && ok "T-START-REBALANCE-LIVE a later 190x74 attach restores 40/30/30 ($(_rb_hts))" \
+    || bad "T-START-REBALANCE-LIVE 190x74 attach: $(_rb_hts)"
+  "$ZS/tmux" kill-server 2>/dev/null || true
+fi
+
 if command -v tmux >/dev/null 2>&1; then
   echo "── T-START-POP-TRAP-LIVE: real tmux, injected failure, session survives ──"
   DL="$WORK/livetrap"; mkdir -p "$DL/.dev"; git -C "$DL" init -q

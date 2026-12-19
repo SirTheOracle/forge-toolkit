@@ -319,14 +319,30 @@ if [ "$POPULATE" = 1 ]; then
     tmux set-environment -t "$SESSION" FORGE_WORKERS "$_workers"
 fi
 
+# Will this start attach to the calling terminal? (decided before new-session: see below)
+_forge_should_attach() {
+    [ "$POPULATE" = 0 ] || return 1
+    case "$FORGE_START_ATTACH" in
+        0|no|false)     return 1 ;;
+        1|yes|true|force) return 0 ;;
+        *)              { [ -t 0 ] && [ -t 1 ]; } || return 1 ;;
+    esac
+    return 0
+}
 # 5-pane split sequence (verified by Phase 2 Step 0 V6). Populate mode inherits
 # the existing detached 1-pane session (spawn created it with -c <root>); plain
 # mode creates it. Everything from the first split on is identical.
 if [ "$POPULATE" = 0 ]; then
-    # Stamp session env before any pane child launches; size it so every pane can show its prompt.
-    _cols="$(_detached_dim FORGE_DETACHED_COLS "$FORGE_DETACHED_COLS" 200 80 500)"
-    _rows="$(_detached_dim FORGE_DETACHED_ROWS "$FORGE_DETACHED_ROWS" 60 40 200)"
-    tmux new-session -d -s "$SESSION" -x "$_cols" -y "$_rows" -c "$DIR" \
+    # Stamp session env before any pane child launches. A start that attaches is sized by the
+    # terminal it attaches to, exactly as before; one that does not is given a working size so
+    # every pane can show its prompt.
+    _size=()
+    if ! _forge_should_attach; then
+        _cols="$(_detached_dim FORGE_DETACHED_COLS "$FORGE_DETACHED_COLS" 200 80 500)"
+        _rows="$(_detached_dim FORGE_DETACHED_ROWS "$FORGE_DETACHED_ROWS" 60 40 200)"
+        _size=(-x "$_cols" -y "$_rows")
+    fi
+    tmux new-session -d -s "$SESSION" ${_size[@]+"${_size[@]}"} -c "$DIR" \
         -e "TMUX_SESSION=$SESSION" -e "FORGE_ROOT=$DIR" -e "FORGE_WORKERS=$_workers"
 fi
 if ! _roster_receipt="$(tmux show-environment -t "$SESSION" FORGE_WORKERS 2>/dev/null)" \
@@ -351,6 +367,9 @@ tmux split-window -v -t "$SESSION:.0" -c "$DIR" -p 60; _maybe_fail 1   # 0 = top
 tmux split-window -h -t "$SESSION:.1" -c "$DIR" -p 50; _maybe_fail 2   # 1 = bottom-left, 2 = bottom-right
 tmux split-window -v -t "$SESSION:.1" -c "$DIR" -p 50; _maybe_fail 3   # 1 = L-top, 2 = L-bottom, right → 3
 tmux split-window -v -t "$SESSION:.3" -c "$DIR" -p 50; _maybe_fail 4   # 3 = R-top, 4 = R-bottom
+# Keep those proportions when a terminal of another size attaches or resizes (forge layout-rebalance).
+"$FORGE_BIN" layout-rebalance --install --session "$SESSION" \
+    || echo "WARN: could not install the layout re-balance hooks on '$SESSION'" >&2
 
 # Enable mouse
 tmux set -g mouse on
@@ -463,15 +482,6 @@ echo ""
 # attach. Both stdin AND stdout must be a terminal: that is what keeps every
 # scripted/CI caller — and every test that pipes this output — detached.
 # FORGE_START_ATTACH=1 overrides the tty test for callers that know better.
-_forge_should_attach() {
-    [ "$POPULATE" = 0 ] || return 1
-    case "$FORGE_START_ATTACH" in
-        0|no|false)     return 1 ;;
-        1|yes|true|force) return 0 ;;
-        *)              { [ -t 0 ] && [ -t 1 ]; } || return 1 ;;
-    esac
-    return 0
-}
 
 if _forge_should_attach; then
     if [ -n "${TMUX:-}" ]; then
