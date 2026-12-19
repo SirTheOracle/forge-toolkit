@@ -48,7 +48,7 @@ class Routes(unittest.TestCase):
 
     def test_build_and_fix_routes_are_host_independent(self):
         expected = {s: "claude-opus" for s in FIX}
-        for stage in ("fix-investigate-solo", "fix-plan-solo", "fix-scout"):
+        for stage in ("fix-investigate-solo", "fix-plan-solo", "fix-scout", "fix-plan-review"):
             expected[stage] = "codex-a"
         expected.update(dict(review="codex-a", incorporate="codex-a", implementation="codex-a",
                              **{"impl-review": "codex-a", "coding": "claude-sonnet", "qa": "claude-sonnet",

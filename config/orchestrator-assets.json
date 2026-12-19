@@ -2,7 +2,7 @@
   "schema": "forge-orchestrator-assets/1",
   "providers": {
     "claude": ["forge-orchestrator", "forge-coder", "forge-fix-runner", "fix-coder", "adversarial-proposal", "adversarial-lite", "adversarial-implementation", "adversarial-qa", "adversarial-verify", "docs-refresh", "proposal-reviewer", "command-center", "fix-reproducer", "adversarial-investigate", "adversarial-fix-plan", "fix-plan-reviewer", "adversarial-fix-qa"],
-    "codex": ["forge-orchestrator", "forge-coder", "fix-coder", "adversarial-proposal", "adversarial-lite", "adversarial-implementation", "adversarial-qa", "adversarial-verify", "docs-refresh", "proposal-reviewer"]
+    "codex": ["forge-orchestrator", "forge-coder", "fix-coder", "adversarial-proposal", "adversarial-lite", "adversarial-implementation", "adversarial-qa", "adversarial-verify", "docs-refresh", "proposal-reviewer", "fix-plan-reviewer"]
   },
   "required": ["skills/forge-orchestrator/SKILL.md", "skills/forge-orchestrator/references/claude.md", "skills/forge-orchestrator/references/codex.md", "codex-skills/forge-orchestrator/SKILL.md", "agents/forge-orchestrator.md", "commands/forge.md", "commands/forge-orchestrator.md", "commands/forge-status.md", "lib/forge_orchestrator.py", "lib/forge_assets.py", "lib/forge_routing.py"],
   "synthetic": ["_preamble", "_operator_constraints", "_qa_completion"],
@@ -26,7 +26,7 @@
     "fix-investigate-solo": {"skill": null, "providers": ["claude", "codex"], "artifacts": ["proposals/{slug}/diagnosis.md"]},
     "fix-plan": {"skill": "adversarial-fix-plan", "providers": ["claude"], "artifacts": ["proposals/{slug}/fix-plan.md"]},
     "fix-plan-solo": {"skill": null, "providers": ["claude", "codex"], "artifacts": ["proposals/{slug}/fix-plan.md"]},
-    "fix-plan-review": {"skill": "fix-plan-reviewer", "providers": ["claude"], "artifacts": ["proposals/{slug}/fix-review.md"]},
+    "fix-plan-review": {"skill": "fix-plan-reviewer", "providers": ["claude", "codex"], "artifacts": ["proposals/{slug}/fix-review.md"]},
     "fix-plan-revise": {"skill": "adversarial-fix-plan", "providers": ["claude"], "artifacts": ["proposals/{slug}/fix-plan.md"]},
     "fix-code-author": {"skill": "fix-coder", "providers": ["codex", "claude"], "artifacts": ["proposals/{slug}/author-report.md"]},
     "fix-code": {"skill": "fix-coder", "providers": ["claude", "codex"], "artifacts": ["proposals/{slug}/fix-coder-report.md", "proposals/{slug}/fix-diffs.md"]},
