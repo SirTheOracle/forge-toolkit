@@ -11,8 +11,8 @@ import RichText from "./RichText";
 import { sessionLinks } from "../links";
 import type { RichLinks } from "../links";
 import { findAskingMessage, isPaneZeroDialog, workerNotices } from "../session";
-import { activitySignals, announcement, THINKING_LABEL } from "../activity";
-import type { ActivityState } from "../activity";
+import { activitySignals, announcement, STATE_LABEL, THINKING_LABEL } from "../activity";
+import type { ActivityPart, ActivityState } from "../activity";
 import { relativeAge } from "../text";
 import { useStickToBottom } from "../hooks/useStickToBottom";
 
@@ -29,6 +29,18 @@ const STATE_ICON: Record<ActivityState, IconName> = {
 /** Three dots that pulse in turn: the orchestrator is thinking. Decorative; the label says so. */
 function ThinkingDots() {
   return <span className="thinking-dots" aria-hidden="true"><i /><i /><i /></span>;
+}
+
+/** Three still dots: real work (a tool, agent or worker-stage wait) is running. Never animates,
+ * so Working never reads like Thinking (see styles.css's Thinking comment). Decorative. */
+function WorkingDots() {
+  return <span className="working-dots" aria-hidden="true"><i /><i /><i /></span>;
+}
+
+/** The same activity text the banner shows, without its per-part title tooltips (not needed in
+ * the thread, where the row is already next to the message it followed). */
+function activityText(parts: ActivityPart[]): string {
+  return parts.map((part) => part.text).join(" · ");
 }
 
 /** The compact activity line and its full readout share one set of signals. */
@@ -346,12 +358,14 @@ export function TranscriptPanel({ detail, hidden = false, onAnswer, busy, outcom
   };
   const page = newest.data;
   const messages = merge(older, page?.messages ?? []);
-  // The thinking row sits after the last message, where the owner's own message just landed. It
-  // counts as a new last item so an owner at the bottom is kept at the bottom when it appears.
+  // The thinking/working row sits after the last message, where the owner's own message just
+  // landed. It counts as a new last item so an owner at the bottom is kept at the bottom when it
+  // appears.
   const signals = activitySignals(detail, [], now ?? null);
   const lastId = messages[messages.length - 1]?.message_id;
+  const liveRowKey = signals.thinking ? "thinking" : signals.workingRow ? "working" : null;
   useStickToBottom(scroller, messages[0]?.message_id,
-    signals.thinking && lastId !== undefined ? `${lastId}:thinking` : lastId, hidden);
+    liveRowKey && lastId !== undefined ? `${lastId}:${liveRowKey}` : lastId, hidden);
   // A conversational question is marked on the message that asked it (F6); else a trailing block.
   const { askingIds, matched } = useMemo(() => {
     const ids = new Set<string>();
@@ -386,6 +400,16 @@ export function TranscriptPanel({ detail, hidden = false, onAnswer, busy, outcom
             <p className="thinking-bubble">
               <ThinkingDots />
               <span>{THINKING_LABEL}{signals.thinkingFor ? ` · ${signals.thinkingFor}` : ""}</span>
+            </p>
+          </div>
+        )}
+        {signals.workingRow && (
+          <div className="working-row" data-thread-anchor="">
+            <p className="message-head"><span className="speaker">Orchestrator</span></p>
+            <p className="working-bubble">
+              <WorkingDots />
+              <strong>{STATE_LABEL.working}</strong>
+              <span>{activityText(signals.activity)}</span>
             </p>
           </div>
         )}

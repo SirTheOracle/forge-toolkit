@@ -82,6 +82,26 @@ test("a terminal turn reports Working, then its reply becomes the latest update"
   await expect(page.getByText("typed directly in pane 0")).toBeVisible({ timeout: 15_000 });
 });
 
+test("V1: a verified tool call shows an in-thread Working row that clears when the turn ends", async ({ page }) => {
+  await open(page);
+  fixtureCli("turn-start", "--name", "forge-e2e", "--text", "do the thing");
+  // A bare turn-start carries no hook event yet (F7): a hook event (here, an interim) is what
+  // actually produces the "model" / "hook" evidence Thinking needs.
+  fixtureCli("interim", "--name", "forge-e2e", "--text", "Considering");
+  await expect(page.locator(".thinking-row")).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator(".working-row")).toHaveCount(0);
+  // A verified tool call (hook-observed, not the model turn itself) replaces the Thinking row with
+  // the mockup's compact in-thread Working row, carrying the live activity text.
+  fixtureCli("tool-start", "--name", "forge-e2e", "--summary", "pytest -q");
+  const workingRow = page.locator(".working-row");
+  await expect(workingRow).toBeVisible({ timeout: 15_000 });
+  await expect(workingRow).toContainText("Working");
+  await expect(workingRow).toContainText("Running a command: pytest -q");
+  await expect(page.locator(".thinking-row")).toHaveCount(0);
+  fixtureCli("turn-complete", "--name", "forge-e2e", "--text", "done");
+  await expect(page.locator(".working-row")).toHaveCount(0, { timeout: 15_000 });
+});
+
 test("the trusted pane-0 dialog lists its two exact actions without generic approval", async ({ page }) => {
   await open(page);
   fixtureCli("perm", "--name", "forge-e2e", "--question", "Which branch should I use?", "--options", "main,release");

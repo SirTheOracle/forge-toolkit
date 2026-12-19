@@ -313,6 +313,16 @@ svg.lucide.fi-project-icon { color: var(--project, var(--muted)); }
 .thinking-bubble { display: inline-flex; align-self: flex-start; align-items: center; gap: 9px; padding: 7px 11px;
   border: 1px solid var(--accentLine); border-radius: 8px 8px 8px 2px; background: var(--accentBg);
   color: var(--accent); font-size: var(--fs-13); font-weight: 550; font-variant-numeric: tabular-nums; }
+/* Working's in-thread counterpart (V1): same pill, but its dots never pulse — Working stays
+ * still so it never reads like Thinking (see the comment above .thinking-dots). */
+.working-row { display: flex; flex-direction: column; gap: 6px; max-width: 86%; }
+.working-row p { margin: 0; }
+.working-bubble { display: inline-flex; align-self: flex-start; align-items: center; gap: 9px; padding: 7px 11px;
+  border: 1px solid var(--accentLine); border-radius: 8px 8px 8px 2px; background: var(--accentBg);
+  color: var(--text); font-size: var(--fs-13); }
+.working-bubble strong { color: var(--accent); font-weight: 620; }
+.working-dots { display: inline-flex; align-items: center; gap: 4px; }
+.working-dots i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; opacity: .55; }
 @media (prefers-reduced-motion: reduce) {
   .thinking-dots i { animation: none; opacity: .3; transform: none; }
   .thinking-dots i:nth-child(2) { opacity: .6; }
@@ -839,6 +849,8 @@ pre { font-size: var(--fs-12); white-space: pre-wrap; word-break: break-word; ba
 .conversation .rich-heading { font-size: 16px; }
 .conversation .thinking-row { flex-direction: row; align-items: center; gap: 9px; max-width: 100%; }
 .conversation .thinking-bubble { padding: 5px 9px; border: 0; font-size: var(--fs-12); }
+.conversation .working-row { flex-direction: row; align-items: center; gap: 9px; max-width: 100%; }
+.conversation .working-bubble { padding: 5px 9px; border: 0; font-size: var(--fs-12); }
 .conversation .open-items:empty { display: none; }
 @container detail (max-width: 680px) {
   .conversation { padding-inline: 15px; }

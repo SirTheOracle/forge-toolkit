@@ -158,6 +158,28 @@ describe("activitySignals and announcement", () => {
     expect(activitySignals(d).activity.map((p) => p.text)).toEqual(["running status unconfirmed", "not recently confirmed"]);
   });
 
+  it("V1: workingRow is a hook-verified non-model Working turn, mutually exclusive with thinking", () => {
+    const base = orchestrator().summary.live;
+    const thinking = activitySignals(makeDetail("a", { orchestrator: orchestrator({ state: "working",
+      live: { ...base, state: "working", line: "Thinking or writing", kind: "model", observed_by: "hook" } }) }));
+    expect(thinking).toMatchObject({ thinking: true, workingRow: false });
+    for (const kind of ["tool", "agent", "worker_stage", "background"] as const) {
+      const working = activitySignals(makeDetail("a", { orchestrator: orchestrator({ state: "working",
+        live: { ...base, state: "working", line: "Running a command: pytest -q", kind, observed_by: "hook" } }) }));
+      expect(working).toMatchObject({ thinking: false, workingRow: true });
+    }
+    // Generic/unverified evidence (no hook, or a retained view) is never a workingRow, same bar as thinking.
+    const unverified = activitySignals(makeDetail("a", { orchestrator: orchestrator({ state: "working",
+      live: { ...base, state: "working", line: "Working on your request.", kind: "tool", observed_by: "records" } }) }));
+    expect(unverified.workingRow).toBe(false);
+    const retained = activitySignals(makeDetail("a", { orchestrator: orchestrator({ state: "working",
+      live: { ...base, state: "working", line: "Running a command: pytest -q", kind: "tool", observed_by: "hook" } },
+      { collection: "stale" }) }));
+    expect(retained.workingRow).toBe(false);
+    // Not working at all (idle, waiting on the owner, …): no row either.
+    expect(activitySignals(makeDetail("a", { orchestrator: orchestrator({ state: "idle" }) })).workingRow).toBe(false);
+  });
+
   it("announces state and obligation with one closing mark", () => {
     const base = activitySignals(makeDetail("a", { orchestrator: orchestrator({ state: "idle" }) }));
     expect(announcement(base)).toBe("Orchestrator Idle. Needs you: No action needed.");

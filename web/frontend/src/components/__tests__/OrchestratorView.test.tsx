@@ -608,7 +608,7 @@ describe("TranscriptPanel", () => {
     expect(api.getTranscript).toHaveBeenCalledWith("s-1");
   });
 
-  it("shows a thinking row after the last message while the orchestrator thinks, and removes it when work starts", async () => {
+  it("shows a thinking row after the last message while the orchestrator thinks, and swaps it for a working row once a tool starts (V1)", async () => {
     vi.mocked(api.getTranscript).mockResolvedValue(pageOf([msg("a", "owner", "please do X", { delivery: "accepted" })]));
     const live = { ...orch().summary.live, state: "working" as const, line: "Thinking or writing",
       kind: "model" as const, observed_by: "hook" as const, since: "2026-09-14T10:00:00Z" };
@@ -622,10 +622,20 @@ describe("TranscriptPanel", () => {
     expect(row.querySelector(".thinking-dots")).toHaveAttribute("aria-hidden", "true");
     // the row follows the transcript list, so it sits under the owner's message
     expect(ui.container.querySelector(".transcript-list")!.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(ui.container.querySelector(".working-row")).toBeNull();
+    // V1: a verified tool call (kind "tool", still hook-observed) replaces Thinking with an
+    // in-thread Working row carrying the live activity text, mirroring the mockup's Working view.
     const working = detail({ generated_at: "2026-09-14T10:00:09Z", orchestrator: orch({ state: "working",
       activity: "Running a command: npm test", live: { ...live, kind: "tool", line: "Running a command: npm test" } }) });
     ui.rerender(<QueryClientProvider client={client}><TranscriptPanel detail={working} /></QueryClientProvider>);
     expect(ui.container.querySelector(".thinking-row")).toBeNull();
+    const workingRow = ui.container.querySelector(".working-row") as HTMLElement;
+    expect(workingRow).toHaveTextContent("OrchestratorWorkingRunning a command: npm test");
+    expect(workingRow.querySelector(".working-dots")).toHaveAttribute("aria-hidden", "true");
+    // the turn ends: the row is gone, same as Thinking's own transience
+    const idle = detail({ orchestrator: orch({ state: "idle", activity: "Idle · last turn complete." }) });
+    ui.rerender(<QueryClientProvider client={client}><TranscriptPanel detail={idle} /></QueryClientProvider>);
+    expect(ui.container.querySelector(".working-row")).toBeNull();
   });
 
   it("refetches only when transcript_revision changes", async () => {
