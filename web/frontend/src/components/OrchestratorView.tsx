@@ -405,7 +405,6 @@ export function TranscriptPanel({ detail, hidden = false, onAnswer, busy, outcom
         )}
         {signals.workingRow && (
           <div className="working-row" data-thread-anchor="">
-            <p className="message-head"><span className="speaker">Orchestrator</span></p>
             <p className="working-bubble">
               <WorkingDots />
               <strong>{STATE_LABEL.working}</strong>

@@ -630,7 +630,9 @@ describe("TranscriptPanel", () => {
     ui.rerender(<QueryClientProvider client={client}><TranscriptPanel detail={working} /></QueryClientProvider>);
     expect(ui.container.querySelector(".thinking-row")).toBeNull();
     const workingRow = ui.container.querySelector(".working-row") as HTMLElement;
-    expect(workingRow).toHaveTextContent("OrchestratorWorkingRunning a command: npm test");
+    // V1 mirrors the mockup's full-width Working bubble: no "Orchestrator" speaker column (F8).
+    expect(workingRow).toHaveTextContent("WorkingRunning a command: npm test");
+    expect(workingRow.querySelector(".message-head")).toBeNull();
     expect(workingRow.querySelector(".working-dots")).toHaveAttribute("aria-hidden", "true");
     // the turn ends: the row is gone, same as Thinking's own transience
     const idle = detail({ orchestrator: orch({ state: "idle", activity: "Idle · last turn complete." }) });

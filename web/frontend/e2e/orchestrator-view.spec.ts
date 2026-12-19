@@ -102,6 +102,22 @@ test("V1: a verified tool call shows an in-thread Working row that clears when t
   await expect(page.locator(".working-row")).toHaveCount(0, { timeout: 15_000 });
 });
 
+test("F8: the Working label never wraps under the mockup's own long activity text, with no Orchestrator speaker column", async ({ page }) => {
+  await page.setViewportSize({ width: 1258, height: 1105 });
+  await open(page);
+  fixtureCli("turn-start", "--name", "forge-e2e", "--text", "do the thing");
+  // The exact mockup copy (mockup-working.png) that previously forced the flex-shrunk "Working"
+  // label, and the "Orchestrator" label beside it, to break mid-word.
+  fixtureCli("tool-start", "--name", "forge-e2e", "--summary", "Checking the test receipt against the Prep Pass settings");
+  const workingRow = page.locator(".working-row");
+  await expect(workingRow).toBeVisible({ timeout: 15_000 });
+  await expect(workingRow).toContainText("Working");
+  await expect(workingRow).toContainText("Checking the test receipt against the Prep Pass settings");
+  await expect(workingRow.locator(".message-head")).toHaveCount(0);        // no speaker column, matching the mockup
+  const labelLines = await workingRow.locator(".working-bubble strong").evaluate((el) => el.getClientRects().length);
+  expect(labelLines).toBe(1);
+});
+
 test("the trusted pane-0 dialog lists its two exact actions without generic approval", async ({ page }) => {
   await open(page);
   fixtureCli("perm", "--name", "forge-e2e", "--question", "Which branch should I use?", "--options", "main,release");
