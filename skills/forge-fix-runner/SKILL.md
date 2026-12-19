@@ -446,6 +446,24 @@ in a single `fix-code` delivery.
    dispatch, release the lock held by this session and surface the failure. Verify
    the protected exact-path commit evidence before continuing.
 
+   **`fix-code` is an infra stage (Hard Rule 23) — the acquire/dispatch/release
+   cycle above is Shape A.** Its capability class is `commit`, so the bridge
+   REFUSES the dispatch outright (`INFRA_LOCK_REQUIRED`, exit 5) unless this
+   session already holds the lock for this exact `(slug, stage)`:
+
+   ```bash
+   ~/bin/forge-bridge infra-lock acquire --slug <slug> --stage fix-code
+   ~/bin/forge-bridge dispatch --slug <slug> --stage fix-code --worker auto
+   #   dispatch FAILS -> infra-lock release --slug <slug> --stage fix-code ; surface ; STOP
+   # wait loop: DONE|ERROR -> release. HOLD through PROMPTING/STALLED/TIMEOUT/DEAD/BLOCKED.
+   ~/bin/forge-bridge infra-lock release --slug <slug> --stage fix-code
+   ```
+
+   `--worker auto` resolves only to the reviewed-host lane or the pinned Codex A
+   seat per the route decision in step 3; it must never bypass `LANE_REQUIRED` —
+   the bridge's dispatch guard enforces that independently of this prose, and a
+   `WAIT reason=held-by-live-session` here under fan-out is expected, not an error.
+
 4. **Escalation backstop:** if the worker reports it needs more than the planned files,
    can't form the minimal plan, or the cause is uncertain, it stops without fixing —
    remove `in-progress`, re-route the group to **full**, note why in the artifact and

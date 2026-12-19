@@ -1655,8 +1655,9 @@ Background agent failures follow this protocol:
       `fix-code`, `fix-qa`, `fix-qa-retry`.
     - **Reasoning stages (NEVER locked)** — class `workspace`, plus `proposal`
       (which runs locally in the orchestrator and is not dispatchable, so it has
-      no capability entry): `proposal`, `adhoc`, `review`, `incorporate`,
-      `implementation`, `impl-review`, `fix-scout`, `fix-reproduce`,
+      no capability entry): `proposal`, `proposal-lite`, `adhoc`, `review`,
+      `incorporate`, `implementation`, `impl-review`, `coding-author`,
+      `qa-fix-author`, `fix-code-author`, `fix-scout`, `fix-reproduce`,
       `fix-investigate`, `fix-investigate-solo`, `fix-plan`, `fix-plan-review`,
       `fix-plan-revise`, `fix-plan-solo` — these stay fully parallel across
       worktrees and must never call `infra-lock`.

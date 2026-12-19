@@ -958,7 +958,7 @@ _patch_response_by_ts "$slug" "$WEB_TS" "FORGE_SUPERSEDED: fixture" || exit 8
         self.assertFalse((other/'.dev').exists(), 'a refused explicit operation wrote an audit or mutation under the wrong root')
         rc,out=self.run_cli(self.bridge,*self.route(),'callback-consume','--slug','s','--stage','coding','--status','BLOCKED')
         self.assertEqual(rc,0,out);self.assertIn('CALLBACK_CONSUME NOOP',out)
-        self.assertEqual(len(re.findall(r'^\s*_require_root_cwd ',BRIDGE,re.M)),11)
+        self.assertEqual(len(re.findall(r'^\s*_require_root_cwd ',BRIDGE,re.M)),12)
 
     def test_T22_no_audit_before_root_binding_at_both_rollout_values(self):
         for enforce in ('0','1'):
