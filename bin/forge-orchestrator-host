@@ -785,6 +785,21 @@ def terminal_size():
     return None
 
 
+def detached_dim(name, default, lo, hi):
+    # Same defaults, bounds and fallback as bin/forge and bin/forge-start (_detached_dim).
+    value = os.environ.get(name, str(default))
+    if re.fullmatch(r"[0-9]{1,4}", value) and lo <= int(value) <= hi:
+        return int(value)
+    print("forge-orchestrator-host: %s=%s is not an integer in %d..%d; using %d" % (name, value, lo, hi, default),
+          file=sys.stderr)
+    return default
+
+
+def detached_size():
+    # A start with no terminal: the working size a detached forge session is created at.
+    return detached_dim("FORGE_DETACHED_COLS", 200, 80, 500), detached_dim("FORGE_DETACHED_ROWS", 60, 40, 200)
+
+
 def worker_forge(forge):
     # The packaged forge wrapper re-pins the isolated environment with env -i;
     # worker panes run its pinned body directly so they keep the operator's own.
@@ -906,10 +921,11 @@ class Runtime:
         # tmux runs here without a tty (captured pipes), so a detached session
         # would be born at default-size 80x24 and the five-pane split would be
         # stretched unevenly on attach. Size it from the operator's terminal,
-        # as legacy forge-start's tty-attached new-session does.
-        size = terminal_size()
+        # as legacy forge-start's tty-attached new-session does; with no terminal,
+        # use the detached working size (FORGE_DETACHED_COLS/ROWS, default 200x60).
+        size = terminal_size() or detached_size()
         cp = self.tmux("new-session", "-d", "-s", session, "-c", str(self.ctx.root),
-                       *(["-x", str(size[0]), "-y", str(size[1])] if size else []),
+                       "-x", str(size[0]), "-y", str(size[1]),
                        "-e", "TMUX_SESSION=" + session, "-e", "FORGE_ROOT=" + str(self.ctx.root),
                        "-e", "FORGE_INITIATIVE=" + session, "-P", "-F", "#{pane_id}",
                        *self.child_argv(session, [self.candidate["tools"]["shell"], "--noprofile", "--norc"]), check=False)
@@ -1269,6 +1285,24 @@ def advisory_session(ctx, session):
         os.close(directory)
 
 
+def install_rebalance(rt, session, host):
+    # Keep the five-pane proportions when a terminal of another size attaches or resizes:
+    # the same hooks forge-start installs, through the one shared `forge layout-rebalance`.
+    # Best effort: a session without them still works, it only keeps stale pane sizes.
+    socket = rt.socket or rt.tmux("display-message", "-p", "-t", host, "#{socket_path}", check=False).stdout.strip()
+    try:
+        cp = subprocess.run([rt.candidate["tools"]["forge"], "layout-rebalance", "--install", "--session", session,
+                             *(["--socket", socket] if socket else [])],
+                            cwd=rt.ctx.root, env=dict(rt.env, FORGE_TMUX_BIN=rt.binary), text=True,
+                            capture_output=True, timeout=10)
+        ok = cp.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        ok = False
+    if not ok:
+        print("forge-orchestrator-host: WARN: could not install the layout re-balance hooks on %s" % session,
+              file=sys.stderr)
+
+
 def populate_launch(ctx, rt, current):
     record = current["record"]
     session, host = record["seat"]["session"], record["seat"]["pane_id"]
@@ -1300,6 +1334,7 @@ def populate_launch(ctx, rt, current):
         require(len(rt.pane_ids(session)) == 5, "LAYOUT_INVALID", "construction must have five panes")
         panes = [host, created[0], created[2], created[1], created[3]]
         rt.geometry(session, panes)
+        install_rebalance(rt, session, host)
         assert_claim(ctx, rt, current)
         env = dict(rt.env, TMUX_SESSION=session, FORGE_ROOT=str(ctx.root))
         server_pid = rt.tmux("display-message", "-p", "-t", host, "#{pid}").stdout.strip()

@@ -126,6 +126,57 @@ class SessionSize(unittest.TestCase):
         self.assertEqual(args[args.index("-x") + 1], "203")
         self.assertEqual(args[args.index("-y") + 1], "61")
 
+    def new_session_args(self, size, env):
+        from unittest import mock
+        import contextlib
+        import io
+        seen = []
+        class Stop(Exception):
+            pass
+        def tmux(*args, check=True):
+            seen.append(args)
+            raise Stop()
+        rt = SimpleNamespace(at_root=lambda: False, ctx=SimpleNamespace(root=Path("/root")), tmux=tmux,
+                             candidate={"tools": {"shell": "/bin/bash"}},
+                             child_argv=lambda session, argv: ["/usr/bin/env", "-i", *argv])
+        err = io.StringIO()
+        clean = {k: v for k, v in os.environ.items() if not k.startswith("FORGE_DETACHED_")}
+        with mock.patch.object(host, "terminal_size", return_value=size), \
+                mock.patch.dict(host.os.environ, dict(clean, **env), clear=True), \
+                contextlib.redirect_stderr(err), self.assertRaises(Stop):
+            host.Runtime.new_shell(rt, "forge-1", "codex")
+        args = list(seen[0])
+        return args[args.index("-x") + 1], args[args.index("-y") + 1], err.getvalue()
+
+    def test_new_session_without_a_tty_uses_the_detached_size(self):
+        self.assertEqual(self.new_session_args(None, {}), ("200", "60", ""))
+        self.assertEqual(self.new_session_args(None, {"FORGE_DETACHED_COLS": "220", "FORGE_DETACHED_ROWS": "66"}),
+                         ("220", "66", ""))
+
+    def test_new_session_with_a_tty_ignores_the_detached_size(self):
+        self.assertEqual(self.new_session_args((150, 49), {"FORGE_DETACHED_COLS": "220"}), ("150", "49", ""))
+
+    def test_invalid_detached_override_falls_back_with_one_warning(self):
+        cols, rows, err = self.new_session_args(None, {"FORGE_DETACHED_COLS": "9999", "FORGE_DETACHED_ROWS": "-5"})
+        self.assertEqual((cols, rows), ("200", "60"))
+        self.assertEqual(err.count("FORGE_DETACHED_COLS=9999 is not an integer in 80..500; using 200"), 1)
+        self.assertEqual(err.count("FORGE_DETACHED_ROWS=-5 is not an integer in 40..200; using 60"), 1)
+        self.assertEqual(len(err.strip().splitlines()), 2)
+
+    def test_layout_rebalance_hooks_go_through_the_shared_forge_command(self):
+        from unittest import mock
+        calls = []
+        def run(argv, **kw):
+            calls.append((argv, kw))
+            return SimpleNamespace(returncode=0)
+        rt = SimpleNamespace(socket="/sock", binary="/pkg/tmux", env={"PATH": "/pkg/bin"},
+                             ctx=SimpleNamespace(root=Path("/root")), candidate={"tools": {"forge": "/pkg/bin/forge"}})
+        with mock.patch.object(host.subprocess, "run", run):
+            host.install_rebalance(rt, "forge-1", "%0")
+        argv, kw = calls[0]
+        self.assertEqual(argv, ["/pkg/bin/forge", "layout-rebalance", "--install", "--session", "forge-1", "--socket", "/sock"])
+        self.assertEqual(kw["env"]["FORGE_TMUX_BIN"], "/pkg/tmux")
+
 
 class AttachClient(unittest.TestCase):
     def test_attach_client_is_utf8(self):
