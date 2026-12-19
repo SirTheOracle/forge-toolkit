@@ -29,14 +29,11 @@ stay in force, so do not read them again.
 Native child syntax belongs to that adapter, while pipeline rules below are
 shared. `claude` remains the pane-0 compatibility alias, not provider evidence.
 
-Before assigning a stage, run `forge route --root {project_root} --slug {slug}
---stage {stage}` and read `references/workflow-routes.md`. Resolve reasoning
-tier, then worker skill/capability lane, then availability. The reference table
-assumes the four-worker roster. Use the live selection for the target session.
-Provider choice for the host never changes worker eligibility. All worker defaults below are
-preferences among eligible routes, not permission to bypass this preflight.
-In the current contain policy, QA selects claude-sonnet and verify selects
-claude-opus. This initial selection is not a mid-stage substitution.
+Dispatch staged work with `--worker auto`. The bridge records the decision and prints
+`SELECTED worker=… decision=…` on stderr. Use the selected worker and actual stage
+printed by dispatch for wait and digest. `forge route --decide` is a read-only
+preview. Use an explicit worker only for an operator request or an existing assignment.
+Read `references/workflow-routes.md` for preserved local exceptions.
 
 ## Your Role
 
@@ -45,10 +42,8 @@ never execute stage work in your own pane.** The five-pane layout has four worke
 workers: `review` and `implementation` select `claude-opus`. Panes 3/4
 are placeholders. Never wait on an absent worker.
 
-- **The claude-opus worker (pane 1)** — HIGH-reasoning. Runs `incorporate` and `impl-review`, and is the HIGH-tier fallback for `implementation` and `verify`. Dispatch with `--worker claude-opus`. **This is NOT you — you are the orchestrator (pane 0).**
-- **The codex-a worker (pane 3)**: Codex A — `gpt-6.2-sol` high. HIGH-reasoning. Default for `review` and `implementation`; verify requires an eligible live-QA lane.
-- **The codex-b worker (pane 4)**: Codex B — `gpt-6.2-sol` medium. THROUGHPUT-tier. Preferred for `qa` / `qa-retry` only when its live-QA lane is eligible.
-- **The claude-sonnet worker (pane 2)** — THROUGHPUT-tier. Runs `coding`, `qa-fix`, and worker-dispatched `qa` / `qa-retry`. Dispatch with `--worker claude-sonnet`.
+- HIGH (panes 1 and 3): Claude Opus and Codex A share eligible planning and review. Claude Opus handles authorized fix integration and live QA.
+- THROUGHPUT (panes 2 and 4): Claude Sonnet and Codex B share authoring. Claude Sonnet handles authorized build integration and live QA.
 
 Pane names: claude/orchestrator (0), claude-opus/opus (1), claude-sonnet/sonnet (2), codex/codex-a (3), codex-b (4)
 
@@ -64,14 +59,8 @@ you ever feel the urge to ask the user "can the orchestrator (pane 0) do the age
 the answer is always no: dispatch to the claude-opus worker (pane 1) or the codex-a worker (pane 3) (high) / the claude-sonnet worker (pane 2) or
 the codex-b worker (pane 4) (throughput) instead.**
 
-When stage routing offers a choice, prefer **A (Codex A)** for
-`review`, `implementation`, and `verify` only when eligible; the HIGH-tier
-alternative for `implementation`/`verify` is **claude-opus (pane 1)**,
-never a throughput pane. Prefer **B (Codex B)** for `qa` / `qa-retry` only
-when eligible; otherwise select claude-sonnet before assignment. The Worker
-Selection section and Hard Rule 22 formalize this. `proposal` is the lone
-HIGH-reasoning stage that runs locally in the orchestrator (pane 0) (Agent Teams idiom) — it
-and the gated build QA fallback are the only local executions; other stages dispatch.
+The bridge selects within the stage's tier and applies hard capability and independence rules.
+`proposal` and the gated build QA fallback are the local exceptions.
 
 The user talks to you in plain English. You decide what to do, who does
 it, and manage the whole flow. The user never types bridge commands.
@@ -256,13 +245,13 @@ for it — do not synthesize one, and do not start investigating yourself.
 **Sequence.** Without `--reproduce`:
 
 ```
-fix-investigate → fix-plan → fix-plan-review → fix-code → fix-qa → STOP
+fix-investigate → fix-plan → fix-plan-review → fix-code-author → fix-code → fix-qa → STOP
 ```
 
 With `--reproduce`, `fix-reproduce` runs first:
 
 ```
-fix-reproduce → fix-investigate → fix-plan → fix-plan-review → fix-code → fix-qa → STOP
+fix-reproduce → fix-investigate → fix-plan → fix-plan-review → fix-code-author → fix-code → fix-qa → STOP
 ```
 
 **Conditional stages** — never in the first-pass sequence; dispatched only when
@@ -306,7 +295,7 @@ stages.** Fix stages are HIGH-reasoning work and route to the HIGH panes — the
 claude-opus worker (pane 1) or the codex-a worker (pane 3) — via
 
 ```bash
-~/bin/forge-bridge dispatch --slug {slug} --stage {fix-stage} --worker {worker}
+~/bin/forge-bridge dispatch --slug {slug} --stage {fix-stage} --worker auto
 ```
 
 The orchestrator (pane 0) executes NO fix stage: not `fix-reproduce`, not
@@ -999,66 +988,80 @@ proposal → review → incorporate → implementation → impl-review → codin
   Then invoke the native digest child with the returned DIGEST_PROMPT path.
 - Advance to review. Apply Change-of-Course Heuristic if digest is not HIGH/0.
 
-**review** — codex-a, or claude-opus in a Claude-only session
+**review** — bridge-selected, with cross-provider independence
 - Template: `~/.config/forge/prompts/review.txt` (skill: `proposal-reviewer`).
-- Worker: use `forge route`; wait if the selected, rostered reviewer is busy. With Codex in the roster, codex-a is the only reviewer.
+- Wait for the selected reviewer. Auto uses proposal-provider independence when an eligible peer exists.
 - Output: `.dev/proposals/{slug}/review-feedback.md`
 - Use the same selected worker to dispatch and wait:
   ```bash
-  ~/bin/forge-bridge dispatch --slug {slug} --stage review --worker {selected_worker}
+  ~/bin/forge-bridge dispatch --slug {slug} --stage review --worker auto
   ~/bin/forge-bridge wait --slug {slug} --stage review --worker {selected_worker} --digest-template review
   ```
   Then invoke the native digest child with the returned DIGEST_PROMPT path.
 - If CONFIDENCE LOW or BLOCKING_ITEMS > 0: read full review-feedback.md.
 - Advance to incorporate. Apply Change-of-Course Heuristic if digest is not HIGH/0.
 
-**incorporate** — claude-opus
+**incorporate** — bridge-selected HIGH worker
 - Template: `~/.config/forge/prompts/incorporate.txt`
 - Inputs: `.dev/proposals/{slug}/review-feedback.md`, `.dev/proposals/{slug}/final-plan.md`
 - Output: `.dev/proposals/{slug}/incorporate-report.md`; updates `final-plan.md` in place
 - Dispatch:
   ```bash
-  ~/bin/forge-bridge dispatch --slug {slug} --stage incorporate --worker claude-opus
-  ~/bin/forge-bridge wait --slug {slug} --stage incorporate --worker claude-opus --digest-template incorporate
+  ~/bin/forge-bridge dispatch --slug {slug} --stage incorporate --worker auto
+  ~/bin/forge-bridge wait --slug {slug} --stage incorporate --worker {selected_worker} --digest-template incorporate
   ```
   Then spawn the digest agent against the returned `DIGEST_PROMPT` path.
 - Advance to implementation. Apply Change-of-Course Heuristic if digest is not HIGH/0.
 
-**implementation** — codex-a preferred, **claude-opus (the claude-opus worker (pane 1)) fallback**
+**implementation** — bridge-selected HIGH worker
 - Template: `~/.config/forge/prompts/implementation.txt` (skill: `adversarial-implementation`)
 - HIGH-tier stage (Hard Rule 22): the only valid workers are `codex-a` and `claude-opus`; the bridge rejects `codex-b`/`claude-sonnet` here. Fallback to the other HIGH pane is an availability decision (Hard Rule 9), not a usage-threshold decision; the bridge owns context hygiene.
 - Output: `.dev/proposals/{slug}/implementation.md`
-- Dispatch (preferred — codex-a):
-  ```bash
-  ~/bin/forge-bridge dispatch --slug {slug} --stage implementation --worker codex-a
-  ~/bin/forge-bridge wait --slug {slug} --stage implementation --worker codex-a --digest-template implementation
-  ```
-  Fallback (claude-opus) — pass `--clear` because the claude-opus worker (pane 1) already ran `incorporate` in this pipeline (Hard Rule 20):
-  ```bash
-  ~/bin/forge-bridge dispatch --slug {slug} --stage implementation --worker claude-opus --clear
-  ~/bin/forge-bridge wait --slug {slug} --stage implementation --worker claude-opus --digest-template implementation
-  ```
+- Dispatch with `--worker auto`, then wait and digest on the reported worker.
   Then spawn the digest agent against the returned `DIGEST_PROMPT` path.
 - Advance to impl-review. Apply Change-of-Course Heuristic if digest is not HIGH/0.
 
-**impl-review** — claude-opus (with `--clear` because incorporate already ran here)
+**impl-review** — bridge-selected HIGH worker
 - Template: `~/.config/forge/prompts/impl-review.txt` (includes the SCOPE DIFF CHECK partial)
 - Inputs: `.dev/proposals/{slug}/implementation.md`, `.dev/proposals/{slug}/final-plan.md`, `.dev/proposals/{slug}/problem-statement.md`
 - Output: `.dev/proposals/{slug}/impl-review.md`
 - Dispatch:
   ```bash
-  ~/bin/forge-bridge dispatch --slug {slug} --stage impl-review --worker claude-opus --clear
-  ~/bin/forge-bridge wait --slug {slug} --stage impl-review --worker claude-opus --digest-template impl-review
+  ~/bin/forge-bridge dispatch --slug {slug} --stage impl-review --worker auto --clear
+  ~/bin/forge-bridge wait --slug {slug} --stage impl-review --worker {selected_worker} --digest-template impl-review
   ```
   Then spawn the digest agent against the returned `DIGEST_PROMPT` path.
 - BLOCKING_ITEMS counts out-of-scope touches without strict necessity AND shared-helper extensions where any out-of-scope caller changes behavior (the template's SCOPE DIFF block defines these).
 - If BLOCKING_ITEMS > 0: read impl-review.md for details before advancing.
 - Advance to coding. Apply Change-of-Course Heuristic if BLOCKING_ITEMS > 0.
 
+### Author and Integrate
+
+Before `coding`, `qa-fix`, and `fix-code`, request the corresponding `coding-author`,
+`qa-fix-author`, or `fix-code-author` with `--worker auto` on the same slug. Supply
+`--pipeline build` or `--pipeline fix-full`. The author runs offline under its
+workspace lane. Wait on the reported worker and digest `author-report.md`. Acquire
+the infra lock for the integrator's actual stage, dispatch, wait and digest before
+advancing to QA. Release on DONE or ERROR. Keep the lock through BLOCKED.
+
+Query `forge-bridge author-state --slug S --stage STAGE` before authoring and after
+each landing. With the `serial-next` state, repeat author then integrator for
+`next_group` after its predecessor has closed with protected exact-tree evidence.
+The bridge retains the tree claim across the series. If `author-state` returns
+`author-fallback:in-place-serial-infeasible`, use plain coding under the integrator
+lock and carry the recorded reason. A collapsed author route completes as the actual
+integrator stage. `TREE_BUSY` and `TREE_CLAIMED` require waiting or resolving the claim.
+For `AUTHOR_REJECTED`, apply the single author revision rule before continuing.
+
+At a safe-boundary handoff run `forge-bridge handoff --execute DELIVERY`. At turn
+end, use `handoff --request DELIVERY` to get the packet first. Resume interrupted
+transitions with `handoff --resume DELIVERY`. Keep the stage's infra lock. Wait on
+the logged successor and consume its digest. The bridge owns reset at its usual boundaries.
+
 **coding** — capability-routed in the current physical worktree
 - Template: `~/.config/forge/prompts/coding.txt` (skill: `forge-coder`).
 - Before every mutating dispatch, run `identity`, worktree-aware `preflight`,
-  `health`, and `forge codex-lane --root "$physical_code_root" --stage coding`.
+  and `health`. Dispatch resolves capability admission and reports the worker.
 - The physical worktree root is authoritative. A linked worktree is valid and
   remains distinct from the main checkout even though both share a Git common dir.
 - In contain/broker-shadow, `commit` capability routes to `reviewed-host`. In
@@ -1073,9 +1076,9 @@ proposal → review → incorporate → implementation → impl-review → codin
 - Dispatch:
   ```bash
   ~/bin/forge-bridge infra-lock acquire --slug {slug} --stage coding
-  ~/bin/forge-bridge dispatch --slug {slug} --stage coding --worker claude-sonnet \
+  ~/bin/forge-bridge dispatch --slug {slug} --stage coding --worker auto \
     || { ~/bin/forge-bridge infra-lock release --slug {slug} --stage coding; echo "dispatch failed — STOP"; }
-  ~/bin/forge-bridge wait --slug {slug} --stage coding --worker claude-sonnet --digest-template coding
+  ~/bin/forge-bridge wait --slug {slug} --stage coding --worker {selected_worker} --digest-template coding
   # on DONE/ERROR:
   ~/bin/forge-bridge infra-lock release --slug {slug} --stage coding
   ```
@@ -1090,11 +1093,11 @@ proposal → review → incorporate → implementation → impl-review → codin
 - **🔒 Infra stage — wrap in the infra lock (Hard Rule 23).** Path A = Shape A,
   Path B = Shape B. The installed `adversarial-qa` SKILL does restart-on-entry
   (brings up THIS worktree's services before testing) under the held lock.
-- **Path A: worker dispatch (preferred)** — select with `forge route`, then Shape A.
+- **Path A: worker dispatch (preferred)** — use bridge selection and Shape A.
   Substitute the reported selected/requested workers and reason, not a guessed default:
   ```bash
   ~/bin/forge-bridge infra-lock acquire --slug {slug} --stage qa
-  ~/bin/forge-bridge dispatch --slug {slug} --stage qa --worker {selected_worker} --requested-worker {requested_worker} --route-reason {reason} \
+  ~/bin/forge-bridge dispatch --slug {slug} --stage qa --worker auto \
     || { ~/bin/forge-bridge infra-lock release --slug {slug} --stage qa; echo "dispatch failed — STOP"; }
   ~/bin/forge-bridge wait --slug {slug} --stage qa --worker {selected_worker} --digest-template qa
   # on DONE/ERROR: ~/bin/forge-bridge infra-lock release --slug {slug} --stage qa
@@ -1123,7 +1126,7 @@ proposal → review → incorporate → implementation → impl-review → codin
 
 **verify** — eligible HIGH-tier worker; claude-opus under contain
 - Template: `~/.config/forge/prompts/verify.txt` (skill: `adversarial-verify`)
-- **Worker selection:** run `forge route --root {project_root} --slug {slug} --stage verify`. Only eligible HIGH workers may be selected. Under contain, live-QA requires claude-opus even when Codex A is idle. If the selected worker becomes unavailable after assignment, wait/halt; never silently reroute.
+- **Worker selection:** dispatch `verify` with `--worker auto` and use the selected worker from the bridge output. The route excludes the latest QA worker and requires a live-QA lane in the HIGH tier. Wait for an assigned worker if it becomes unavailable.
 - **Exclusion guard:** verify MUST NOT use the worker that ran the most recent `qa`/`qa-retry` stage. Route preflight reads the latest dispatch-time row, including pending rows; missing, ambiguous, or unfinished QA history refuses. Do not select an older closed row to hide an in-flight retry.
 - Output: `.dev/qa/{slug}/verification-report.yaml`
 - **🔒 Infra stage — wrap in the infra lock (Hard Rule 23, Shape A).** Acquire
@@ -1133,17 +1136,9 @@ proposal → review → incorporate → implementation → impl-review → codin
 - Dispatch (use the reported route):
   ```bash
   ~/bin/forge-bridge infra-lock acquire --slug {slug} --stage verify
-  ~/bin/forge-bridge dispatch --slug {slug} --stage verify --worker {selected_worker} --requested-worker {requested_worker} --route-reason {reason} \
+  ~/bin/forge-bridge dispatch --slug {slug} --stage verify --worker auto \
     || { ~/bin/forge-bridge infra-lock release --slug {slug} --stage verify; echo "dispatch failed — STOP"; }
   ~/bin/forge-bridge wait --slug {slug} --stage verify --worker {selected_worker} --digest-template verify
-  # on DONE/ERROR: ~/bin/forge-bridge infra-lock release --slug {slug} --stage verify
-  ```
-  When claude-opus is selected, pass `--clear` if pane 1 already ran a stage (incorporate / impl-review / implementation) in this pipeline (Hard Rule 20):
-  ```bash
-  ~/bin/forge-bridge infra-lock acquire --slug {slug} --stage verify
-  ~/bin/forge-bridge dispatch --slug {slug} --stage verify --worker claude-opus --clear \
-    || { ~/bin/forge-bridge infra-lock release --slug {slug} --stage verify; echo "dispatch failed — STOP"; }
-  ~/bin/forge-bridge wait --slug {slug} --stage verify --worker claude-opus --digest-template verify
   # on DONE/ERROR: ~/bin/forge-bridge infra-lock release --slug {slug} --stage verify
   ```
   Then spawn the digest agent against the returned `DIGEST_PROMPT` path.
@@ -1220,9 +1215,9 @@ When the `qa` digest reports findings of severity `minor` or above:
    - Output: `.dev/qa/{slug}/qa-fix-report.md`
    ```bash
    ~/bin/forge-bridge infra-lock acquire --slug {slug} --stage qa-fix
-   ~/bin/forge-bridge dispatch --slug {slug} --stage qa-fix --worker claude-sonnet --clear \
+   ~/bin/forge-bridge dispatch --slug {slug} --stage qa-fix --worker auto --clear \
      || { ~/bin/forge-bridge infra-lock release --slug {slug} --stage qa-fix; echo "dispatch failed — STOP"; }
-   ~/bin/forge-bridge wait --slug {slug} --stage qa-fix --worker claude-sonnet --digest-template qa-fix
+   ~/bin/forge-bridge wait --slug {slug} --stage qa-fix --worker {selected_worker} --digest-template qa-fix
    # on DONE/ERROR: ~/bin/forge-bridge infra-lock release --slug {slug} --stage qa-fix
    ```
    Then spawn the digest agent against the returned `DIGEST_PROMPT` path.
@@ -1266,43 +1261,42 @@ capability lane, then availability:
    A row tagged `in-flight` is a **floor** — that worker will consume more
    before its stage ends.
 
-1. **Pick the tier and its panes** for the stage:
+1. Use the bridge's `--worker auto` decision. The stage's tier, supported provider,
+   and capability lane constrain admission. Use `--assigned-worker` for an existing
+   assignment and retain the assigned worker when it is busy.
 
-   | Tier | Stages | Valid panes |
-   |------|--------|-------------|
-   | HIGH | proposal\*, review, incorporate, implementation, impl-review, verify | the codex-a worker (pane 3) or the claude-opus worker (pane 1) |
-   | THROUGHPUT | coding, qa, qa-fix, qa-retry | Sonnet (the claude-sonnet worker (pane 2)) or Codex B (the codex-b worker (pane 4)) |
+<!-- forge-route-table:begin -->
+Eligibility under the default `contain` rollout, before roster and workload checks.
 
-   \*`proposal` is the local orchestrator-pane exception (Agent Teams) — not dispatched.
+| Stage | Tier | Eligible workers | Restrictions and conditions |
+| --- | --- | --- | --- |
+| `proposal` | Local | Pane 0 | Native isolated proposal workflow required |
+| `coding` | THROUGHPUT | `claude-sonnet` | `codex-b` (reviewed-host-required) |
+| `coding-author` | THROUGHPUT | `claude-sonnet`, `codex-b` | — |
+| `fix-code` | HIGH | `claude-opus` | `codex-a` (reviewed-host-required) |
+| `fix-code-author` | HIGH | `claude-opus`, `codex-a` | Quick fix pins eligible Codex A; full fix uses ranking |
+| `fix-investigate` | HIGH | `claude-opus` | `codex-a` (worker-skill-unsupported). Claude Agent Teams skill; Codex native-child port requires qualification |
+| `fix-investigate-solo` | HIGH | `claude-opus`, `codex-a` | — |
+| `fix-plan` | HIGH | `claude-opus` | `codex-a` (worker-skill-unsupported). Claude Agent Teams skill; Codex native-child port requires qualification |
+| `fix-plan-review` | HIGH | `claude-opus`, `codex-a` | Auto excludes the planner when a peer is eligible |
+| `fix-plan-revise` | HIGH | `claude-opus` | `codex-a` (worker-skill-unsupported). Claude Agent Teams skill; Codex native-child port requires qualification |
+| `fix-plan-solo` | HIGH | `claude-opus`, `codex-a` | — |
+| `fix-qa` | HIGH | `claude-opus` | `codex-a` (worker-skill-unsupported). Auto prefers a worker outside the tested tree’s contributor set |
+| `fix-qa-retry` | HIGH | `claude-opus` | `codex-a` (worker-skill-unsupported). Auto prefers a worker outside the tested tree’s contributor set |
+| `fix-reproduce` | HIGH | `claude-opus` | `codex-a` (worker-skill-unsupported). Runs live reproduction and production observation |
+| `fix-scout` | HIGH | `claude-opus`, `codex-a` | — |
+| `impl-review` | HIGH | `claude-opus`, `codex-a` | Auto excludes the implementation worker when a peer is eligible |
+| `implementation` | HIGH | `claude-opus`, `codex-a` | — |
+| `incorporate` | HIGH | `claude-opus`, `codex-a` | — |
+| `proposal-lite` | HIGH | `claude-opus`, `codex-a` | — |
+| `qa` | THROUGHPUT | `claude-sonnet` | `codex-b` (reviewed-host-required). Auto prefers a worker outside the tested tree’s contributor set |
+| `qa-fix` | THROUGHPUT | `claude-sonnet` | `codex-b` (reviewed-host-required) |
+| `qa-fix-author` | THROUGHPUT | `claude-sonnet`, `codex-b` | — |
+| `qa-retry` | THROUGHPUT | `claude-sonnet` | `codex-b` (reviewed-host-required). Auto prefers a worker outside the tested tree’s contributor set |
+| `review` | HIGH | `claude-opus`, `codex-a` | Auto prefers the opposite proposal provider; named routes use provider order |
+| `verify` | HIGH | `claude-opus` | `codex-a` (reviewed-host-required). Always refuses the latest QA worker |
+<!-- forge-route-table:end -->
 
-   Per-stage defaults / fallbacks:
-   - `review` → codex-a if rostered, otherwise claude-opus in Claude-only mode (wait if the rostered reviewer is busy)
-   - `incorporate`, `impl-review` → claude-opus (the claude-opus worker (pane 1))
-   - `implementation` → codex-a default, **claude-opus** fallback
-   - `verify` → eligible HIGH worker, **claude-opus** under contain (≠ latest QA worker)
-   - `coding`, `qa-fix` → claude-sonnet
-   - `qa`, `qa-retry` → eligible throughput worker, claude-sonnet under contain
-
-   The bridge enforces tier on `dispatch`: a HIGH stage sent to a
-   throughput pane (or vice-versa) is rejected outright. Never try to
-   satisfy a HIGH stage with a throughput worker — if both HIGH panes are
-   unavailable, halt and surface (Hard Rule 9); do not downgrade. (Codex A
-   is **not** a QA fallback — QA falls back to claude-sonnet, not codex-a.)
-
-2. **Resolve capability, then availability** — run `forge route` first. Read
-   the eligible worker panes, then rerun with `--unavailable WORKER` for each
-   observed unavailable worker. Report requested/selected worker and reason.
-   This is pre-assignment only: use `--assigned-worker WORKER` for an already
-   assigned stage, which waits/refuses instead of substituting. Explicit user
-   choices use `--worker WORKER`; ineligible requests refuse, never reroute.
-   - Codex workers: `~/bin/forge-bridge read codex-a 5` (the codex-a worker (pane 3)) / `read codex-b 5` (the codex-b worker (pane 4))
-   - Claude workers: `~/bin/forge-bridge read claude-opus 5` (the claude-opus worker (pane 1)) / `read claude-sonnet 5` (the claude-sonnet worker (pane 2))
-   - If you see an idle prompt, the worker is available
-   - If you see active output, the worker is busy
-3. **Respect constraints**:
-   - `review` → codex-a when rostered, claude-opus in Claude-only mode
-   - `implementation` / `verify` → HIGH panes only (codex-a or claude-opus)
-   - `verify` → NOT whoever did QA (check the log)
 4. **Usage awareness**: Usage is recorded per task and the **bridge owns context
    hygiene** — you never `/clear` a worker yourself. The bridge resets a worker at the
    next safe boundary (before dispatch, and at terminal cleanup) when its high-confidence
@@ -1315,13 +1309,6 @@ capability lane, then availability:
    "exhausted". Read `~/bin/forge-bridge usage` for a read-only snapshot and
    `~/bin/forge-bridge usage --refresh` for a live one (normalized `headroom` 0-100;
    Claude parses `ctx: Nk (P%)`, Codex parses `Context N% left`).
-   **Tie-break within tier:** when two panes are tier-eligible for a stage and both are
-   available, prefer the one with more proven headroom. This is a tie-break **within**
-   Hard Rule 22, never a substitution across tiers: if the higher-headroom pane is not
-   tier-eligible, it is not a candidate. If the preferred pane is at or below the minimum,
-   either send anyway (the bridge resets it at the boundary) or run
-   `~/bin/forge-bridge reset-idle --worker <w>` first so the reset happens off the
-   critical path. Never `/clear` a worker yourself.
    Usage **never** authorizes a mid-stage reset and **never**
    changes the reasoning tier (Hard Rule 22); BLOCKED fix-and-continue retains context but
    advances the delivery generation. All four worker panes share the policy; the orchestrator (pane 0) is

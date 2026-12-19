@@ -541,9 +541,53 @@ def decision_route(stage, *, tree, rollout, worker, assigned, unavailable, absen
                         superseding=superseding)
 
 
+def route_table(tree):
+    logic = routing_logic()
+    policy, runtime, assets = routing_config(tree)
+    rollout = runtime["default_rollout"]
+    notes = {
+        "fix-investigate": "Claude Agent Teams skill; Codex native-child port requires qualification",
+        "fix-plan": "Claude Agent Teams skill; Codex native-child port requires qualification",
+        "fix-plan-revise": "Claude Agent Teams skill; Codex native-child port requires qualification",
+        "fix-reproduce": "Runs live reproduction and production observation",
+        "fix-code-author": "Quick fix pins eligible Codex A; full fix uses ranking",
+        "review": "Auto prefers the opposite proposal provider; named routes use provider order",
+        "impl-review": "Auto excludes the implementation worker when a peer is eligible",
+        "fix-plan-review": "Auto excludes the planner when a peer is eligible",
+        "verify": "Always refuses the latest QA worker",
+    }
+    lines = [
+        "<!-- forge-route-table:begin -->",
+        f"Eligibility under the default `{rollout}` rollout, before roster and workload checks.",
+        "",
+        "| Stage | Tier | Eligible workers | Restrictions and conditions |",
+        "| --- | --- | --- | --- |",
+        "| `proposal` | Local | Pane 0 | Native isolated proposal workflow required |",
+    ]
+    for stage, spec in policy["stages"].items():
+        result = logic.decide(stage, policy=policy, runtime=runtime, assets=assets, rollout=rollout,
+                              roster=WORKERS, mode="auto", observations={}, history={"latest_qa": "claude"},
+                              cursor=[], now=0)
+        candidates = policy["tiers"][spec["tier"]]
+        eligible = ", ".join(f"`{worker}`" for worker in candidates if worker in result["eligible"]) or "—"
+        restricted = ", ".join(f"`{worker}` ({result['restricted'][worker]})"
+                               for worker in candidates if worker in result["restricted"])
+        note = notes.get(stage)
+        if spec.get("independent_of") == "contributors":
+            note = "Auto prefers a worker outside the tested tree’s contributor set"
+        restrictions = ". ".join(part for part in (restricted, note) if part) or "—"
+        lines.append(f"| `{stage}` | {spec['tier'].upper()} | {eligible} | {restrictions} |")
+    lines.append("<!-- forge-route-table:end -->")
+    return "\n".join(lines)
+
+
+ROUTE_COUNTERS = ("forge_done", "attempts", "resets", "continuations", "low_headroom",
+                  "unknown_readings", "mandatory", "interchangeable", "size_weighted_load")
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("check", "route", "select", "lane", "contract", "snapshot-findings"))
+    parser.add_argument("action", choices=("check", "route", "select", "lane", "contract", "snapshot-findings", "table"))
     parser.add_argument("--tree", type=Path, default=TREE)
     parser.add_argument("--stage")
     parser.add_argument("--worker")
@@ -561,11 +605,14 @@ def main():
     parser.add_argument("--size", type=int, choices=(1, 2, 3))
     parser.add_argument("--author-wait-expired", action="store_true")
     args = parser.parse_args()
-    if args.action != "check" and not args.stage:
+    if args.action not in ("check", "table") and not args.stage:
         parser.error("--stage is required")
     if args.action == "route" and not args.worker:
         parser.error("--worker is required")
     try:
+        if args.action == "table":
+            print(route_table(args.tree))
+            return 0
         if args.action == "check":
             errors = inventory(args.tree)
             print("\n".join(errors) if errors else "Asset inventory complete")

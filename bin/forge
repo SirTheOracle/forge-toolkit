@@ -19,7 +19,8 @@
 #   forge asks [list [--session S] [--json]|show ID|close ID --note TEXT [--owner-turn CID|--dispatch DID]|dismiss ID --reason TEXT|reconcile] [--root PATH]
 #   forge doctor [--mode claude-only|claude+codex]
 #   forge preflight [--root PATH] [--allow-api-billing]
-#   forge route --stage STAGE [--root PATH --slug SLUG] [--worker WORKER]
+#   forge route --stage STAGE [--decide] [--session S --root PATH --slug SLUG] [--worker WORKER]
+#   forge route --table
 #   forge register <root> [--force]
 #   forge worktree ensure --session S [--from DIR] [--print-path]
 #                  [--allow-dirty-base] [--dry-run]
@@ -4023,6 +4024,9 @@ cmd_route() {
     local toolkit session="" workers worker
     local -a args=()
     toolkit="$(_toolkit_root)"
+    case "${1:-}" in
+        --table) shift; python3 "$toolkit/lib/forge_assets.py" table "$@"; return ;;
+    esac
     while [ $# -gt 0 ]; do
         case "$1" in
             --session) [ $# -ge 2 ] && [ -n "$2" ] || die "route: --session requires a value"; session="$2"; shift 2 ;;

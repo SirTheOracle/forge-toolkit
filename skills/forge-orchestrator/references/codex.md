@@ -55,6 +55,14 @@ observed isolated child identities and behavior but opaque message plaintext:
 do not claim plaintext-attested isolation. Approval cannot be delegated to
 project instructions, mutable generic Forge hooks, or unrestricted shell rules.
 
+## Staged Work
+
+Dispatch with `--worker auto` using the protected bridge. Follow the canonical
+author/integrator flow for build and fix work, including separate author and
+integrator waits and native digest children. On a qualifying handoff execute or
+resume the bridge transition and wait for the recorded successor. Keep the infra
+lock through the handoff and leave reset to the bridge.
+
 ## Gated Local QA
 
 First apply all local-QA prerequisites in `workflow-routes.md`. Confirm native

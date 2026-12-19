@@ -49,8 +49,8 @@ BIN_SCRIPTS=(forge-bridge forge-start forge-dispatch-review forge-dispatch-pr-re
 LIB_FILES=(lib/forge_orchestrator.py lib/forge_assets.py lib/forge_ask.py lib/forge_end.py lib/forge_install.py
            lib/forge_runtime.py lib/forge_native.py lib/forge_python_entry.py lib/forge_sha256sum.py lib/forge_git_entry.py
            lib/forge_panes.py lib/forge_pane_probe.py lib/forge_initiative.py lib/forge_prompt_screen.py
-           lib/forge_doctor.py lib/forge_scrub.py)
-MANAGED_POLICY_FILES=(codex-forge.config.toml codex-forge-runtime.json idle-prompts.yml)
+           lib/forge_doctor.py lib/forge_scrub.py lib/forge_routing.py lib/forge_author.py lib/forge_handoff.py)
+MANAGED_POLICY_FILES=(codex-forge.config.toml codex-forge-runtime.json idle-prompts.yml forge-routing.json)
 PANE_FILES=(claude-statusline.sh claude-pane-settings.json)
 
 # Stage prompt templates. bin/forge-bridge renders $FORGE_PROMPTS_DIR/<stage>.txt for
@@ -80,7 +80,7 @@ PROMPT_NAMES=(
 # PROMPT_NAMES and must never exist on disk. T-CC6 is the trap.
 # Keep this array on ONE line and paren-free: T-PROMPT-INVENTORY parses it with
 # `^NAME=\(([^)]*)\)`, and a paren in the body degrades three checks to a vacuous pass.
-SYNTHETIC_PROMPTS=(_preamble _operator_constraints _qa_completion)
+SYNTHETIC_PROMPTS=(_preamble _operator_constraints _qa_completion _handoff _handoff_resume _integrate)
 # EXCLUSION 2 — quarantined, and for an unrelated reason; do not conflate it with the
 # line above. env-fix and qa-live-retry are not project-agnostic templates: they bake one
 # private project's plaintext login, database UUIDs, schema, API routes, migration
@@ -144,6 +144,29 @@ err()   { printf "${RED}%s${NC}\n" "$1"; }
 # ── Drift check (read-only) ────────────────────────────────
 # Reports every divergence between the repo and the installed state without
 # touching anything. Exit 0 = fully converged, exit 1 = drift found.
+
+if [ "${1:-}" = "--refresh-routing-assets" ]; then
+    owned refresh "$SCRIPT_DIR/skills/forge-orchestrator" "$CLAUDE_SKILLS_DIR/forge-orchestrator"
+    owned refresh "$SCRIPT_DIR/skills/forge-fix-runner" "$CLAUDE_SKILLS_DIR/forge-fix-runner"
+    if [ -d "$HOME/.codex" ]; then
+        for skill in forge-orchestrator fix-plan-reviewer; do
+            owned refresh "$SCRIPT_DIR/codex-skills/$skill" "$CODEX_SKILLS_DIR/$skill"
+        done
+    fi
+    for name in forge-routing.json codex-forge-runtime.json; do
+        owned refresh "$SCRIPT_DIR/config/$name" "$MANAGED_POLICY_DIR/$name"
+    done
+    owned refresh "$SCRIPT_DIR/config/orchestrator-assets.json" "$FORGE_CONFIG_DIR/orchestrator-assets.json"
+    for name in "${PROMPT_NAMES[@]}"; do
+        owned refresh "$SCRIPT_DIR/prompts/$name.txt" "$FORGE_PROMPTS_DIR/$name.txt"
+    done
+    for name in "${DIGEST_NAMES[@]}"; do
+        owned refresh "$SCRIPT_DIR/digests/$name.txt" "$FORGE_DIGESTS_DIR/$name.txt"
+    done
+    owned retire prompts/coding-fix.txt "$FORGE_PROMPTS_DIR/coding-fix.txt"
+    owned retire digests/coding-fix.txt "$FORGE_DIGESTS_DIR/coding-fix.txt"
+    exec "$0" --check-drift
+fi
 
 if [ "${1:-}" = "--check-drift" ]; then
     info "Checking repo ↔ installed drift (read-only)..."

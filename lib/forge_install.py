@@ -72,6 +72,31 @@ def _manage_locked(action, source, target, state):
                 raise ValueError("refusing to overwrite an unowned or modified install record")
         write_atomic_json(target, json.loads(source.read_text()))
         owned[key] = identity(target)
+    elif action == "refresh":
+        current = identity(target)
+        if current is not None and (key not in owned or current != owned[key]):
+            print("Preserved unowned or modified: " + key)
+            return
+        desired = identity(source)
+        if desired is None or source.is_symlink() or target.is_symlink():
+            raise ValueError("invalid refresh asset")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".forge-refresh-", dir=target.parent) as temp:
+            staged = Path(temp) / "new"
+            backup = Path(temp) / "old"
+            if source.is_dir():
+                shutil.copytree(source, staged)
+            else:
+                shutil.copy2(source, staged)
+            if target.exists():
+                os.replace(target, backup)
+            try:
+                os.replace(staged, target)
+            except OSError:
+                if backup.exists():
+                    os.replace(backup, target)
+                raise
+        owned[key] = desired
     elif action == "retire":
         if str(source) not in RETIRED or target != state.parent / source:
             raise ValueError("not a declared retired asset")

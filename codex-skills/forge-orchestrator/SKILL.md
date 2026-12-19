@@ -20,3 +20,5 @@ Use native isolated children, not shell-launched providers or parent execution.
 
 In a Claude-only session the roster has no Codex workers. Both `review`
 and `implementation` select `claude-opus`. Never wait on an absent worker.
+
+Dispatch staged work with `--worker auto` and use the emitted worker and stage for wait and digest. Read the author/integrator and handoff sections of the canonical protocol before a build or fix run.
