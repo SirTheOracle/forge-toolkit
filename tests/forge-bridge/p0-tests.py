@@ -949,7 +949,7 @@ _patch_response_by_ts "$slug" "$WEB_TS" "FORGE_SUPERSEDED: fixture" || exit 8
         rc,out=self.run_cli('/bin/bash',script,env={'WEB_ROOT':str(self.project),'WEB_TS':ts})
         self.assertEqual(rc,0,out);self.assertIn('DELEGATED',out);self.assertFalse(cb.exists());self.assertIn('FORGE_SUPERSEDED',log.read_text())
 
-    def test_T22_root_binding_and_exactly_eleven_cwd_gates(self):
+    def test_T22_root_binding_and_exactly_twelve_cwd_gates(self):
         other=self.work/'other';other.mkdir();(other/'.claude').mkdir();(other/'.claude/forge-project.yml').write_text('name: other\n')
         for args in (['callback-consume','--slug','s','--stage','coding','--status','BLOCKED'],['park','--','--slug','s','--stage','coding','--reason','r'],['park','--resolve','--','--slug','s','--stage','coding','--note','n']):
             rc,out=self.run_cli(self.bridge,*self.route(),*args,cwd=other)
@@ -1568,7 +1568,7 @@ probe(){ return 1; }
                             '--slug','missing','--stage','coding','--status','BLOCKED')))
         rc,out=self.cli('callback-consume','--slug','missing','--stage','coding','--status','BLOCKED',cwd=other)
         self.assertNotIn('do not belong to the validated target root',out)
-        self.assertEqual(len(re.findall(r'^\s*_require_root_cwd ',BRIDGE,re.M)),11)
+        self.assertEqual(len(re.findall(r'^\s*_require_root_cwd ',BRIDGE,re.M)),12)
         events=(self.project/'.dev/forge-tmp/orchestrator-events.log').read_text()
         self.assertIn('IDENTITY:',events);self.assertIn('CROSS:',events)
         self.assertIn('event_session='+self.name,events)

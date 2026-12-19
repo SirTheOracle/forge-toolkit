@@ -338,13 +338,8 @@ done
   || bad "T-CWD-DOC$_cwd_err"
 
 # ---- D6 · T-CWD-LOCKSTEP: guard-insertion lockstep (source scan) ----
-# A BEHAVIOURAL loop over the eleven commands cannot prove this: a coder who omits one
-# insertion and also omits that arm of the loop passes. This asserts against the SOURCE.
-# COUNTING NOTE: `_require_root_cwd` appears 12 times in the file — 1 definition + 11
-# calls — so the call-site count MUST exclude the definition line or it is off by one on
-# day one. There was no pre-existing occurrence to account for (grep -c returned 0 at the
-# base commit).
-python3 - "$BRIDGE" <<'PY' && ok "T-CWD-LOCKSTEP the containment guard is defined once and called in all eleven guarded commands" || bad "T-CWD-LOCKSTEP (see above)"
+# Match the count to the guarded command inventory and trace each guard to its own body.
+python3 - "$BRIDGE" <<'PY' && ok "T-CWD-LOCKSTEP the containment guard is defined once and called in each guarded command" || bad "T-CWD-LOCKSTEP (see above)"
 import re, sys
 src = open(sys.argv[1]).read()
 lines = src.splitlines()
@@ -357,14 +352,14 @@ if len(defs) != 1:
 calls = [i for i, l in enumerate(lines) if '_require_root_cwd' in l and not l.startswith('_require_root_cwd() {')]
 # Comment lines that merely NAME the helper are not call sites.
 calls = [i for i in calls if re.match(r'\s*_require_root_cwd\s', lines[i])]
-if len(calls) != 11:
-    errs.append("expected exactly 11 _require_root_cwd CALL SITES (definition excluded), found %d at lines %s"
-                % (len(calls), [i + 1 for i in calls]))
-
-# Per-command containment: the call must live between `^<name>() {` and its `^}`.
+# Per-command containment: match each function through its top-level closing brace or subshell.
 COMMANDS = ["cmd_send", "cmd_log", "cmd_log_response", "cmd_context", "cmd_set_context",
-            "cmd_dispatch", "cmd_park", "cmd_park_resolve", "cmd_add_note", "cmd_signal",
-            "cmd_clear_signals"]
+            "cmd_dispatch", "cmd_handoff", "cmd_park", "cmd_park_resolve", "cmd_add_note",
+            "cmd_signal", "cmd_clear_signals"]
+if len(calls) != len(COMMANDS):
+    errs.append("expected %d _require_root_cwd calls, found %d at lines %s"
+                % (len(COMMANDS), len(calls), [i + 1 for i in calls]))
+
 for name in COMMANDS:
     start = None
     for i, l in enumerate(lines):
@@ -376,7 +371,7 @@ for name in COMMANDS:
         continue
     end = None
     for j in range(start + 1, len(lines)):
-        if lines[j] == "}":
+        if lines[j] in ("}", "); }"):
             end = j
             break
     if end is None:
@@ -384,10 +379,7 @@ for name in COMMANDS:
         continue
     body = "\n".join(lines[start:end])
     if not re.search(r'^\s*_require_root_cwd\s', body, re.M):
-        errs.append("%s: NO _require_root_cwd call in its body — see fix-plan.md Changes/C3's "
-                    "eleven-command table for where it goes (cmd_dispatch's is AFTER the closing "
-                    "brace of its multi-line identity gate; cmd_signal's and cmd_clear_signals' "
-                    "are the FIRST statement, they have no require_identity at all)" % name)
+        errs.append("%s: no _require_root_cwd call in its body" % name)
 
 # cmd_log_response is a substring-prefix hazard: cmd_log's own scan must not credit it.
 for e in errs:
