@@ -3003,7 +3003,7 @@ if _g:
 _ra = os.environ.get("FORGE_U_RESET_AT", "")
 if _ra:
     rec["reset_at"] = _ra
-for _k in ("SESSION", "INCARNATION"):
+for _k in ("SESSION", "INCARNATION", "PANE", "DELIVERY_ID", "BOUNDARY"):
     _v = os.environ.get("FORGE_U_" + _k, "")
     if _v:
         rec[_k.lower()] = _v
@@ -3050,13 +3050,22 @@ try:
                          and prior.get("session") == rec.get("session")
                          and prior.get("incarnation") == rec.get("incarnation")))
             crossed = 1 if (_low(rec) and not (same_host and _low(prior))) else 0
-            if not (mode == "sample" and rec.get("confidence") != "high" and prior is not None and same_host):
+            boundary = os.environ.get("FORGE_U_BOUNDARY_KEY")
+            wrote = False
+            if boundary:
+                boundaries = data.setdefault("boundaries", {})
+                if boundary not in boundaries:
+                    boundaries[boundary] = rec
+                    wrote = True
+            if mode != "history" and not (mode == "sample" and rec.get("confidence") != "high" and prior is not None and same_host):
                 if slot == "orchestrator":
                     data["orchestrator"] = rec
                 else:
                     workers[wk] = rec
                     data["workers"] = workers
                 data["updated"] = rec["measured_at"]
+                wrote = True
+            if wrote:
                 tmp = path + ".tmp"
                 with open(tmp, "w") as fh:
                     yaml.safe_dump(data, fh, default_flow_style=False, sort_keys=True)
@@ -3249,7 +3258,16 @@ _observe_usage() {
     [ -f "$project_root/$(_hygiene_file)" ] && _gen="$(_hygiene_current_gen "$project_root" "$worker" 2>/dev/null)"
 
     local _ctl
-    _ctl="$(FORGE_U_FAMILY="$family" FORGE_U_STAGE="$stage" FORGE_U_AT="$measured_at" \
+    local _usage_session="" _usage_incarnation="" _usage_pane=""
+    if [ "$family" = codex ]; then
+        _usage_session="${ID_target_session:-}"
+        _usage_incarnation="${ID_target_incarnation:-}"
+        if [ -n "$_usage_session" ]; then
+            _usage_pane="$(tmux display-message -p -t "$_usage_session:$WINDOW.$worker_idx" '#{pane_id}' 2>/dev/null)" || _usage_pane=""
+        fi
+    fi
+    _ctl="$(FORGE_U_SESSION="$_usage_session" FORGE_U_INCARNATION="$_usage_incarnation" FORGE_U_PANE="$_usage_pane" \
+            FORGE_U_FAMILY="$family" FORGE_U_STAGE="$stage" FORGE_U_AT="$measured_at" \
             FORGE_U_OBSBY="$observed_by" FORGE_U_GEN="${_gen:-}" \
             _usage_upsert "$usage_file" "workers/$worker" "$mode" "$_alert" \
               "$(printf '%s\t%s\t%s\t%s\t%s\t%s' "$_p_pct" "$_p_tok" "$_p_hr" "$_p_conf" "$_p_reason" "$_p_raw")")"
@@ -3833,9 +3851,19 @@ cmd_send() {
             # completion boundary, so coverage cannot legitimately be re-established; writing
             # it as journal observation for the new generation would manufacture KEEP_OBSERVED
             # and directly weaken shipped reset semantics.
-            local _shr="" _sconf=none
+            local _shr="" _sconf=none _send_delivery="" _send_slug="" _send_kind="" _send_generation=""
             if [ -n "$_pr2" ]; then
-                local _su; _su="$(_observe_usage "$TARGET" "${FORGE_SEND_SLUG:-adhoc}" direct-send "$PANE" "$_pr2" "" sample send 2>/dev/null)"
+                read -r _send_delivery _send_slug _send_kind <<< "$(python3 "$(dirname "$(_forge_sibling_bin)")/../lib/forge_handoff.py" find-send \
+                    "$_pr2" "${ID_host_session:-}" "${ID_host_incarnation:-}" "$TARGET" "${FORGE_SEND_SLUG:-}" 2>/dev/null)"
+                local _sample_key=""
+                case "$TARGET:$_send_delivery" in
+                    codex-*:delivery-*)
+                        _send_generation="$(_hygiene_current_gen "$_pr2" "$TARGET")"
+                        [ -z "$_send_generation" ] || _sample_key="$_send_delivery/continuation/$_send_generation" ;;
+                esac
+                local _su
+                _su="$(FORGE_U_BOUNDARY_KEY="$_sample_key" FORGE_U_DELIVERY_ID="$([ -z "$_sample_key" ] || printf %s "$_send_delivery")" FORGE_U_BOUNDARY="$([ -z "$_sample_key" ] || echo continuation)" \
+                    _observe_usage "$TARGET" "${FORGE_SEND_SLUG:-adhoc}" direct-send "$PANE" "$_pr2" "" sample send 2>/dev/null)"
                 read -r _shr _sconf <<< "${_su:-unknown none}"
             fi
             case "$_shr" in ''|unknown|*[!0-9]*) _shr="" ;; esac
@@ -3880,6 +3908,9 @@ cmd_send() {
             _hygiene_crash_at send-enter
             [ "$_rc" -eq 0 ] && _hygiene_write "$_pr2" delivered "$TARGET" 2>/dev/null || true   # advisory
             [ "$_rc" -eq 0 ] && _record_send "$_pr2" "$TARGET" "$MSG"
+            if [ "$_rc" -eq 0 ] && [ -n "$_send_generation" ]; then
+                _emit_event USAGE_BOUNDARY "$_send_slug" "worker=$TARGET delivery_id=$_send_delivery kind=continuation generation=$_send_generation"
+            fi
             _hygiene_crash_at delivered   # P2-1: after the delivered write (public send path)
             _worker_unlock "$TARGET"
             return $_rc
@@ -7290,6 +7321,7 @@ PYEOF
     # PARSE ONCE, DECIDE, WRITE ONCE: the divergence flag is only known after the override,
     # and a write-then-patch sequence would be a read-modify-write racing a concurrent writer.
     local _live_hr="" _live_conf=none _source=journal _divergent=0 _pkind=""
+    local _usage_dispatch="" _usage_generation=""
     if [ -n "$_acm_gate_cap" ] && [ -s "$_acm_gate_cap" ]; then
         local _lpct _ltok _lrs _lraw
         IFS=$'\t' read -r _lpct _ltok _live_hr _live_conf _lrs _lraw <<< "$(_usage_parse_capture "$_acm_gate_cap" "$_fam")"
@@ -7308,6 +7340,10 @@ PYEOF
         # divergence fields (S5.4) ride the SAME write as the reading they describe.
         local _galert; _galert="$(_context_alert_headroom "$worker_canonical" 2>/dev/null)" || _galert=-1
         case "$_galert" in ''|*[!0-9]*) _galert=-1 ;; esac
+        if [ "$_fam" = codex ]; then
+            _usage_dispatch="$(printf '%s\t%s\t%s\t%s\t%s\t%s' "$_lpct" "$_ltok" "${_live_hr:-unknown}" "$_live_conf" "$_lrs" "$_lraw")"
+            _usage_generation="$(_hygiene_current_gen "$project_root" "$worker_canonical")"
+        fi
         FORGE_U_FAMILY="$_fam" FORGE_U_STAGE="$stage" FORGE_U_AT="$(timestamp)" \
         FORGE_U_OBSBY=dispatch FORGE_U_GEN="$(_hygiene_current_gen "$project_root" "$worker_canonical")" \
         FORGE_U_DIVERGENT="$_divergent" FORGE_U_DIVERGENT_HEADROOM="${_live_hr:-}" \
@@ -7674,6 +7710,13 @@ except Exception: print("no broker reply")' 2>/dev/null) — nothing was sent." 
     if [ -n "$routing_id" ]; then
         _emit_event ROUTE_DECISION "$slug" "stage=$stage worker=$worker_canonical decision_id=$routing_id"
     fi
+    if [ -n "$_usage_dispatch" ]; then
+        FORGE_U_BOUNDARY_KEY="$delivery_id/dispatch" FORGE_U_BOUNDARY=dispatch FORGE_U_DELIVERY_ID="$delivery_id" \
+            FORGE_U_FAMILY=codex FORGE_U_STAGE="$stage" FORGE_U_AT="$(timestamp)" FORGE_U_OBSBY=dispatch \
+            FORGE_U_SESSION="$ID_target_session" FORGE_U_INCARNATION="$delivery_inc" \
+            FORGE_U_GEN="$_usage_generation" FORGE_U_PANE="$(tmux display-message -p -t "$ID_target_session:$WINDOW.$worker_pane" '#{pane_id}' 2>/dev/null)" \
+            _usage_upsert "$project_root/$(_usage_file)" "workers/$worker_canonical" history -1 "$_usage_dispatch" >/dev/null 2>&1 || true
+    fi
     _hygiene_crash_at pending   # P2-11: crash here leaves an open pending with no activity
     local _pend_ts
     _pend_ts="$(_callback_pending_select_exact "$guard_log" "$stage" "$worker_canonical" "$ID_target_session" "$ID_target_incarnation" 2>/dev/null)"
@@ -7880,6 +7923,12 @@ for entry in entries:
 PY
 )"
 
+    local cb_usage_generation="" cb_usage_event=""
+    case "$worker_canonical:$pending_delivery_id" in
+        codex-*:delivery-*)
+            cb_usage_generation="$(_hygiene_current_gen "$project_root" "$worker_canonical")"
+            cb_usage_event=" delivery_id=$pending_delivery_id" ;;
+    esac
     local cb_body
     cb_body=$(cat <<EOF
 slug: $slug
@@ -7899,6 +7948,7 @@ prompt_sha256: ${FORGE_PROMPT_SHA256:-}
 message: $(yaml_escape "$message")
 EOF
 )
+    [ -z "$cb_usage_generation" ] || cb_body="$cb_body"$'\n'"usage_generation: $cb_usage_generation"
     # Existing pre-broker deliveries remain closable during rollout. New
     # delivery-bound work must still reconcile against protected broker state.
     if [ -n "$pending_delivery_id" ]; then
@@ -8135,7 +8185,7 @@ PY
 
     local cb_msg_len
     cb_msg_len=$(printf '%s' "$message" | wc -c | tr -d ' ')
-    _emit_event CALLBACK "$slug" "stage=$stage worker=$worker_canonical status=$status message_len=$cb_msg_len callback_file=$cb_file"
+    _emit_event CALLBACK "$slug" "stage=$stage worker=$worker_canonical status=$status message_len=$cb_msg_len callback_file=$cb_file${cb_usage_event}"
 
     # Read-only, family-aware per-task usage observation. Under the worker lock (Step 5)
     # when held: record KNOWN coverage only if the target worker's usage record canonical
@@ -8146,7 +8196,10 @@ PY
     # >/dev/null is LOAD-BEARING (R9): _observe_usage gained a `<headroom> <confidence>`
     # stdout contract in S3.2, and cmd_callback's stdout ends with the CALLBACK line that
     # cmd_wait and the orchestrator parse. Do not remove this redirect.
-    _observe_usage "$worker_canonical" "$slug" "$stage" "$worker_idx" "$project_root" >/dev/null || true
+    case "$worker_canonical" in
+        codex-*) _observe_usage "$worker_canonical" "$slug" "$stage" "$worker_idx" "$project_root" "" sample callback >/dev/null || true ;;
+        *) _observe_usage "$worker_canonical" "$slug" "$stage" "$worker_idx" "$project_root" >/dev/null || true ;;
+    esac
     if [ "$_cb_worker_locked" = 1 ]; then
         local _h_after; _h_after="$(_usage_record_hash "$_uf" "$worker_canonical")"
         local _hr _conf; read -r _hr _conf < <(_usage_record_headroom "$_uf" "$worker_canonical")
@@ -8416,6 +8469,33 @@ _acm_sample_tick() {   # <project_root> <slug> <stage> <worker> <idx>
     return 0
 }
 
+# Serialize wait measurement against send/dispatch. A generation mismatch
+# is coverage history only and may not replace the current reading.
+_usage_wait_boundary() { (
+    local pr="$1" slug="$2" stage="$3" worker="$4" file="$5" delivery="$6"
+    case "$worker:$delivery" in codex-*:delivery-*) ;; *) return 0 ;; esac
+    local expected current idx key
+    expected="$(sed -n 's/^usage_generation: //p' "$file")"
+    _worker_lock "$worker" 2>/dev/null || return 0
+    key="$delivery/terminal"
+    if python3 "$(dirname "$(_forge_sibling_bin)")/../lib/forge_handoff.py" usage-has "$pr/$(_usage_file)" "$key"; then
+        return 0
+    fi
+    current="$(_hygiene_current_gen "$pr" "$worker")"
+    idx="$(pane_index "$worker")"
+    if [ -n "$expected" ] && [ "$current" = "$expected" ]; then
+        FORGE_U_BOUNDARY_KEY="$key" FORGE_U_BOUNDARY=terminal FORGE_U_DELIVERY_ID="$delivery" \
+            _observe_usage "$worker" "$slug" "$stage" "$idx" "$pr" "" record pane0-wait >/dev/null 2>&1
+    else
+        FORGE_U_BOUNDARY_KEY="$key" FORGE_U_BOUNDARY=terminal FORGE_U_DELIVERY_ID="$delivery" \
+            FORGE_U_FAMILY=codex FORGE_U_STAGE="$stage" FORGE_U_AT="$(timestamp)" \
+            FORGE_U_SESSION="${ID_target_session:-}" FORGE_U_INCARNATION="${ID_target_incarnation:-}" \
+            FORGE_U_GEN="$current" FORGE_U_PANE="$idx" FORGE_U_OBSBY=pane0-wait \
+            _usage_upsert "$pr/$(_usage_file)" "workers/$worker" history -1 \
+                "$(printf 'null\tnull\tunknown\tnone\tstale-generation\tnull')" >/dev/null 2>&1
+    fi
+); }
+
 # wait — block until a callback file appears for <slug>/<stage>, or until
 # stall-check classifies the worker as STALLED/PROMPTING/DEAD.
 #   forge-bridge wait --slug <s> --stage <s> --worker <w>
@@ -8536,6 +8616,9 @@ cmd_wait() {
                     wait_delivery="$(sed -n 's/^delivery_id:[[:space:]]*//p' "$cb_file" | head -1)"
                     wait_status="$(sed -n 's/^status:[[:space:]]*//p' "$cb_file" | head -1)"
                     case "$wait_status" in DONE) wait_terminal=completed ;; ERROR) wait_terminal=failed ;; *) wait_terminal="" ;; esac
+                    case "$wait_status" in
+                        DONE|ERROR|BLOCKED) _usage_wait_boundary "$project_root" "$slug" "$stage" "$worker_canonical" "$cb_file" "$wait_delivery" || true ;;
+                    esac
                     if [ -n "$wait_terminal" ]; then
                         wait_sha="$(shasum -a 256 "$cb_file" | awk '{print $1}')"
                         wait_intent="$(python3 - "$wait_delivery" "$wait_terminal" "$cb_file" "$wait_sha" <<'PY'
@@ -11375,11 +11458,13 @@ cmd_emit() {
 # reader of `updated:` is the --json passthrough, where it is informational provenance only.
 cmd_usage() {
     require_identity "usage" host-session || return 1
-    local filter="" refresh=0 as_json=0
+    local filter="" refresh=0 as_json=0 coverage=0 since=""
     while [ $# -gt 0 ]; do
         case "$1" in
             --refresh) refresh=1; shift ;;
             --json)    as_json=1; shift ;;
+            --coverage) coverage=1; shift ;;
+            --since) since="$2"; shift 2 ;;
             --*)       shift ;;
             *)         [ -z "$filter" ] && filter="$1"; shift ;;
         esac
@@ -11397,6 +11482,10 @@ cmd_usage() {
         return 0
     fi
     local usage_file="$project_root/$(_usage_file)"
+    if [ "$coverage" = 1 ]; then
+        python3 "$(dirname "$(_forge_sibling_bin)")/../lib/forge_handoff.py" coverage "$project_root" "$usage_file" "$sess_token" "$since"
+        return $?
+    fi
     local _uw
     if [ "$refresh" = 1 ]; then
         # S10: live-measure the four workers and the orchestrator (pane 0). Panes with an OPEN PENDING are

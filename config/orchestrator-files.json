@@ -127,6 +127,7 @@
     "lib/forge_doctor.py",
     "lib/forge_end.py",
     "lib/forge_git_entry.py",
+    "lib/forge_handoff.py",
     "lib/forge_initiative.py",
     "lib/forge_install.py",
     "lib/forge_native.py",
