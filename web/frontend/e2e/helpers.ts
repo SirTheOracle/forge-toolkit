@@ -63,27 +63,52 @@ export async function resetFixture() { await reset(false); }
 export async function resetEmptyFixture() { await reset(true); }
 
 type Page = import("@playwright/test").Page;
-const DIAGNOSTICS = "Details";
-/** Idempotent: opens Details only if it is closed. */
+/** The same header control exposes Details from Thread and Thread from Details. */
 export async function expandDiagnostics(page: Page) {
-  const toggle = page.getByRole("button", { name: DIAGNOSTICS, exact: true });
+  const toggle = page.locator(".session-head").getByRole("button", { name: /^(Details|Thread)$/ });
   if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
   await (await import("@playwright/test")).expect(toggle).toHaveAttribute("aria-expanded", "true");
 }
 export async function collapseDiagnostics(page: Page) {
-  const toggle = page.getByRole("button", { name: DIAGNOSTICS, exact: true });
+  const toggle = page.locator(".session-head").getByRole("button", { name: /^(Details|Thread)$/ });
   if ((await toggle.getAttribute("aria-expanded")) === "true") await toggle.click();
   await (await import("@playwright/test")).expect(toggle).toHaveAttribute("aria-expanded", "false");
 }
+
+export async function sessionActions(page: Page) {
+  const trigger = page.getByRole("button", { name: "Session actions", exact: true });
+  if ((await trigger.getAttribute("aria-expanded")) !== "true") await trigger.click();
+  return page.getByRole("group", { name: "Session actions", exact: true });
+}
+
+export async function pausePipeline(page: Page) {
+  const direct = page.locator(".head-pause");
+  await direct.waitFor({ state: "attached" });
+  if (await direct.isVisible()) await direct.click();
+  else await (await sessionActions(page)).getByRole("button", { name: "Pause pipeline" }).click();
+}
+
+export async function revealDelivery(page: Page) {
+  const compact = page.locator(".delivery-outcome > summary");
+  const full = page.locator(".composer-dock > .dock-outcome .receipt-ok");
+  await compact.or(full).first().waitFor({ state: "visible" });
+  if (await compact.isVisible() && (await compact.locator("..").getAttribute("open")) === null) {
+    await compact.click();
+  }
+}
+
 /** Delete a session's standing ask; the collector drops a cached ask whose file is gone. */
 export function removeAsk(slug: string) {
   rmSync(resolve(FIXTURE, "fixture/.dev/attention", `ask-${slug}.json`));        // throws on a wrong path
 }
-/** Choose to answer an ask explicitly in the reply box (the default target is a plain message). */
 export async function answerAsk(page: Page, askId: string) {
-  await page.getByRole("button", { name: `Answer ${askId} instead` }).click();
-  await (await import("@playwright/test")).expect(page.getByText(`Answering ${askId}`)).toBeVisible();
+  const list = page.locator(".questions-list");
+  if (await list.isVisible() && (await list.getAttribute("open")) === null) await list.locator("summary").first().click();
+  await page.locator(".question-tray .ask-block").filter({ has: page.getByTitle(new RegExp(`^Ask ${askId} ·`)) })
+    .getByRole("button", { name: "Answer", exact: true }).click();
+  await (await import("@playwright/test")).expect(page.getByText(new RegExp(`^Answering ${askId} from`))).toBeVisible();
 }
+
 /** Add the fixture repository as a project through the rail's Add project and the shared editor
  * in Manage projects, by clicks only (C8): the folder browser opens at the fixture HOME, so Up
  * lands in the checkout that holds `fixture/`. Closes the dialog again. */

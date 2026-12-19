@@ -2,11 +2,12 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { splitLinks, wholeLink } from "../links";
 import type { LinkTarget, RichLinks } from "../links";
+import { pipeTable, startsTable } from "./pipeTable";
 
 /**
  * Message prose, lightly formatted. Orchestrators write Markdown; showing the raw asterisks and
  * backticks made replies hard to read. This understands only paragraphs, bullet and numbered
- * lists, headings, fenced code, pipe tables (kept as aligned text), `code` and **bold**.
+ * lists, headings, fenced code, pipe tables, `code` and **bold**.
  *
  * Everything is a React text node. Nothing here parses or emits HTML, so message text can never
  * become markup; unknown syntax is shown as written.
@@ -15,7 +16,8 @@ import type { LinkTarget, RichLinks } from "../links";
  * for orchestrator text. A URL links at once; a path links only once the backend confirms it
  * exists for this session. A link is a <button> that asks the backend to open it; the page never
  * navigates. Without `links`, `inline()` below is the untouched pre-link code path, so the
- * output is exactly what it was before (C4). Fenced code and pipe tables are never linked.
+ * non-linking formatter handles the original message without resolution (C4). Fenced code and
+ * pipe tables are never linked.
  */
 
 const INLINE = /(`[^`\n]+`|\*\*[^*\n]+\*\*)/;
@@ -114,6 +116,10 @@ const BULLET = /^\s*[-*]\s+(.*)$/;
 const NUMBERED = /^\s*\d+[.)]\s+(.*)$/;
 const HEADING = /^#{1,6}\s+(.*)$/;
 
+function startsOtherBlock(line: string): boolean {
+  return line.trimStart().startsWith("```") || HEADING.test(line) || BULLET.test(line) || NUMBERED.test(line);
+}
+
 export default function RichText({ text, links }: { text: string; links?: RichLinks }) {
   const [, setChecked] = useState(0);
   const linker: Linker | undefined = links ? { links, found: [] } : undefined;
@@ -133,10 +139,33 @@ export default function RichText({ text, links }: { text: string; links?: RichLi
       blocks.push(<pre key={key()} className="rich-code">{body.join("\n")}</pre>);
       continue;
     }
-    if (line.trimStart().startsWith("|")) {
-      const body: string[] = [];
-      while (i < lines.length && lines[i]!.trimStart().startsWith("|")) { body.push(lines[i]!); i += 1; }
-      blocks.push(<pre key={key()} className="rich-code">{body.join("\n")}</pre>);
+    const block = startsOtherBlock(line) ? null : pipeTable(lines, i, startsOtherBlock);
+    if (block) {
+      const { table, next } = block;
+      if (!table) {
+        blocks.push(<pre key={key()} className="rich-code">{lines.slice(i, next).join("\n")}</pre>);
+      } else {
+        // Use inline(), never format(). Cells must not resolve paths or open URLs.
+        blocks.push(
+          <div className="rich-table-scroll" role="region" aria-label="Message table" tabIndex={0} key={key()}>
+            <table className="rich-table">
+              <thead>
+                <tr>{table.heading.map((cell, col) => (
+                  <th key={col} scope="col" style={{ textAlign: table.alignment[col] }}>{inline(cell)}</th>
+                ))}</tr>
+              </thead>
+              <tbody>
+                {table.rows.map((row, index) => (
+                  <tr key={index}>{row.map((cell, col) => (
+                    <td key={col} style={{ textAlign: table.alignment[col] }}>{inline(cell)}</td>
+                  ))}</tr>
+                ))}
+              </tbody>
+            </table>
+          </div>,
+        );
+      }
+      i = next;
       continue;
     }
     const heading = HEADING.exec(line);
@@ -152,7 +181,7 @@ export default function RichText({ text, links }: { text: string; links?: RichLi
         const match = listKind.exec(lines[i]!);
         if (match) { items.push(match[1]!); i += 1; continue; }
         // A wrapped continuation line belongs to the item above it.
-        if (lines[i]!.trim() && /^\s{2,}/.test(lines[i]!) && items.length) {
+        if (!startsTable(lines, i) && lines[i]!.trim() && /^\s{2,}/.test(lines[i]!) && items.length) {
           items[items.length - 1] += `\n${lines[i]!.trim()}`; i += 1; continue;
         }
         break;
@@ -162,9 +191,8 @@ export default function RichText({ text, links }: { text: string; links?: RichLi
       continue;
     }
     const para: string[] = [];
-    while (i < lines.length && lines[i]!.trim() && !lines[i]!.trimStart().startsWith("```")
-      && !lines[i]!.trimStart().startsWith("|") && !HEADING.test(lines[i]!)
-      && !BULLET.test(lines[i]!) && !NUMBERED.test(lines[i]!)) {
+    while (i < lines.length && lines[i]!.trim() && !startsOtherBlock(lines[i]!)
+      && !startsTable(lines, i)) {
       para.push(lines[i]!); i += 1;
     }
     blocks.push(<p key={key()}>{format(para.join("\n"))}</p>);

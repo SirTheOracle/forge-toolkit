@@ -14,6 +14,7 @@ const STALE_MS = 8500 + 3000;
 
 test.beforeEach(async () => { await resetFixture(); fixtureCli("worker-mode"); });
 
+const toggle = (page: Page) => page.getByRole("button", { name: /^Worker activity · / });
 const row = (page: Page) => page.getByRole("region", { name: "Workers" });
 const seat = (page: Page, label: string): Locator =>
   row(page).locator(".worker-seat").filter({ has: page.locator(".worker-name", { hasText: new RegExp(`^${label}$`) }) });
@@ -24,6 +25,8 @@ async function open(page: Page, name = "forge-e2e") {
   await page.goto("/");
   await page.getByRole("button", { name: new RegExp(`^${name} · `) }).click();
   await expect(page.getByLabel("message")).toBeVisible();
+  await expect(toggle(page)).toHaveAttribute("aria-expanded", "false", { timeout: STATED_MS });
+  await toggle(page).click();
   await expect(row(page).getByRole("listitem")).toHaveCount(4, { timeout: STATED_MS });
 }
 
@@ -109,7 +112,7 @@ test("reduced motion: nothing travels, every state stays distinguishable", async
 
 for (const scheme of ["dark", "light"] as const) {
   for (const height of [700, 560]) {
-    test(`the row is fixed-height and leaves the composer and its floor in place (${scheme}, 1024x${height})`, async ({ page }) => {
+    test(`the compact worker summary clears the dock and the expanded seats stay reachable (${scheme}, 1024x${height})`, async ({ page }) => {
       await page.emulateMedia({ colorScheme: scheme });
       await page.setViewportSize({ width: 1024, height });
       await open(page);
@@ -117,19 +120,22 @@ for (const scheme of ["dark", "light"] as const) {
       screenOf("claude-sonnet", "dialog_permission");
       screenOf("claude-opus", "busy");
       await expect(word(page, "claude-sonnet")).toHaveText("At a permission prompt", { timeout: STATED_MS });
-      const before = (await row(page).boundingBox())!;
-      expect(before.height).toBeLessThanOrEqual(69);                              // four columns, 68 px (V-F1: 2-line state)
+      await expect(toggle(page)).toHaveAccessibleName(/1 working, 1 at a prompt/);
+      await expect(seat(page, "claude-sonnet")).toContainText("Respond in this worker’s tmux pane.");
+      await toggle(page).click();
+      const before = (await toggle(page).boundingBox())!;
+      expect(before.height).toBeLessThanOrEqual(36);
       screenOf("claude-sonnet", "idle");
       fixtureCli("worker-bg", "--name", "forge-e2e", "--seat", "claude-sonnet", "--off");
-      await expect(word(page, "claude-sonnet")).toHaveText("Idle", { timeout: STATED_MS });
-      const after = (await row(page).boundingBox())!;
-      expect(after.height).toBe(before.height);                                    // a state change never moves the page
-      const dock = (await page.locator(".composer-dock").boundingBox())!;        // the B1 floor, as activity-banner.spec.ts
+      await expect(toggle(page)).toHaveAccessibleName("Worker activity · 1 working", { timeout: STATED_MS });
+      const after = (await toggle(page).boundingBox())!;
+      expect(after.height).toBe(before.height);
+      await toggle(page).click();
+      await expect(word(page, "claude-sonnet")).toHaveText("Idle");
+      const dock = (await page.locator(".composer-dock").boundingBox())!;
       expect(dock.y + dock.height).toBeLessThanOrEqual(height);
-      // At 1024x560 the message box is already partly clipped at baseline (a pre-existing defect the
-      // operator ruled out of scope; activity-banner.spec.ts keeps only its 1024x700 case), so the
-      // input itself is asserted at 700 only; at 560 the dock floor above is the guarantee.
-      if (height === 700) await expect(page.getByLabel("message")).toBeInViewport();
+      await expect(page.getByLabel("message")).toBeInViewport();
+      await expect(page.getByRole("button", { name: "Send", exact: true })).toBeInViewport();
     });
   }
 }
@@ -145,7 +151,8 @@ test("a second session is unaffected", async ({ page }) => {
     await expect(page.getByRole("button", { name: /^forge-e2e · .* · Workers: 1 working$/ })).toBeVisible();
     await expect(page.getByRole("button", { name: /^workers-two · / })).not.toHaveAccessibleName(/Workers:/);
     await page.getByRole("button", { name: /^workers-two · / }).click();
-    await expect(row(page).locator(".worker-word", { hasText: /^Working/ })).toHaveCount(0, { timeout: STATED_MS });
+    await expect(page.locator(".worker-word", { hasText: /^Working/ })).toHaveCount(0, { timeout: STATED_MS });
+    await expect(page.locator(".worker-toggle[data-prompt]")).toHaveCount(0);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

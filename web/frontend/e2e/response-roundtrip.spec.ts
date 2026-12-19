@@ -1,3 +1,4 @@
+import { revealDelivery } from "./helpers";
 import { dispatchCalls, expandDiagnostics, resetFixture } from "./helpers";
 import { expect, test } from "@playwright/test";
 test.beforeEach(resetFixture);
@@ -8,6 +9,7 @@ test("message -> response.<id>.txt -> the reply appears and survives a reload",
     await page.getByRole("button", { name: /^forge-e2e/ }).click();
     await page.getByLabel("message").fill("what is the status?");
     await page.getByRole("button", { name: "Send" }).click();
+    await revealDelivery(page);
     await expect(page.getByText(/Delivered to pane 0/)).toBeVisible();
     expect(dispatchCalls().at(-1)).not.toContain("--answers");              // a plain message, not an answer
 

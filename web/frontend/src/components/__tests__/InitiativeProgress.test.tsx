@@ -1,7 +1,7 @@
 /// <reference types="node" />
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { InitiativeMini, InitiativeStrip, skippedTitle } from "../InitiativeProgress";
 import { initiativeStep, makeInitiative } from "../../test-fixtures";
@@ -139,7 +139,7 @@ describe("tone and words", () => {
     expect(getByRole("region", { name: "Initiative: Quick fix" })).toBeInTheDocument();
     const bar = getByRole("progressbar", { name: "Quick fix progress" });
     expect(bar).toHaveAttribute("aria-valuetext", "1 of 3 steps done. Fix-qa · issues remain");
-    expect(screen.getByText(/Fix-qa · issues remain/)).toBeInTheDocument();
+    expect(screen.getByText(/Fix-qa · issues remain/, { selector: ".initiative-text" })).toBeVisible();
   });
 
   it("shows the merged, closed and ready headlines the backend computed", () => {
@@ -161,17 +161,45 @@ describe("tone and words", () => {
   it("links the PR chip only through the orchestrator-link rule; otherwise plain text", () => {
     const links: RichLinks = { known: () => undefined, resolve: vi.fn(async () => undefined), open: vi.fn(async () => null) };
     const linked = strip(makeInitiative({ shown_pr: pr("open") }), undefined, links);
-    expect(linked.container.querySelector(".initiative-pr .rich-link")).toHaveTextContent("https://github.com/o/r/pull/7");
+    expect(linked.container.querySelector(".initiative-pr .rich-link")).toHaveTextContent("PR #7 open");
     fireEvent.click(screen.getByRole("button", { name: "Open https://github.com/o/r/pull/7 in browser" }));
     expect(links.open).toHaveBeenCalledWith({ kind: "url", text: "https://github.com/o/r/pull/7" }, expect.any(Function));  // the backend open
     linked.unmount();
     const bare = strip(makeInitiative({ shown_pr: pr("open") }));
     expect(bare.container.querySelector(".initiative-pr .rich-link")).toBeNull();
-    expect(bare.container.querySelector(".initiative-pr")).toHaveTextContent("PR #7 open: https://github.com/o/r/pull/7");
+    expect(bare.container.querySelector(".initiative-pr")).toHaveTextContent("PR #7 open");
     bare.unmount();
     const noUrl = strip(makeInitiative({ shown_pr: pr("merged", { url: null }) }), undefined, links);
     expect(noUrl.container.querySelector(".initiative-pr .rich-link")).toBeNull();
     expect(noUrl.container.querySelector(".initiative-pr")).toHaveTextContent("PR #7 merged");
+  });
+
+  it("expands skipped, unrecorded and current steps, and opens every recorded PR by repository", async () => {
+    const open = pr("open", { repo: "a/x", number: 5, url: "https://github.com/a/x/pull/5" });
+    const merged = pr("merged", { repo: "b/y", number: 5, url: "https://github.com/b/y/pull/5" });
+    const steps = [initiativeStep("prep", "skipped", { skip_reason: "already done" }),
+      initiativeStep("qa", "unrecorded"), initiativeStep("verify", "current", { units_done: 1, units_total: 3 })];
+    const initiative = makeInitiative({ done: 0, total: 2, skipped: 1, steps, current_step: "verify",
+      shown_pr: open, prs: [open, merged] });
+    const onOpenChange = vi.fn();
+    const links: RichLinks = { known: () => undefined, resolve: vi.fn(async () => undefined),
+      open: vi.fn(async () => "Open refused.") };
+    const ui = render(<InitiativeStrip initiative={initiative} links={links} onOpenChange={onOpenChange} />);
+    const toggle = screen.getByRole("button", { name: "Pipeline steps" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("list", { name: "Recorded pull requests" })).toBeNull();
+    fireEvent.click(toggle);
+    expect(onOpenChange).toHaveBeenCalledWith(true);
+    ui.rerender(<InitiativeStrip initiative={initiative} links={links} open onOpenChange={onOpenChange} />);
+    const panel = document.getElementById(toggle.getAttribute("aria-controls")!);
+    expect(panel).toHaveTextContent("already done");
+    expect(panel).toHaveTextContent("no completion recorded");
+    expect(panel?.querySelector('[aria-current="step"]')).toHaveTextContent("1 of 3 tasks done");
+    const prs = within(screen.getByRole("list", { name: "Recorded pull requests" }));
+    expect(prs.getAllByRole("listitem")).toHaveLength(2);
+    fireEvent.click(prs.getByRole("button", { name: "Open https://github.com/b/y/pull/5 in browser" }));
+    expect(links.open).toHaveBeenCalledWith({ kind: "url", text: merged.url }, expect.any(Function));
+    expect(await prs.findByRole("alert")).toHaveTextContent("Open refused.");
   });
 
   it("names only the shown PR, repo-qualified across repositories, and lists every PR in the tooltip (R3, U3)", () => {
@@ -180,7 +208,7 @@ describe("tone and words", () => {
     const two = strip(makeInitiative({ shown_pr: open, prs: [merged, open], condition: "pr_open",
       text: "PR a/x#5 open · recorded 2026-12-12 · +1 other PR" }));
     const chip = two.container.querySelector(".initiative-pr")!;
-    expect(chip).toHaveTextContent("PR a/x#5 open: https://github.com/a/x/pull/5");
+    expect(chip).toHaveTextContent("PR a/x#5 open");
     expect(chip).toHaveAttribute("data-state", "open");
     expect(chip).toHaveAttribute("title", "b/y#5 merged\na/x#5 open");
     two.unmount();

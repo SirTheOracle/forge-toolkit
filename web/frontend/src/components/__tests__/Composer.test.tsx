@@ -78,7 +78,7 @@ describe("composer", () => {
 
   it("has no target line when no ask is open", () => {
     harness("hi");
-    expect(screen.queryByText("Plain message")).toBeNull();
+    expect(screen.getByText("Plain message to the orchestrator")).toBeVisible();
   });
 });
 

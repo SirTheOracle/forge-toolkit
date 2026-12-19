@@ -1,3 +1,4 @@
+import { revealDelivery, pausePipeline } from "./helpers";
 import { test, expect } from "@playwright/test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -39,20 +40,34 @@ test("empty fleet through spawn, answer, park/resolve, scoped ack, failures and 
   await page.getByRole("button",{name:"Send and next",exact:true}).click();  // forge-beta still holds an ask
   await expect(page.getByRole("button",{name:/^forge-beta.*beta/})).toHaveAttribute("aria-pressed","true",{timeout:15_000});
   await page.getByRole("button",{name:/^forge-e2e.*alpha/}).click();
+  await revealDelivery(page);
   await expect(page.getByText(/Delivered to pane 0/)).toBeVisible();
   await expect(page.getByText("reply: take path A",{exact:true}).first()).toBeVisible({timeout:15_000});
   await expandDiagnostics(page);
   await page.getByLabel("note alpha/coding").fill("wait for operator");
   await page.getByRole("button",{name:"Park",exact:true}).click();
   await expect(page.getByRole("heading",{name:"Resolve parked · alpha/coding"})).toBeVisible({timeout:15_000});
-  await page.getByRole("button",{name:"Resolve",exact:true}).click();
-  await expect(page.getByText("Resolved.",{exact:true})).toBeVisible();
+  let releaseResolve!: () => void;
+  const heldResolve = new Promise<void>((release) => { releaseResolve = release; });
+  await page.route("**/actions/resolve", async (route) => {
+    await heldResolve;
+    await route.fallback();
+  }, { times: 1 });
+  try {
+    await page.getByRole("button",{name:"Resolve",exact:true}).click();
+    await collapseDiagnostics(page);
+  } finally {
+    releaseResolve();
+  }
+  const actions = page.getByRole("region", { name: "Actions", exact: true });
+  await expect(actions).toBeFocused();
+  await expect(actions.getByText("Resolved.",{exact:true})).toBeInViewport();
   await page.getByLabel("Ack scope").selectOption("root_basename");
   await expect(page.getByRole("button",{name:"Acknowledge fixture",exact:true})).toBeVisible();
   await expect(page.getByText(/Plus 1 matching condition/)).toBeVisible();
   await page.getByRole("button",{name:"Acknowledge fixture",exact:true}).click();
   await expect(page.getByText(/acked: NEEDS-ASK/)).toBeVisible();
-  await page.getByRole("button",{name:"Pause pipeline",exact:true}).click();
+  await pausePipeline(page);
   await expect(page.getByText(/Pause REQUESTED/)).toBeVisible();
   await page.getByLabel("message").fill("forge-resume");
   const before=dispatchCalls().length;
@@ -67,6 +82,7 @@ test("empty fleet through spawn, answer, park/resolve, scoped ack, failures and 
   await expect(page.getByText(/Response lost/)).toHaveCount(0);
   await page.getByRole("button",{name:/^forge-e2e.*alpha/}).click();
   await page.getByRole("button",{name:"Reconcile same request"}).click();
+  await revealDelivery(page);
   await expect(page.getByText(/Delivered to pane 0/)).toBeVisible();
   expect(dispatchCalls().length).toBe(before+1);
   alter({tmux_fail:true,board_busy:true});

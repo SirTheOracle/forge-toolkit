@@ -11,8 +11,13 @@ const PATHS: Record<string, string[]> = {
   plus: ["M5 12h14", "M12 5v14"],
   x: ["M18 6 6 18", "m6 6 12 12"],
   settings: ["M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"],
+  "panel-right": ["M15 3v18"],
   "panel-left-close": ["M9 3v18", "m16 15-3-3 3-3"],
   "panel-left-open": ["M9 3v18", "m14 9 3 3-3 3"],
+  maximize: ["M8 3H5a2 2 0 0 0-2 2v3", "M16 3h3a2 2 0 0 1 2 2v3", "M8 21H5a2 2 0 0 1-2-2v-3", "M16 21h3a2 2 0 0 0 2-2v-3"],
+  minimize: ["M8 3v3a2 2 0 0 1-2 2H3", "M16 3v3a2 2 0 0 0 2 2h3", "M8 21v-3a2 2 0 0 0-2-2H3", "M16 21v-3a2 2 0 0 1 2-2h3"],
+  sun: ["M17 12a5 5 0 1 0-10 0 5 5 0 0 0 10 0ZM12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"],
+  moon: ["M20 15a9 9 0 0 1-11-11 9 9 0 1 0 11 11Z"],
   // command-center-activity-banner: the approved Status banner's state and footer icons.
   "list-ordered": ["M10 12h11", "M10 18h11", "M10 6h11", "M4 10h2", "M4 6h1v4", "M6 18H4c0-1 2-2 2-3s-1-1.5-2-1"],
   activity: ["M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"],
@@ -24,7 +29,7 @@ const PATHS: Record<string, string[]> = {
   "circle-check": ["m9 12 2 2 4-4"],
   "circle-pause": ["M10 15V9", "M14 15V9"],
 };
-const FRAMED = new Set(["square", "panel-left-close", "panel-left-open"]);
+const FRAMED = new Set(["square", "panel-left-close", "panel-left-open", "panel-right"]);
 /** Icons drawn inside the Lucide circle (r=10). */
 const CIRCLED = new Set(["clock-3", "circle-help", "circle-check", "circle-pause"]);
 

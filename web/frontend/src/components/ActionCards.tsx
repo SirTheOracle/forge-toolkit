@@ -1,6 +1,8 @@
 import { useState } from "react";
 import type { ActionBody } from "../api";
 import type { OperationReceipt, SessionDetailView } from "../types";
+import { actionableAsks } from "../session";
+import Icon from "./Icon";
 
 /** A native permission/trust selector cannot be answered by a pane-0 dispatch. */
 export const TERMINAL_REQUIRED = new Set(["NEEDS-PERMISSION"]);
@@ -37,18 +39,16 @@ interface Props {
 }
 
 const ACTION_LABEL: Record<string, string> = {
-  message: "Message", answer: "Answer", dismiss: "Dismiss", park: "Park", resolve: "Resolve", ack: "Acknowledge",
+  message: "Message", answer: "Answer", "answer-terminal": "Option", dismiss: "Dismiss", park: "Park", resolve: "Resolve", ack: "Acknowledge",
   pause: "Pause pipeline request", stop: "Stop pipeline request", clear: "Clear context",
   spawn: "New session", end: "End session", finish: "Finish cleanup",
 };
 
-/** The result of one action: a one-line verdict, the server's sentence, and the raw record
- * folded away unless something needs a second look. */
-export function Receipt({ receipt }: { receipt: OperationReceipt }) {
+function receiptVerdict(receipt: OperationReceipt) {
   const c = receipt.components;
   const busy = receipt.state === "queued" || receipt.state === "running";
   const clean = receipt.state === "exited" && receipt.rc === 0 && c.delivered !== false
-    && c.cleanup !== "failed" && !c.offers_redispatch && !receipt.uncertainty
+    && c.cleanup !== "failed" && c.cleanup !== "unknown" && !c.offers_redispatch && !receipt.uncertainty
     && c.spawn_result !== "refused_reuse"
     && (!["end", "finish"].includes(receipt.action) || c.end_result === "ended");
   const tone = busy ? "busy" : clean ? "ok" : "warn";
@@ -57,6 +57,23 @@ export function Receipt({ receipt }: { receipt: OperationReceipt }) {
     : receipt.state === "refused" ? "refused"
     : clean ? (c.delivered === true ? "delivered" : "done")
     : "check the result";
+  return { tone, label, verdict };
+}
+
+/** Only an ordinary delivery with no extra outcome to inspect can use the footer disclosure.
+ * Control, terminal-option, cleanup and acknowledgement records stay on their action surfaces. */
+export function deliveryLabel(receipt: OperationReceipt): string | null {
+  const { tone, label, verdict } = receiptVerdict(receipt);
+  if (!["message", "answer"].includes(receipt.action) || tone !== "ok" || verdict !== "delivered"
+      || receipt.stderr || receipt.truncated_output || receipt.components.refusal_code
+      || receipt.components.finalize === "deferred") return null;
+  return `${label} delivered`;
+}
+
+/** The action result, server summary and technical record. */
+export function Receipt({ receipt }: { receipt: OperationReceipt }) {
+  const c = receipt.components;
+  const { tone, label, verdict } = receiptVerdict(receipt);
   const hasFacts = c.delivered !== null || c.cleanup || c.lock_release_state || c.finalize
     || c.ack_outcome || c.spawn_result || receipt.stdout || receipt.stderr;
   return (
@@ -74,6 +91,7 @@ export function Receipt({ receipt }: { receipt: OperationReceipt }) {
         </p>
       )}
       {receipt.uncertainty && <p className="stale">{receipt.uncertainty}</p>}
+      {receipt.truncated_output && <p className="stale">The retained technical output was clipped.</p>}
       {hasFacts && (
         // An acknowledgement's record is its result (what was cleared), so it starts open.
         <details className="receipt-details" open={tone === "warn" || receipt.action === "ack"}>
@@ -151,13 +169,37 @@ export function AskCards({ asks, onAnswer, onDismiss, busy, mutationsEnabled, co
       </div>
       <details open={!collapsed}>
         <summary>Show question</summary>
-        <p className="provenance">{ask.text_label} · Ask {ask.ask_id} · {ask.mode}</p>
+        <p className="provenance">{[ask.text_label, `Ask ${ask.ask_id}`, ask.mode, ask.slug, ask.stage].filter(Boolean).join(" · ")}</p>
         <pre style={{ maxHeight: "40vh", overflow: "auto" }}>{ask.question_text ?? ask.snippet}</pre>
         {ask.text_state === "truncated" && <p className="stale">The saved question was clipped; the remainder was never retained and is not generated here.</p>}
         {!ask.actionable && <p className="stale">{ask.ownership_note}</p>}
       </details>
     </div>
   ))}</>;
+}
+
+/** Keep a single ask directly reachable. A list disclosure gives multiple asks one dock row. */
+export function QuestionTray({ detail, ...props }: Omit<Parameters<typeof AskCards>[0], "asks"> & {
+  detail: SessionDetailView;
+}) {
+  const asks = actionableAsks(detail);
+  const first = asks[0];
+  if (!first) return null;
+  const cards = <AskCards asks={asks} {...props} />;
+  return (
+    <div className="question-tray">
+      {asks.length === 1 ? cards : (
+        <details className="questions-list">
+          <summary>
+            <Icon name="message-square" />
+            <strong>{asks.length} questions</strong>
+            <span className="ask-snippet">{[first.worker, first.stage, first.snippet].filter(Boolean).join(" · ")}</span>
+          </summary>
+          {cards}
+        </details>
+      )}
+    </div>
+  );
 }
 
 /** Asks that cannot be answered from this page, folded away until asked for (Details). */

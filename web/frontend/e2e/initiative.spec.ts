@@ -1,3 +1,4 @@
+import { sessionActions } from "./helpers";
 import { expect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
 import { expandDiagnostics, fixtureCli, FIXTURE, removeAsk, resetFixture, writeFixtureFile } from "./helpers";
@@ -158,7 +159,7 @@ test("C3: every stage done and no PR is not full; an open PR changes nothing; a 
   await expectShare(stripBar(page), 8, 9);
   await shot(page, "C3-ready-for-pr");
   writeRecord(record("plan-c", "build", BUILD, { prs: [pr("open")] }));
-  await expect(strip(page)).toContainText("PR #41 open · recorded 2030-01-01", { timeout: 15_000 });
+  await expect(strip(page)).toContainText("PR #41 open", { timeout: 15_000 });
   await expectShare(stripBar(page), 8, 9);
   writeRecord(record("plan-c", "build", BUILD, { prs: [pr("merged")] }));
   await expect(strip(page)).toContainText("9 of 9 steps · PR #41 merged", { timeout: 15_000 });
@@ -282,7 +283,7 @@ test("small window: with the End panel open a long title stays one ellipsised li
   writeRecord(record("plan-h", "build", BUILD, { title: "An initiative whose title is far too long to fit on one line of a small window" }));
   select("plan-h");
   await openSession(page);
-  await page.getByRole("button", { name: "End session", exact: true }).click();
+  await (await sessionActions(page)).getByRole("button", { name: "End session", exact: true }).click();
   const title = strip(page).locator(".initiative-title");
   await expect(title).toBeVisible({ timeout: 15_000 });
   const [scroll, client, height] = await title.evaluate((el) => [el.scrollWidth, el.clientWidth, el.getBoundingClientRect().height]);

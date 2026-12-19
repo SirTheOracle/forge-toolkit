@@ -36,7 +36,8 @@ function dormantList(items: DormantSession[], project_id=PID, over: Partial<Dorm
 }
 const drow=(name:string, over: Partial<DormantSession> = {}): DormantSession=>({name,branch:"forge/"+name,last_activity:null,status:"dormant",reason:null,...over});
 it("shows the brand mark beside the product name as decoration, and the name stays the text (command-center-logo)",async()=>{
- mount();const name=await screen.findByText("Forge Command Center");
+ const { container } = mount();
+ const name = container.querySelector<HTMLElement>(".fi-brand")!;
  expect(name).toHaveClass("fi-brand");expect(name).toHaveTextContent(/^Forge Command Center$/);
  const mark=name.querySelector(".fi-mark");expect(mark).not.toBeNull();expect(mark).toHaveAttribute("aria-hidden","true");
  expect(mark).toBeEmptyDOMElement();expect(name.firstElementChild).toBe(mark);
@@ -176,8 +177,16 @@ it("recovers the exact lost intent after switching, departure and reload",async(
  await screen.findByText(/Session absent from/);
  fireEvent.click(await screen.findByRole("button",{name:"Reconcile same request"}));
  await screen.findByText(/callback cleanup FAILED/);
+ const polls = vi.mocked(api.getFleet).mock.calls.length;
+ vi.mocked(api.getFleet).mockResolvedValue({ ...departed, revision: departed.revision + 1 });
+ await waitFor(() => expect(api.getFleet).toHaveBeenCalledTimes(polls + 1), { timeout: 3000 });
+ expect(screen.getByText(/callback cleanup FAILED/)).toBeVisible();
+ expect(window.localStorage.getItem("forge-web.selection")).toBe("a");
  expect(mutations).toBe(1);expect(api.postAction).toHaveBeenCalledTimes(2);
  expect(vi.mocked(api.postAction).mock.calls[0]).toEqual(vi.mocked(api.postAction).mock.calls[1]);
+ fireEvent.click(screen.getByRole("button",{name:/^b · /}));
+ await waitFor(()=>expect(screen.getByRole("heading",{name:"b"})).toBeInTheDocument());
+ expect(screen.queryByText(/callback cleanup FAILED/)).toBeNull();
 });
 
 function echo(state: OperationReceipt["state"], delivered: boolean | null, sessionKey = "a") {
@@ -280,7 +289,7 @@ it("with an ask open and nothing chosen, Send posts a plain message (C13)",async
 it("an explicit answer choice posts answer and survives a remount and a reload (C11)",async()=>{
  withAsks(["a"]);const first=mount();fireEvent.click(await screen.findByRole("button",{name:/^a · /}));
  fireEvent.change(await screen.findByLabelText("message"),{target:{value:"take path A"}});
- fireEvent.click(await screen.findByRole("button",{name:"Answer ask-a instead"}));
+ fireEvent.click(await screen.findByRole("button",{name:"Answer"}));
  await screen.findByText(/Answering ask-a from codex-a/);
  expect(JSON.parse(window.sessionStorage.getItem("forge-web.draft-targets")||"{}")).toEqual({"a:composer":"k-a"});
  first.unmount();mount();                                   // a reload: fresh render reading sessionStorage
@@ -292,9 +301,10 @@ it("an explicit answer choice posts answer and survives a remount and a reload (
 it("an ask arriving mid-draft does not change the target",async()=>{
  mount();fireEvent.click(await screen.findByRole("button",{name:/^a · /}));
  fireEvent.change(await screen.findByLabelText("message"),{target:{value:"draft"}});
- expect(screen.queryByText(/Plain message/)).toBeNull();
+ expect(screen.getByText("Plain message to the orchestrator")).toBeVisible();
+ expect(screen.queryByRole("button",{name:"Answer"})).toBeNull();
  withAsks(["a"]);const f=await vi.mocked(api.getFleet)();vi.mocked(api.getFleet).mockResolvedValue({...f,revision:2});
- await screen.findByText(/Plain message/,{},{timeout:5000});
+ await screen.findByRole("button",{name:"Answer"},{timeout:5000});
  expect(screen.getByLabelText("message")).toHaveValue("draft");
  fireEvent.click(screen.getByRole("button",{name:"Send"}));
  await waitFor(()=>expect(api.postAction).toHaveBeenCalledWith("a","message",expect.objectContaining({text:"draft"})));
@@ -302,7 +312,7 @@ it("an ask arriving mid-draft does not change the target",async()=>{
 it("clears the draft and its stored choice on confirmed delivery of a composer answer",async()=>{
  withAsks(["a"]);vi.mocked(api.postAction).mockImplementation(echo("exited", true));
  await openA();fireEvent.change(screen.getByLabelText("message"),{target:{value:"path A"}});
- fireEvent.click(screen.getByRole("button",{name:"Answer ask-a instead"}));await screen.findByText(/Answering ask-a/);
+ fireEvent.click(screen.getByRole("button",{name:"Answer"}));await screen.findByText(/Answering ask-a/);
  fireEvent.click(screen.getByRole("button",{name:"Send"}));
  await waitFor(()=>expect(screen.getByLabelText("message")).toHaveValue(""));
  await waitFor(()=>expect(JSON.parse(window.sessionStorage.getItem("forge-web.draft-targets")||"{}")).toEqual({}));
@@ -358,7 +368,7 @@ it("an answer recorded but not delivered keeps the draft, drops the vanished cho
      components:{...receipt().components,recorded:true,delivered:false,cleanup:null,offers_redispatch:true}};});
  mount();fireEvent.click(await screen.findByRole("button",{name:/^a · /}));
  fireEvent.change(await screen.findByLabelText("message"),{target:{value:"path A"}});
- fireEvent.click(await screen.findByRole("button",{name:"Answer ask-alpha instead"}));await screen.findByText(/Answering ask-alpha/);
+ fireEvent.click(await screen.findByRole("button",{name:"Answer"}));await screen.findByText(/Answering ask-alpha/);
  fireEvent.click(screen.getByRole("button",{name:"Send"}));
  await screen.findByText("That question is no longer open. This will be sent as a plain message.",{},{timeout:5000});
  expect(screen.getByLabelText("message")).toHaveValue("path A");
@@ -376,7 +386,7 @@ it("labels Send, not Send and next, when the only other Needs-you row is already
  vi.mocked(api.postAction).mockImplementation(()=>new Promise(()=>{}));          // b's answer stays pending
  mount();fireEvent.click(await screen.findByRole("button",{name:/^b · /}));
  fireEvent.change(await screen.findByLabelText("message"),{target:{value:"for b"}});
- fireEvent.click(await screen.findByRole("button",{name:"Answer ask-b instead"}));await screen.findByText(/Answering ask-b/);
+ fireEvent.click(await screen.findByRole("button",{name:"Answer"}));await screen.findByText(/Answering ask-b/);
  fireEvent.click(screen.getByRole("button",{name:"Send and next"}));
  await waitFor(()=>expect(api.postAction).toHaveBeenCalledWith("b","answer",expect.objectContaining({ask_key:"k-b"})));
  fireEvent.click(screen.getByRole("button",{name:/^a · /}));
@@ -564,6 +574,64 @@ it("with no live session and Sessions collapsed, the launch form is still one co
  expect(await screen.findByRole("button",{name:"Start session"})).toBeVisible();
  expect(screen.queryByRole("button",{name:"Expand Sessions to start a session"})).toBeNull();
 });
+it.each([
+ { projects: false, sessions: false },
+ { projects: true, sessions: false },
+ { projects: false, sessions: true },
+ { projects: true, sessions: true },
+])("Focus restores the exact saved panel pair %o, preserving the selected session and draft", async (initial) => {
+ const storageKey = "forge-web.collapsed-panels";
+ window.localStorage.setItem(storageKey, JSON.stringify(initial));
+ const first = mount();
+ const draft = await screen.findByLabelText("message");
+ fireEvent.change(draft, { target: { value: "Draft while focused" } });
+ const focus = screen.getByRole("button", { name: "Focus on thread" });
+ fireEvent.click(focus);
+ expect(screen.getByRole("button", { name: "Restore panels" })).toBe(focus);
+ expect(document.getElementById("forge-project-panel")).not.toBeVisible();
+ expect(document.getElementById("forge-inbox-panel")).not.toBeVisible();
+ expect(screen.getByLabelText("message")).toBe(draft);
+ expect(draft).toHaveValue("Draft while focused");
+ expect(JSON.parse(window.localStorage.getItem(storageKey)!)).toEqual(initial);
+ fireEvent.click(focus);
+ expect(document.querySelector(".fi-rail")?.hasAttribute("data-collapsed")).toBe(initial.projects);
+ expect(document.querySelector(".fi-inbox")?.hasAttribute("data-collapsed")).toBe(initial.sessions);
+ fireEvent.click(focus);
+ first.unmount();
+ mount();
+ expect(await screen.findByLabelText("message")).toHaveValue("Draft while focused");
+ expect(screen.getByRole("button", { name: "Focus on thread" })).toBeInTheDocument();
+ expect(document.querySelector(".fi-rail")?.hasAttribute("data-collapsed")).toBe(initial.projects);
+ expect(document.querySelector(".fi-inbox")?.hasAttribute("data-collapsed")).toBe(initial.sessions);
+});
+it("leaves Focus and persists the visible pair after a manual fold change", async () => {
+ mount();
+ await screen.findByLabelText("message");
+ fireEvent.click(screen.getByRole("button", { name: "Focus on thread" }));
+ fireEvent.click(screen.getByRole("button", { name: "Expand Projects panel" }));
+ expect(screen.getByRole("button", { name: "Focus on thread" })).toBeInTheDocument();
+ expect(screen.getByRole("button", { name: "Collapse Projects panel" })).toBeInTheDocument();
+ expect(screen.getByRole("button", { name: "Expand Sessions panel" })).toBeInTheDocument();
+ expect(JSON.parse(window.localStorage.getItem("forge-web.collapsed-panels")!)).toEqual({ projects: false, sessions: true });
+});
+it("the toolbar Needs you count opens the scoped filter and preserves the selected draft", async () => {
+ const snapshot = twoProjects();
+ snapshot.sessions = snapshot.sessions.map((s) => ({ ...s, open_ask_count: 1 }));
+ vi.mocked(api.getFleet).mockResolvedValue(snapshot);
+ mount();
+ await screen.findByRole("button", { name: /^a · / });
+ fireEvent.click(screen.getByRole("button", { name: "Show only demo" }));
+ await waitFor(() => expect(rowNames()).toEqual(["a"]));
+ fireEvent.change(await screen.findByLabelText("message"), { target: { value: "This draft belongs to a" } });
+ fireEvent.click(screen.getByRole("button", { name: "Focus on thread" }));
+ fireEvent.click(screen.getByRole("button", { name: "1 needs you" }));
+ expect(screen.getByRole("button", { name: "Expand Projects panel" })).toBeInTheDocument();
+ expect(within(screen.getByRole("group", { name: "Inbox filter" })).getByRole("button", { name: /^Needs you/ }))
+   .toHaveAttribute("aria-pressed", "true");
+ expect(rowNames()).toEqual(["a"]);
+ expect(screen.getByLabelText("message")).toHaveValue("This draft belongs to a");
+ expect(JSON.parse(window.localStorage.getItem("forge-web.project-scope")!)).toEqual([PID]);
+});
 it("Stop is on the selected row and requests a stop for that exact session after a rapid selection change",async()=>{
  vi.mocked(api.postAction).mockResolvedValue({...receipt("exited"),action:"stop",session_key:"b",summary:"Stop REQUESTED for b."});
  mount();
@@ -578,33 +646,33 @@ it("Stop is on the selected row and requests a stop for that exact session after
 });
 // command-center-activity-banner (C7, Required behavior "Clear status when changing sessions").
 const panes=[{pane:0,label:"orchestrator",used_pct:17,tokens:"170k"},{pane:3,label:"codex-a",used_pct:0,tokens:null}];
-const disclosure=()=>document.querySelector("details.context-disclosure");
+const disclosure=()=>document.querySelector(".context-disclosure");
 it("keeps the Context used choice across a session switch, a poll and both rail toggles, collapsed on first visit",async()=>{
  let rev=1;vi.mocked(api.getFleet).mockImplementation(async()=>({...fleet(),revision:rev}));
  vi.mocked(api.getSession).mockImplementation(async key=>({...detail(key),revision:rev,pane_context:panes}));
  mount();fireEvent.click(await screen.findByRole("button",{name:/^a · /}));
- expect(await screen.findByText("Orchestrator · 17%")).toBeInTheDocument();
- expect(disclosure()).not.toHaveAttribute("open");
- fireEvent.click(screen.getByText("Context used"));
- await waitFor(()=>expect(disclosure()).toHaveAttribute("open"));
+ expect(await screen.findByRole("button", { name: "Context used · 17%" })).toBeInTheDocument();
+ expect(disclosure()).toHaveAttribute("hidden");
+ fireEvent.click(screen.getByRole("button", { name: /^Context used/ }));
+ await waitFor(()=>expect(disclosure()).not.toHaveAttribute("hidden"));
  const first=disclosure();
  fireEvent.click(screen.getByRole("button",{name:/^b · /}));
  await waitFor(()=>expect(screen.getByRole("heading",{name:"b"})).toBeInTheDocument());
  expect(disclosure()).not.toBe(first);                                                    // a new, keyed pane
- expect(disclosure()).toHaveAttribute("open");
+ expect(disclosure()).not.toHaveAttribute("hidden");
  rev=2;await waitFor(()=>expect(vi.mocked(api.getSession).mock.calls.length).toBeGreaterThanOrEqual(4),{timeout:5000});
- expect(disclosure()).toHaveAttribute("open");
+ expect(disclosure()).not.toHaveAttribute("hidden");
  fireEvent.click(screen.getByRole("button",{name:"Collapse Projects panel"}));
  fireEvent.click(screen.getByRole("button",{name:"Collapse Sessions panel"}));
- expect(disclosure()).toHaveAttribute("open");
+ expect(disclosure()).not.toHaveAttribute("hidden");
  fireEvent.click(screen.getByRole("button",{name:"Expand Sessions panel"}));
  fireEvent.click(screen.getByRole("button",{name:"Expand Projects panel"}));
- expect(disclosure()).toHaveAttribute("open");
- fireEvent.click(screen.getByText("Context used"));
- await waitFor(()=>expect(disclosure()).not.toHaveAttribute("open"));
+ expect(disclosure()).not.toHaveAttribute("hidden");
+ fireEvent.click(screen.getByRole("button", { name: /^Context used/ }));
+ await waitFor(()=>expect(disclosure()).toHaveAttribute("hidden"));
  fireEvent.click(screen.getByRole("button",{name:/^a · /}));
  await waitFor(()=>expect(screen.getByRole("heading",{name:"a"})).toBeInTheDocument());
- expect(disclosure()).not.toHaveAttribute("open");                                        // closing is kept too
+ expect(disclosure()).toHaveAttribute("hidden");                                        // closing is kept too
 },15000);
 it("switching sessions shows the new session's status, never the previous session's activity",async()=>{
  vi.mocked(api.getSession).mockImplementation(async key=>key==="a"
@@ -615,8 +683,10 @@ it("switching sessions shows the new session's status, never the previous sessio
  await waitFor(()=>expect(pane()).toHaveTextContent("Running a command: pytest -q"));
  fireEvent.click(screen.getByRole("button",{name:/^b · /}));
  await waitFor(()=>expect(screen.getByRole("heading",{name:"b"})).toBeInTheDocument());
+ const status=within(pane()).getByRole("button",{name:/^Orchestrator activity/});
+ expect(status).toHaveTextContent("Status unconfirmed");
+ fireEvent.click(status);
  const banner=within(pane()).getByRole("region",{name:"Orchestrator activity"});
- expect(banner).toHaveTextContent("Status unconfirmed");
  expect(banner).toHaveTextContent("Orchestrator status unavailable for this session.");
  expect(pane()).not.toHaveTextContent("pytest");
 });
@@ -625,8 +695,10 @@ it("keeps the app-wide Board busy apart from the selected orchestrator's freshne
  vi.mocked(api.getSession).mockImplementation(async key=>({...detail(key),orchestrator:orchestrator({state:"working",live:{...orchestrator().summary.live,state:"working",line:"Working.",kind:"tool",observed_by:"hook"}})}));
  mount();fireEvent.click(await screen.findByRole("button",{name:/^a · /}));
  expect(await screen.findByText("Board busy")).toBeInTheDocument();
+ const status=await screen.findByRole("button",{name:/^Orchestrator activity/});
+ expect(status).toHaveTextContent("Working");
+ fireEvent.click(status);
  const banner=await screen.findByRole("region",{name:"Orchestrator activity"});
- expect(within(banner).getByText("Working")).toBeInTheDocument();
  expect(banner).not.toHaveTextContent(/Last known|collection deferred|Board/);
 });
 it("dates the banner against the fleet poll clock, so a retained view's Last observed keeps growing",async()=>{
@@ -634,6 +706,7 @@ it("dates the banner against the fleet poll clock, so a retained view's Last obs
  vi.mocked(api.getSession).mockImplementation(async key=>({...detail(key),generated_at:"2026-12-04T11:50:00Z",
    orchestrator:orchestrator({state:"idle",live:{...orchestrator().summary.live,state:"idle",line:"Idle · last turn complete.",observed_by:"hook",observed_at:"2026-12-04T11:49:00Z"}},{collection:"stale"})}));
  mount();fireEvent.click(await screen.findByRole("button",{name:/^a · /}));
+ fireEvent.click(await screen.findByRole("button",{name:/^Orchestrator activity/}));
  const banner=await screen.findByRole("region",{name:"Orchestrator activity"});
  await waitFor(()=>expect(banner).toHaveTextContent("Last observed 11m ago"));       // 1m if App stops passing now
 });
@@ -692,6 +765,7 @@ it("a fleet poll alone moves a worker seat (cc-worker-live-activity): the detail
  const withWorkers=(state:"idle"|"working")=>{const f=fleet();f.sessions=f.sessions.map(s=>({...s,workers:block(state)}));return f;};
  vi.mocked(api.getFleet).mockResolvedValue(withWorkers("idle"));
  mount();fireEvent.click(await screen.findByRole("button",{name:/^a · /}));
+ fireEvent.click(await screen.findByRole("button",{name:/^Worker activity/}));
  const row=await screen.findByRole("region",{name:"Workers"});
  await within(row).findByText("Idle");
  vi.mocked(api.getFleet).mockResolvedValue(withWorkers("working"));

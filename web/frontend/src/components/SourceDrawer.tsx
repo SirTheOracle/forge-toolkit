@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { getSource } from "../api";
 import type { SourceStatus } from "../types";
 
@@ -8,22 +8,24 @@ interface Props {
 }
 
 export default function SourceDrawer({ sessionKey, sources }: Props) {
-  const [open, setOpen] = useState<string | null>(null);
-  const [body, setBody] = useState<string>("");
-  const [error, setError] = useState<string>("");
-
+  type Reading =
+    | { key: string; state: "loading" }
+    | { key: string; state: "ready"; body: string }
+    | { key: string; state: "error"; error: string };
+  const [reading, setReading] = useState<Reading | null>(null);
+  const generation = useRef(0);
   async function show(key: string) {
-    if (open === key) {
-      setOpen(null);
+    const request = ++generation.current;
+    if (reading?.key === key) {
+      setReading(null);
       return;
     }
-    setOpen(key);
-    setBody("");
-    setError("");
+    setReading({ key, state: "loading" });
     try {
-      setBody(await getSource(sessionKey, key));
+      const body = await getSource(sessionKey, key);
+      if (request === generation.current) setReading({ key, state: "ready", body });
     } catch (exc) {
-      setError(String(exc));
+      if (request === generation.current) setReading({ key, state: "error", error: String(exc) });
     }
   }
 
@@ -34,7 +36,7 @@ export default function SourceDrawer({ sessionKey, sources }: Props) {
         {sources.map((source) => (
           <div key={source.key} style={{ display: "contents" }}>
             <dt>
-              <button className="link" onClick={() => void show(source.key)}>
+              <button className="link" aria-expanded={reading?.key === source.key} onClick={() => void show(source.key)}>
                 {source.label}
               </button>
             </dt>
@@ -51,10 +53,11 @@ export default function SourceDrawer({ sessionKey, sources }: Props) {
           </div>
         ))}
       </dl>
-      {open && error && <p className="bad">{error}</p>}
+      {reading?.state === "loading" && <p role="status">Loading source…</p>}
+      {reading?.state === "error" && <p className="bad" role="alert">{reading.error}</p>}
       {/* React renders a string child as a TEXT NODE. Markdown and YAML from .dev/ are shown
           escaped by construction — there is no dangerouslySetInnerHTML anywhere in this app. */}
-      {open && !error && <pre>{body}</pre>}
+      {reading?.state === "ready" && <pre>{reading.body}</pre>}
     </div>
   );
 }

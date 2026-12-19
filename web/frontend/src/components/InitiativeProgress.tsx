@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import type { InitiativePR, InitiativeProgress, InitiativeStep } from "../types";
 import type { RichLinks } from "../links";
 import { isUrl } from "../links";
+import Icon from "./Icon";
 
 /**
  * cc-initiative-progress-bar S10. The initiative's progress as a segmented bar.
@@ -83,11 +84,14 @@ function Segments({ initiative, status, mark }: { initiative: InitiativeProgress
   );
 }
 
-function PrChip({ pr, prs, links }: { pr: InitiativePR; prs: InitiativePR[]; links?: RichLinks }) {
+function PrChip({ pr, prs, links, compact = false }: {
+  pr: InitiativePR; prs: InitiativePR[]; links?: RichLinks; compact?: boolean;
+}) {
   // R3 rule 7: the shown PR's own number and state; repo-qualified when the recorded PRs span more
   // than one repository; the tooltip lists every recorded PR.
   const multiRepo = new Set(prs.map((p) => p.repo)).size > 1;
   const label = `PR ${multiRepo ? `${pr.repo}#${pr.number}` : `#${pr.number}`} ${pr.state}`;
+  const text = !compact && pr.url ? `${label}: ${pr.url}` : label;
   const listing = prs.length > 1 ? prs.map((p) => `${p.repo}#${p.number} ${p.state}`).join("\n") : null;
   // A link only through the orchestrator-link rule (cc-clickable-links): `isUrl` decides, and the click
   // goes to the backend's open (`links.open`, as RichText's links do), never page navigation. It is
@@ -110,8 +114,8 @@ function PrChip({ pr, prs, links }: { pr: InitiativePR; prs: InitiativePR[]; lin
     <div className="initiative-pr" data-state={pr.state} title={listing ?? undefined}>
       {links && url ? (
         <button type="button" className="rich-link" aria-label={`Open ${url} in browser`} title={listing ?? url}
-          aria-busy={busy || undefined} onClick={() => open(url)}>{`${label}: ${url}`}</button>
-      ) : <span>{pr.url ? `${label}: ${pr.url}` : label}</span>}
+          aria-busy={busy || undefined} onClick={() => open(url)}>{text}</button>
+      ) : <span>{text}</span>}
       {busy && slow && <span className="rich-link-note" role="status">Still opening…</span>}
       {problem && <span className="rich-link-problem" role="alert">{problem}</span>}
     </div>
@@ -119,27 +123,62 @@ function PrChip({ pr, prs, links }: { pr: InitiativePR; prs: InitiativePR[]; lin
 }
 
 /** The pane strip: title, the bar, "n of N steps [· k skipped] · words", the shown PR. */
-export function InitiativeStrip({ initiative, status, links }: {
+export function InitiativeStrip({ initiative, status, links, open = false, onOpenChange }: {
   initiative: InitiativeProgress | null | undefined; status?: Status; links?: RichLinks;
+  open?: boolean; onOpenChange?: (open: boolean) => void;
 }) {
+  const id = useId();
   if (!hasInitiative(initiative)) return null;
   const { done, total, skipped, text, title } = initiative;
   const tooltip = [skippedTitle(initiative), initiative.end_result ? `End result: ${initiative.end_result}` : ""]
     .filter(Boolean).join("\n");
   return (
-    <section className="initiative-strip" aria-label={`Initiative: ${title}`} data-condition={initiative.condition}
-      title={tooltip || undefined}>
-      <p className="initiative-title" title={title}>{title}</p>
-      <div className="initiative-bar" role="progressbar" aria-label={`${title} progress`} aria-valuemin={0}
-        aria-valuemax={total} aria-valuenow={done} aria-valuetext={`${done} of ${total} steps done. ${text}`}>
-        <Segments initiative={initiative} status={status} mark />
+    <section className="initiative-area" aria-label={`Initiative: ${title}`} data-condition={initiative.condition}>
+      <div className="initiative-runline">
+        <div className="initiative-strip" data-condition={initiative.condition} title={tooltip || undefined}>
+          <p className="initiative-title" title={title}>{title}</p>
+          <div className="initiative-bar" role="progressbar" aria-label={`${title} progress`} aria-valuemin={0}
+            aria-valuemax={total} aria-valuenow={done} aria-valuetext={`${done} of ${total} steps done. ${text}`}>
+            <Segments initiative={initiative} status={status} mark />
+          </div>
+          <p className="initiative-meta">
+            <span className="initiative-count">{done} of {total} steps</span>
+            {skipped > 0 && <span className="initiative-skipped"> · {skipped} skipped</span>}
+            <span className="initiative-text"> · {text}</span>
+          </p>
+          {initiative.shown_pr && <PrChip pr={initiative.shown_pr} prs={initiative.prs ?? []} links={links} compact />}
+        </div>
+        <button type="button" className="readout-toggle initiative-toggle" aria-label="Pipeline steps"
+          aria-controls={id} aria-expanded={open} onClick={() => onOpenChange?.(!open)}>
+          <Icon name="chevron-down" className="readout-chevron" />
+        </button>
       </div>
-      <p className="initiative-meta">
-        <span className="initiative-count">{done} of {total} steps</span>
-        {skipped > 0 && <span className="initiative-skipped"> · {skipped} skipped</span>}
-        <span className="initiative-text"> · {text}</span>
-      </p>
-      {initiative.shown_pr && <PrChip pr={initiative.shown_pr} prs={initiative.prs ?? []} links={links} />}
+      <div className="readout-panel initiative-breakdown" id={id} hidden={!open} tabIndex={open ? 0 : undefined}>
+        <h4>{title}</h4>
+        <p>{initiative.slug} · {initiative.kind} · {text}</p>
+        {initiative.end_result && <p>End result · {initiative.end_result}</p>}
+        {initiative.closed && <p>Closed{initiative.closed_reason ? ` · ${initiative.closed_reason}` : ""}</p>}
+        {initiative.attention && <p className="stale">Pipeline needs attention</p>}
+        {initiative.source_at && <p className="provenance">Recorded {initiative.source_at}</p>}
+        <ul className="initiative-steplist">
+          {initiative.steps.map((step) => (
+            <li key={step.id} aria-current={step.id === initiative.current_step ? "step" : undefined}>
+              <Icon name={step.state === "done" ? "circle-check" : step.state === "skipped" ? "minus" : "chevron-right"} />
+              <span>{stepTitle(step)}{step.skip_reason ? ` · ${step.skip_reason}` : ""}</span>
+            </li>
+          ))}
+        </ul>
+        {(initiative.prs?.length ?? 0) > 0 && (
+          <ul className="initiative-prs" aria-label="Recorded pull requests">
+            {initiative.prs.map((pr) => (
+              <li key={`${pr.repo}#${pr.number}`}>
+                <PrChip pr={pr} prs={initiative.prs} links={links} />
+                <p className="provenance">Recorded {pr.recorded_at}</p>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
     </section>
   );
 }

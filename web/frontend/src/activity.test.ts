@@ -137,6 +137,17 @@ describe("activitySignals and announcement", () => {
     expect(observed("idle", "stale")).toBe("Last observed 4m ago");
   });
 
+  it("F2b: flags idleDetail only for an idle view whose line carries the accepted-limit text (F-034)", () => {
+    const limit = "Idle · last turn complete · a background command is not tracked · implementation returned, not yet picked up.";
+    const withLimit = activitySignals(makeDetail("a", { orchestrator: orchestrator({ state: "idle", activity: limit,
+      live: { ...orchestrator().summary.live, state: "idle", line: limit, kind: "none", observed_by: "records" } }) }));
+    expect(withLimit.idleDetail).toBe(true);
+    const plainIdle = activitySignals(makeDetail("a", { orchestrator: orchestrator({ state: "idle" }) }));
+    expect(plainIdle.idleDetail).toBe(false);
+    const workingState = activitySignals(makeDetail("a", { orchestrator: orchestrator({ state: "working" }) }));
+    expect(workingState.idleDetail).toBe(false);
+  });
+
   it("strips a non-last part's trailing period before the join separator (A2), keeping every qualifier", () => {
     const d = makeDetail("a", { orchestrator: orchestrator({ state: "idle",
       live: { ...orchestrator().summary.live, state: "idle", line: "Idle." },
@@ -145,6 +156,28 @@ describe("activitySignals and announcement", () => {
     // Previously ["running status unconfirmed.", "not recently confirmed"] -> joined by the renderer's
     // " · " as "running status unconfirmed. · not recently confirmed" (the A2 defect).
     expect(activitySignals(d).activity.map((p) => p.text)).toEqual(["running status unconfirmed", "not recently confirmed"]);
+  });
+
+  it("V1: workingRow is a hook-verified non-model Working turn, mutually exclusive with thinking", () => {
+    const base = orchestrator().summary.live;
+    const thinking = activitySignals(makeDetail("a", { orchestrator: orchestrator({ state: "working",
+      live: { ...base, state: "working", line: "Thinking or writing", kind: "model", observed_by: "hook" } }) }));
+    expect(thinking).toMatchObject({ thinking: true, workingRow: false });
+    for (const kind of ["tool", "agent", "worker_stage", "background"] as const) {
+      const working = activitySignals(makeDetail("a", { orchestrator: orchestrator({ state: "working",
+        live: { ...base, state: "working", line: "Running a command: pytest -q", kind, observed_by: "hook" } }) }));
+      expect(working).toMatchObject({ thinking: false, workingRow: true });
+    }
+    // Generic/unverified evidence (no hook, or a retained view) is never a workingRow, same bar as thinking.
+    const unverified = activitySignals(makeDetail("a", { orchestrator: orchestrator({ state: "working",
+      live: { ...base, state: "working", line: "Working on your request.", kind: "tool", observed_by: "records" } }) }));
+    expect(unverified.workingRow).toBe(false);
+    const retained = activitySignals(makeDetail("a", { orchestrator: orchestrator({ state: "working",
+      live: { ...base, state: "working", line: "Running a command: pytest -q", kind: "tool", observed_by: "hook" } },
+      { collection: "stale" }) }));
+    expect(retained.workingRow).toBe(false);
+    // Not working at all (idle, waiting on the owner, …): no row either.
+    expect(activitySignals(makeDetail("a", { orchestrator: orchestrator({ state: "idle" }) })).workingRow).toBe(false);
   });
 
   it("announces state and obligation with one closing mark", () => {

@@ -126,6 +126,7 @@ it("keeps Pause and Stop callbacks byte-shaped while exposing End separately",()
  const first=render(<QueryClientProvider client={new QueryClient({defaultOptions:{queries:{retry:false}}})}><SessionDetail detail={detail} mutationsEnabled draft="" draftTick={0} onDraftChange={()=>undefined}
   onAction={action} busy={false} receipt={null} problem={null} endOpen={false} onEndOpen={open} endPanel={null}/></QueryClientProvider>);
  fireEvent.click(screen.getByRole("button",{name:"Pause pipeline"})); expect(action).toHaveBeenCalledWith("pause",{control:"pause"});
+ fireEvent.click(screen.getByRole("button",{name:"Session actions"}));
  fireEvent.click(screen.getByRole("button",{name:"End session"})); expect(open).toHaveBeenCalledTimes(1); first.unmount();
  const fleet=makeFleet([makeCard("x")]),stop=vi.fn();
  render(<Inbox fleet={fleet} rows={buildInbox(fleet,{})} selected="x" onSelect={()=>undefined} filter="all" onFilter={()=>undefined} onStop={stop}/>);

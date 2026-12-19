@@ -1,3 +1,4 @@
+import { pausePipeline } from "./helpers";
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import { collapseDiagnostics, expandDiagnostics, fixtureCli, resetFixture } from "./helpers";
@@ -38,7 +39,7 @@ for (const scheme of ["light", "dark"] as const) {
   test(`Details is styled from the tokens in the ${scheme} theme`, async ({ page }, info) => {
     await page.emulateMedia({ colorScheme: scheme });
     await openSession(page);
-    await page.getByRole("button", { name: "Pause pipeline", exact: true }).click();
+    await pausePipeline(page);
     await expect(page.locator(".receipt").first()).toBeVisible();
     await expandDiagnostics(page);
     await expect(page.getByRole("heading", { name: "Stage facts" })).toBeVisible();
@@ -81,6 +82,8 @@ test("at 800px the three columns stay side by side; at 390px the session pane dr
 test("at 390px the page scrolls vertically and the composer stays reachable at the end (container on #root)", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await openSession(page);
+  longConversation(4);
+  await expect(page.locator(".conversation").getByText(/^answer 4:/)).toBeVisible({ timeout: 15_000 });
   expect(await page.evaluate(() => document.scrollingElement!.scrollHeight > window.innerHeight)).toBe(true);
   await page.evaluate(() => window.scrollTo(0, document.scrollingElement!.scrollHeight));
   await expect(page.locator(".composer-dock")).toBeInViewport();
@@ -121,6 +124,47 @@ function longConversation(turns: number) {
     fixtureCli("turn-complete", "--name", "forge-e2e", "--text", `answer ${n}: ${"here is what I found. ".repeat(10)}`);
   }
 }
+
+test("at 320px both independent panels and the composer remain reachable", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 700 });
+  await openSession(page);
+  const projects = page.getByRole("navigation", { name: "Projects" });
+  const sessions = page.getByRole("region", { name: "Sessions", exact: true });
+  const toggle = page.getByRole("button", { name: "Focus on thread" });
+  const input = page.getByLabel("message");
+  await input.fill("narrow draft");
+  for (const [projectsFolded, sessionsFolded] of [[false, false], [true, false], [true, true], [false, true]]) {
+    const projectsToggle = projects.getByRole("button", { name: /(?:Expand|Collapse) Projects panel/ });
+    const sessionsToggle = sessions.getByRole("button", { name: /(?:Expand|Collapse) Sessions panel/ });
+    if ((await projectsToggle.getAttribute("aria-expanded")) === String(projectsFolded)) await projectsToggle.press("Enter");
+    if ((await sessionsToggle.getAttribute("aria-expanded")) === String(sessionsFolded)) await sessionsToggle.press("Enter");
+    await toggle.press("Enter");
+    await expect(page.getByRole("button", { name: "Restore panels" })).toBeFocused();
+    await page.getByRole("button", { name: "Restore panels" }).press("Enter");
+    await expect(projectsToggle).toHaveAttribute("aria-expanded", String(!projectsFolded));
+    await expect(sessionsToggle).toHaveAttribute("aria-expanded", String(!sessionsFolded));
+    expect((await sessions.boundingBox())!.height).toBeGreaterThan(30);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(321);
+    await input.scrollIntoViewIfNeeded();
+    await expect(input).toBeInViewport();
+    await expect(input).toHaveValue("narrow draft");
+  }
+});
+
+test("board read age and state are reachable by keyboard in the narrow header", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 700 });
+  await openSession(page);
+  const disclosure = page.locator(".fi-board-status");
+  const summary = disclosure.locator("summary");
+  await expect(summary).toBeVisible();
+  await summary.press("Enter");
+  await expect(disclosure.locator(".fi-pop")).toBeVisible();
+  await expect(disclosure.locator(".fi-pop")).toContainText(/last (read|successful read)/i);
+  await summary.press("Escape");
+  await expect(disclosure.locator(".fi-pop")).toBeHidden();
+  await expect(summary).toBeFocused();
+});
+
 const gapToBottom = (page: Page) =>
   page.locator(".conversation").evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight);
 

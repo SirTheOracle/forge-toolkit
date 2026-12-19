@@ -1,15 +1,15 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { FleetSnapshot, OperationReceipt, PaneContext, SessionDetailView, WorkersBlock } from "../types";
 import { sessionLinks } from "../links";
 import type { ActionBody } from "../api";
-import { Receipt, useActionDrafts } from "./ActionCards";
+import { deliveryLabel, QuestionTray, Receipt, useActionDrafts } from "./ActionCards";
 import Composer from "./Composer";
 import Icon from "./Icon";
 import SessionDetailsPanel from "./SessionDetailsPanel";
 import { InitiativeStrip, hasInitiative } from "./InitiativeProgress";
-import { ActivityBanner, QuestionTray, TranscriptPanel } from "./OrchestratorView";
+import { ActivityBanner, TranscriptPanel } from "./OrchestratorView";
 import WorkerRow from "./WorkerRow";
 import { useReplyTarget } from "../hooks/useReplyTarget";
 
@@ -45,7 +45,7 @@ interface Props {
   /** The session's project name: the subtitle when there is no pipeline (the mock's fallback). */
   projectName?: string | null;
   /** D6: present only for an unassigned regular session with an eligible Git repository. */
-  onSaveAsProject?: () => void;
+  onSaveAsProject?: (trigger: HTMLElement) => void;
   saveAsProjectDisabled?: boolean;
   endOpen?: boolean;
   onEndOpen?: () => void;
@@ -107,25 +107,27 @@ export function ContextMeters({ panes }: { panes: PaneContext[] }) {
   );
 }
 
-/** "Context used", collapsed by default (C7): the compact line names the orchestrator's (pane 0)
- * reading; the meters show on demand. A native disclosure, so it is keyboard operable. Absent
- * when no pane was read. */
+/** The compact reading is the orchestrator's (pane 0), regardless of inventory order. */
 export function ContextDisclosure({ panes, open, onOpenChange }: {
   panes: PaneContext[]; open: boolean; onOpenChange: (open: boolean) => void;
 }) {
+  const id = useId();
   if (panes.length === 0) return null;
-  const orchestrator = panes.find((p) => p.pane === 0);
-  const line = !orchestrator ? null
-    : orchestrator.used_pct === null ? "Orchestrator · unavailable" : `Orchestrator · ${orchestrator.used_pct}%`;
+  const pct = panes.find((pane) => pane.pane === 0)?.used_pct ?? null;
+  const line = pct === null ? "Unavailable" : `${pct}%`;
   return (
-    <details className="context-disclosure" open={open}
-      onToggle={(event) => { const next = event.currentTarget.open; if (next !== open) onOpenChange(next); }}>
-      <summary className="context-summary">
-        <span className="context-label"><Icon name="chevron-right" className="context-chevron" />Context used</span>
-        {line && <span className="context-line">{line}</span>}
-      </summary>
-      <ContextMeters panes={panes} />
-    </details>
+    <>
+      <button type="button" className="readout-toggle context-summary" aria-expanded={open}
+        aria-controls={id} aria-label={`Context used · ${line}`} onClick={() => onOpenChange(!open)}>
+        <span className="context-ring" aria-hidden="true" style={{ "--context-pct": `${pct ?? 0}%` } as CSSProperties} />
+        <span className="context-label">Context</span>
+        <span className="context-line">{line}</span>
+        <Icon name="chevron-down" className="readout-chevron" />
+      </button>
+      <div className="context-disclosure readout-panel" id={id} hidden={!open} tabIndex={open ? 0 : undefined}>
+        <ContextMeters panes={panes} />
+      </div>
+    </>
   );
 }
 
@@ -134,15 +136,55 @@ export function ContextDisclosure({ panes, open, onOpenChange }: {
 export default function SessionDetail(props: Props) {
   const { detail, outcome } = props;
   const [open, setOpen] = useState(false);
+  const [actionsOutcomeId, setActionsOutcomeId] = useState<string | null>(null);
   const [ownContext, setOwnContext] = useState(false);
   const contextOpen = props.contextOpen ?? ownContext;
+  const panes = detail.pane_context ?? [];
+  const contextVisible = contextOpen && panes.length > 0;
   const setContextOpen = props.onContextOpenChange ?? setOwnContext;
   // Clearing cannot be undone, so the button asks once before it sends anything.
   const [confirmClear, setConfirmClear] = useState(false);
+  const [readout, setReadout] = useState<"pipeline" | "activity" | "workers" | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuId = useId();
+  const menu = useRef<HTMLDivElement>(null);
+  const menuTrigger = useRef<HTMLButtonElement>(null);
+  const keepContext = useRef<HTMLButtonElement>(null);
+  const endWasOpen = useRef(false);
+  const toggleReadout = (key: NonNullable<typeof readout>, next: boolean) => {
+    if (contextVisible) setContextOpen(false);
+    setReadout(next ? key : null);
+  };
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const pointer = (event: PointerEvent) => {
+      if (!menu.current?.contains(event.target as Node)) setMenuOpen(false);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      setMenuOpen(false);
+      menuTrigger.current?.focus();
+    };
+    document.addEventListener("pointerdown", pointer);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("pointerdown", pointer);
+      document.removeEventListener("keydown", escape);
+    };
+  }, [menuOpen]);
+
+  useEffect(() => { if (confirmClear) keepContext.current?.focus(); }, [confirmClear]);
+  useEffect(() => {
+    if (endWasOpen.current && !props.endOpen && document.activeElement === document.body) menuTrigger.current?.focus();
+    endWasOpen.current = Boolean(props.endOpen);
+  }, [props.endOpen]);
   useEffect(() => { setConfirmClear(false); }, [detail.identity.key]);
   const drafts = useActionDrafts(detail.identity.key);
   const disabled = props.busy || !props.mutationsEnabled;
   const inDetails = Boolean(outcome && DETAILS_ACTIONS.has(outcome.action));
+  const compactLabel = outcome?.receipt && !outcome.error && !outcome.recovery && !props.busy
+    ? deliveryLabel(outcome.receipt) : null;
   const input = useRef<HTMLTextAreaElement | null>(null);
   const noop = useRef((_key: string | undefined) => undefined).current;
   const reply = useReplyTarget(detail, props.chosenAsk, props.onChooseAsk ?? noop);
@@ -159,24 +201,41 @@ export default function SessionDetail(props: Props) {
   const toggle = (next: boolean) => {
     setOpen(next);
     if (next) props.onDetailsOpen?.();
+    else setActionsOutcomeId(null);
   };
 
-  // A park/resolve/ack outcome opens Details ONCE per request id (survives reload), so the owner
-  // sees it; closing it again is respected for that same outcome.
+  // Bring each new park, resolve or acknowledgement outcome into view once per request.
   useEffect(() => {
     if (!outcome || !inDetails || !(outcome.receipt || outcome.error || outcome.recovery)) return;
     let seen: string[] = [];
     try { seen = JSON.parse(window.sessionStorage.getItem(OPENED) || "[]"); } catch { seen = []; }
     if (seen.includes(outcome.requestId)) return;
     window.sessionStorage.setItem(OPENED, JSON.stringify([...seen, outcome.requestId].slice(-50)));
+    setActionsOutcomeId(outcome.requestId);
     toggle(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [outcome, inDetails]);
 
+  const closeMenu = () => {
+    setMenuOpen(false);
+    menuTrigger.current?.focus();
+  };
+  const closeClear = () => {
+    setConfirmClear(false);
+    menuTrigger.current?.focus();
+  };
+  const saveProject = (trigger: HTMLElement) => {
+    closeMenu();
+    props.onSaveAsProject?.(trigger);
+  };
+
+  const chooseAndFocus = (askKey: string | undefined) => {
+    reply.choose(askKey);
+    input.current?.focus();
+  };
   const insertResume = () => {
     props.onDraftChange("forge-resume");
-    reply.choose(undefined);                       // programmatic text is a plain message
-    input.current?.focus();
+    chooseAndFocus(undefined);                     // programmatic text is a plain message
   };
 
   return (
@@ -195,23 +254,44 @@ export default function SessionDetail(props: Props) {
         </div>
         <div className="session-actions">
           {props.onSaveAsProject && (
-            <button className="head-save-project" disabled={props.saveAsProjectDisabled} aria-haspopup="dialog" onClick={props.onSaveAsProject}>Save as project</button>
+            <button className="head-save-project" disabled={props.saveAsProjectDisabled} aria-haspopup="dialog"
+              onClick={(event) => props.onSaveAsProject?.(event.currentTarget)}>Save as project</button>
           )}
-          <button disabled={disabled} title={CAVEAT} onClick={() => props.onAction("pause", { control: "pause" })}>Pause pipeline</button>
-          <button disabled={disabled} className="danger" aria-expanded={props.endOpen}
-            onClick={() => props.onEndOpen?.()}>End session</button>
-          {confirmClear ? (
-            <span className="confirm" role="group" aria-label="Confirm clearing the orchestrator's context">
-              <span className="confirm-text">The orchestrator will forget this conversation.</span>
-              <button className="confirm-yes" disabled={disabled}
-                onClick={() => { setConfirmClear(false); props.onAction("clear", { control: "clear" }); }}>Clear it</button>
-              <button onClick={() => setConfirmClear(false)}>Keep it</button>
-            </span>
-          ) : (
-            <button disabled={disabled} title="Types /clear into the orchestrator's pane, so it starts fresh. Workers are not touched."
-              onClick={() => setConfirmClear(true)}>Clear context</button>
-          )}
-          <button aria-expanded={open} onClick={() => toggle(!open)}>Details</button>
+          <button className="head-pause" aria-label="Pause pipeline" disabled={disabled} title={CAVEAT}
+            onClick={() => props.onAction("pause", { control: "pause" })}>
+            <Icon name="circle-pause" /><span>Pause<span className="action-long"> pipeline</span></span>
+          </button>
+          <button aria-expanded={open} onClick={() => toggle(!open)}>
+            <Icon name="panel-right" />{open ? "Thread" : "Details"}
+          </button>
+          <div className="session-menu" ref={menu}>
+            <button type="button" ref={menuTrigger} aria-label="Session actions" aria-expanded={menuOpen}
+              aria-controls={menuId} onClick={() => setMenuOpen(!menuOpen)}>
+              <svg width="18" height="16" viewBox="0 0 18 16" fill="currentColor" aria-hidden="true">
+                <circle cx="3" cy="8" r="1.5" /><circle cx="9" cy="8" r="1.5" /><circle cx="15" cy="8" r="1.5" />
+              </svg>
+            </button>
+            <div id={menuId} className="session-menu-panel" role="group" aria-label="Session actions" hidden={!menuOpen}>
+              <div className="session-menu-heading"><strong>Session actions</strong>
+                <button type="button" aria-label="Close session actions" onClick={closeMenu}><Icon name="x" /></button>
+              </div>
+              {props.onSaveAsProject && (
+                <button className="menu-save-project" disabled={props.saveAsProjectDisabled} aria-haspopup="dialog"
+                  onClick={() => { if (menuTrigger.current) saveProject(menuTrigger.current); }}>Save as project</button>
+              )}
+              <button className="menu-pause" disabled={disabled} title={CAVEAT}
+                onClick={() => { closeMenu(); props.onAction("pause", { control: "pause" }); }}>
+                <Icon name="circle-pause" /> Pause pipeline
+              </button>
+              <button disabled={disabled} onClick={() => { closeMenu(); props.onAction("stop", { control: "stop" }); }}>
+                <Icon name="square" /> Stop pipeline
+              </button>
+              <button disabled={disabled} title="Types /clear into the orchestrator's pane, so it starts fresh. Workers are not touched."
+                onClick={() => { closeMenu(); setConfirmClear(true); }}>Clear context</button>
+              <button className="danger" disabled={disabled || !props.onEndOpen} aria-expanded={Boolean(props.endOpen)}
+                onClick={() => { closeMenu(); props.onEndOpen?.(); }}>End session</button>
+            </div>
+          </div>
         </div>
       </header>
       {/* V-3: inside `.session-summary`, not a sibling of it, so the end dialog never claims a
@@ -220,31 +300,51 @@ export default function SessionDetail(props: Props) {
           overlap the activity card and Context used while the dialog was open. */}
       <div className="session-summary">
         {props.endPanel}
-        <InitiativeStrip initiative={initiative} status={detail.orchestrator?.summary.state} links={initiativeLinks} />
-        <ActivityBanner detail={detail} now={props.now} />
-        <WorkerRow block={props.workers !== undefined ? props.workers : detail.workers} />
-        <ContextDisclosure panes={detail.pane_context ?? []} open={contextOpen} onOpenChange={setContextOpen} />
+        {confirmClear && (
+          <div className="confirm" role="group" aria-label="Confirm clearing the orchestrator's context"
+            onKeyDown={(event) => { if (event.key === "Escape") closeClear(); }}>
+            <span className="confirm-text">The orchestrator will forget this conversation.</span>
+            <button className="confirm-yes" disabled={disabled}
+              onClick={() => { closeClear(); props.onAction("clear", { control: "clear" }); }}>Clear it</button>
+            <button ref={keepContext} onClick={closeClear}>Keep it</button>
+          </div>
+        )}
+        <InitiativeStrip initiative={initiative} status={detail.orchestrator?.summary.state} links={initiativeLinks}
+          open={!contextVisible && readout === "pipeline"} onOpenChange={(next) => toggleReadout("pipeline", next)} />
+        <div className="session-readouts">
+          <ActivityBanner detail={detail} now={props.now} open={!contextVisible && readout === "activity"}
+            onOpenChange={(next) => toggleReadout("activity", next)} />
+          <WorkerRow block={props.workers !== undefined ? props.workers : detail.workers}
+            open={!contextVisible && readout === "workers"} onOpenChange={(next) => toggleReadout("workers", next)} />
+          <ContextDisclosure panes={panes} open={contextOpen}
+            onOpenChange={(next) => { setReadout(null); setContextOpen(next); }} />
+        </div>
       </div>
-      <TranscriptPanel detail={detail} hidden={open} onAnswer={props.onAction} busy={props.busy} outcome={outcome}
+      <TranscriptPanel detail={detail} now={props.now} hidden={open} onAnswer={props.onAction} busy={props.busy} outcome={outcome}
         mutationsEnabled={props.mutationsEnabled} />
       {open && (
         <SessionDetailsPanel detail={detail} mutationsEnabled={props.mutationsEnabled} onAction={props.onAction}
           busy={props.busy} receipt={null} problem={null} drafts={drafts} onInsertResume={insertResume}
-          controls={props.onSaveAsProject && (
-            <button disabled={props.saveAsProjectDisabled} aria-haspopup="dialog" onClick={props.onSaveAsProject}>Save as project</button>
-          )}
-          outcome={outcome && inDetails ? <OutcomeView outcome={outcome} /> : null} />
+          actionsOutcomeId={actionsOutcomeId} outcome={outcome && inDetails ? <OutcomeView outcome={outcome} /> : null} />
       )}
       <footer className="composer-dock">
-        {!open && <QuestionTray detail={detail} onAnswer={reply.choose} onDismiss={props.onAction}
+        {!open && <QuestionTray detail={detail} onAnswer={chooseAndFocus} onDismiss={props.onAction}
           busy={props.busy} mutationsEnabled={props.mutationsEnabled} />}
-        {outcome && !inDetails && (
+        {outcome && !inDetails && !compactLabel && (
           <div className="dock-outcome"><OutcomeView outcome={outcome} /></div>
         )}
         <Composer detail={detail} mutationsEnabled={props.mutationsEnabled} draft={props.draft}
           onDraftChange={props.onDraftChange} onAction={props.onSend ?? props.onAction} busy={props.busy}
-          sendLabel={props.sendLabel} target={reply.target} onChoose={reply.choose} notice={reply.notice}
-          onDismissNotice={reply.dismiss} inputRef={input} />
+          sendLabel={props.sendLabel} target={reply.target} onChoose={chooseAndFocus} notice={reply.notice}
+          onDismissNotice={reply.dismiss} inputRef={input} workerTrayVisible={!open}
+          delivery={compactLabel && outcome?.receipt && (
+            <details className="delivery-outcome" key={outcome.requestId}>
+              <summary><Icon name="circle-check" />{compactLabel}
+                {outcome.receipt.duplicate && <span> · duplicate request</span>}
+              </summary>
+              <div className="dock-outcome"><Receipt receipt={outcome.receipt} /></div>
+            </details>
+          )} />
       </footer>
     </div>
   );

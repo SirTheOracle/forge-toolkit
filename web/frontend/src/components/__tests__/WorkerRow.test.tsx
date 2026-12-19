@@ -1,4 +1,4 @@
-import { act, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Inbox from "../Inbox";
 import WorkerRow from "../WorkerRow";
@@ -27,8 +27,38 @@ describe("WorkerRow", () => {
     expect(container).toBeEmptyDOMElement();
   });
 
+  it("summarizes work and prompts while closed and discloses exact seat evidence", () => {
+    const options = block(four([{ state: "working", kind: "turn" },
+      { state: "at_prompt", reason: "permission", line: "Shell request awaiting approval" }]));
+    const onOpenChange = vi.fn();
+    const ui = render(<WorkerRow block={options} onOpenChange={onOpenChange} />);
+    const toggle = screen.getByRole("button", { name: "Worker activity · 1 working, 1 at a prompt" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("region", { name: "Workers" })).toBeNull();
+    fireEvent.click(toggle);
+    expect(onOpenChange).toHaveBeenCalledWith(true);
+    ui.rerender(<WorkerRow block={options} open onOpenChange={onOpenChange} />);
+    const tray = screen.getByRole("region", { name: "Workers" });
+    expect(toggle).toHaveAttribute("aria-controls", tray.id);
+    expect(tray).toHaveTextContent("Shell request awaiting approval");
+    expect(tray).toHaveTextContent("Respond in this worker’s tmux pane.");
+    expect(tray.querySelector("time")).toHaveAttribute("datetime", at(0));
+  });
+
+  it("qualifies idle counts with freshness and inventory", () => {
+    const idle = four([]);
+    const ui = render(<WorkerRow block={block(idle)} />);
+    expect(screen.getByRole("button", { name: "Worker activity · 4 idle" })).toBeVisible();
+    act(() => vi.advanceTimersByTime(7000));
+    expect(screen.getByRole("button", { name: "Worker activity · No live reading" })).toBeVisible();
+    ui.rerender(<WorkerRow block={block([], { inventory_ok: false })} />);
+    expect(screen.getByRole("button", { name: "Worker activity · Inventory unavailable" })).toBeVisible();
+    ui.rerender(<WorkerRow block={block(four([{ state: "unconfirmed" }]), { server_now: at(7000) })} />);
+    expect(screen.getByRole("button", { name: "Worker activity · Workers" })).toBeVisible();
+  });
+
   it("is a labelled list of four seats, each one phrase, traces hidden from assistive tech", () => {
-    render(<WorkerRow block={block(four([{ state: "working", kind: "turn", since: at(-240_000) },
+    render(<WorkerRow open block={block(four([{ state: "working", kind: "turn", since: at(-240_000) },
       { state: "at_prompt", reason: "question" }, { state: "idle" }, { state: "not_running", reason: "agent_exited" }]))} />);
     const list = within(screen.getByRole("region", { name: "Workers" })).getByRole("list");
     const items = within(list).getAllByRole("listitem");
@@ -40,7 +70,7 @@ describe("WorkerRow", () => {
   });
 
   it("V-F1: the state cell carries a title with the full word (+ meta), a fallback for any state the layout cannot fit", () => {
-    render(<WorkerRow block={block(four([{ state: "working", kind: "background", since: at(-60_000) },
+    render(<WorkerRow open block={block(four([{ state: "working", kind: "background", since: at(-60_000) },
       { state: "idle" }, { state: "not_running", reason: "agent_exited" }, { state: "unconfirmed", reason: "unreadable" }]))} />);
     const titleOf = (label: string) => screen.getByText(label).closest(".worker-seat")!.querySelector(".worker-state")!.getAttribute("title");
     expect(titleOf("claude-opus")).toBe("Working · background · 1 min · Background command");
@@ -49,7 +79,7 @@ describe("WorkerRow", () => {
   });
 
   it("cc-worker-idle-since: a seat with no since renders the bare state word and speaks no duration", () => {
-    render(<WorkerRow block={block(four([{ state: "idle", since: null }, { state: "working", kind: "turn", since: null },
+    render(<WorkerRow open block={block(four([{ state: "idle", since: null }, { state: "working", kind: "turn", since: null },
       { state: "idle", since: at(-120_000) }, { state: "at_prompt", reason: "permission", since: null }]))} />);
     const seatOf = (label: string) => screen.getByText(label).closest(".worker-seat")!;
     const titleOf = (label: string) => seatOf(label).querySelector(".worker-state")!.getAttribute("title");
@@ -60,11 +90,11 @@ describe("WorkerRow", () => {
     const items = within(screen.getByRole("region", { name: "Workers" })).getAllByRole("listitem");
     expect(items.map((li) => li.getAttribute("aria-label"))).toEqual([
       "claude-opus: idle", "claude-sonnet: working", "codex-a: idle, 2 minutes", "codex-b: at a permission prompt"]);
-    for (const label of ["claude-opus", "claude-sonnet", "codex-b"]) expect(seatOf(label).textContent).not.toMatch(/\d/);
+    for (const label of ["claude-opus", "claude-sonnet", "codex-b"]) expect(seatOf(label).querySelector(".worker-state")?.textContent).not.toMatch(/\d/);
   });
 
   it("only a fresh working turn moves; background and sub-agents are still", () => {
-    render(<WorkerRow block={block(four([{ state: "working", kind: "background" }, { state: "working", kind: "agents" },
+    render(<WorkerRow open block={block(four([{ state: "working", kind: "background" }, { state: "working", kind: "agents" },
       { state: "working", kind: "turn" }, { state: "unconfirmed", reason: "unreadable" }]))} />);
     const traces = Array.from(document.querySelectorAll(".worker-trace"));
     expect(traces.map((t) => [t.getAttribute("data-trace"), t.getAttribute("data-moving")])).toEqual([
@@ -72,23 +102,23 @@ describe("WorkerRow", () => {
   });
 
   it("goes stale with no new block: every seat reads No live reading, nothing moves", () => {
-    render(<WorkerRow block={block(four([{ state: "working", kind: "turn" }, { state: "working", kind: "background" },
+    render(<WorkerRow open block={block(four([{ state: "working", kind: "turn" }, { state: "working", kind: "background" },
       { state: "at_prompt", reason: "permission" }, { state: "idle" }]))} />);
     expect(screen.getAllByText("Working")).toHaveLength(1);
     act(() => { vi.advanceTimersByTime(7000); });
     expect(screen.queryByText("Working")).toBeNull();
-    expect(screen.getAllByText("No live reading")).toHaveLength(4);
+    expect(within(screen.getByRole("region", { name: "Workers" })).getAllByText("No live reading")).toHaveLength(4);
     expect(document.querySelector('[data-moving="true"]')).toBeNull();
   });
 
   it("announces only on entering at_prompt", () => {
     const live = () => document.querySelector('[aria-live="polite"]')!;
-    const { rerender } = render(<WorkerRow block={block(four([{ state: "at_prompt", reason: "permission" }, {}, {}, {}]))} />);
+    const { rerender } = render(<WorkerRow open block={block(four([{ state: "at_prompt", reason: "permission" }, {}, {}, {}]))} />);
     expect(live()).toHaveTextContent("");                                         // first sight: silent
-    rerender(<WorkerRow block={block(four([{ state: "working", kind: "turn" }, {}, {}, {}]), { server_now: at(1500) })} />);
-    rerender(<WorkerRow block={block(four([{ state: "idle" }, {}, {}, {}]), { server_now: at(1600) })} />);
+    rerender(<WorkerRow open block={block(four([{ state: "working", kind: "turn" }, {}, {}, {}]), { server_now: at(1500) })} />);
+    rerender(<WorkerRow open block={block(four([{ state: "idle" }, {}, {}, {}]), { server_now: at(1600) })} />);
     expect(live()).toHaveTextContent("");                                         // working <-> idle: silent
-    rerender(<WorkerRow block={block(four([{}, { state: "at_prompt", reason: "question" }, {}, {}]), { server_now: at(1700) })} />);
+    rerender(<WorkerRow open block={block(four([{}, { state: "at_prompt", reason: "question" }, {}, {}]), { server_now: at(1700) })} />);
     expect(live()).toHaveTextContent("claude-sonnet is at a question");
   });
 });

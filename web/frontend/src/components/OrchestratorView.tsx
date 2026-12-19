@@ -4,15 +4,15 @@ import { ApiProblem, getTranscript } from "../api";
 import type {
   AwaitingOwner, FleetSnapshot, OperationReceipt, SessionDetailView, TranscriptMessage, TranscriptPage,
 } from "../types";
-import { AskCards, TERMINAL_REQUIRED } from "./ActionCards";
+import { TERMINAL_REQUIRED } from "./ActionCards";
 import Icon from "./Icon";
 import type { IconName } from "./Icon";
 import RichText from "./RichText";
 import { sessionLinks } from "../links";
 import type { RichLinks } from "../links";
 import { findAskingMessage, isPaneZeroDialog, workerNotices } from "../session";
-import { activitySignals, announcement, THINKING_LABEL } from "../activity";
-import type { ActivityState } from "../activity";
+import { activitySignals, announcement, STATE_LABEL, THINKING_LABEL } from "../activity";
+import type { ActivityPart, ActivityState } from "../activity";
 import { relativeAge } from "../text";
 import { useStickToBottom } from "../hooks/useStickToBottom";
 
@@ -31,63 +31,88 @@ function ThinkingDots() {
   return <span className="thinking-dots" aria-hidden="true"><i /><i /><i /></span>;
 }
 
-/** The approved Status banner (command-center-activity-banner): what the orchestrator is doing
- * now, then a ruled footer with Last completed and Needs you. It sits above the transcript and
- * never creates transcript rows; the full questions stay in the transcript and question tray. */
-export function ActivityBanner({ detail, now }: { detail: SessionDetailView; now?: string }) {
+/** Three still dots: real work (a tool, agent or worker-stage wait) is running. Never animates,
+ * so Working never reads like Thinking (see styles.css's Thinking comment). Decorative. */
+function WorkingDots() {
+  return <span className="working-dots" aria-hidden="true"><i /><i /><i /></span>;
+}
+
+/** The same activity text the banner shows, without its per-part title tooltips (not needed in
+ * the thread, where the row is already next to the message it followed). */
+function activityText(parts: ActivityPart[]): string {
+  return parts.map((part) => part.text).join(" · ");
+}
+
+/** The compact activity line and its full readout share one set of signals. */
+export function ActivityBanner({ detail, now, open = false, onOpenChange }: {
+  detail: SessionDetailView; now?: string; open?: boolean; onOpenChange?: (open: boolean) => void;
+}) {
   const id = useId();
-  // `now` is the fleet poll clock; activitySignals compares against the later of it and the
-  // detail's own generated_at. The transcript (MessageItem) keeps detail.generated_at (C8).
   const a = activitySignals(detail, detail.orchestrator ? [] : boardTerminal(detail), now ?? null);
   const owed = a.needs.kind === "terminal" || a.needs.kind === "ask" || a.needs.kind === "message";
   const evidence = [...a.evidence, ...(a.observed ? [a.observed] : [])];
+  const nowLine = a.activity.map((part, index) => (
+    <Fragment key={part.key}>{index > 0 && " · "}<span title={part.title}>{part.text}</span></Fragment>
+  ));
   return (
-    <section className={`activity-banner activity-${a.tone}`} aria-labelledby={id} data-state={a.state}
-      data-stale={a.stale || undefined} data-thinking={a.thinking || undefined}>
-      <div className="activity-head">
+    <>
+      <button type="button" className={`activity-banner readout-toggle activity-${a.tone}`}
+        aria-label={`Orchestrator activity · ${a.label}${a.thinkingFor ? ` · ${a.thinkingFor}` : ""}`}
+        aria-controls={id} aria-expanded={open} onClick={() => onOpenChange?.(!open)}
+        data-state={a.state} data-stale={a.stale || undefined} data-thinking={a.thinking || undefined}>
         <span className="activity-orb">
           {a.thinking ? <ThinkingDots /> : <Icon name={a.stale ? "clock-3" : STATE_ICON[a.state]} />}
         </span>
-        <div className="activity-main">
-          <h4 className="activity-title" id={id}>Orchestrator activity</h4>
-          <p className="activity-state">
-            <strong className="activity-label">{a.label}</strong>
-            {a.pendingStage && <span className="activity-pending">{a.pendingStage}</span>}
+        <strong className="activity-label">{a.label}</strong>
+        {a.thinkingFor && <span className="activity-duration">· {a.thinkingFor}</span>}
+        {!open && !a.thinking && (a.state === "working" || a.state === "waiting_work" || a.idleDetail)
+          && <span className="activity-preview">{nowLine}</span>}
+        <Icon name="chevron-down" className="readout-chevron" />
+      </button>
+      {a.completed.stage && (
+        <span className="activity-recent" data-complete={!a.completed.outcome || undefined}>
+          <Icon name={a.completed.outcome ? "minus" : "circle-check"} />
+          <span>Last · {a.completed.text}</span>
+        </span>
+      )}
+      {owed && (
+        <span className="activity-owed">
+          {a.needs.kind === "terminal" ? "Terminal input" : "Needs you"}{a.needs.more > 0 && ` · +${a.needs.more}`}
+        </span>
+      )}
+      <section className={`activity-detail readout-panel activity-${a.tone}`} id={id}
+        aria-label="Orchestrator activity" hidden={!open} tabIndex={open ? 0 : undefined}>
+        <h4 className="activity-title">Orchestrator activity</h4>
+        {a.pendingStage && <p className="activity-pending">{a.pendingStage}</p>}
+        <p className="activity-now">{nowLine}</p>
+        {evidence.length > 0 && (
+          <p className={a.stale ? "activity-evidence activity-stale" : "activity-evidence"}>
+            {a.stale && <Icon name="clock-3" />}<span>{evidence.join(" · ")}</span>
           </p>
-          <p className="activity-now">
-            {a.activity.map((part, index) => (
-              <Fragment key={part.key}>{index > 0 && " · "}<span title={part.title}>{part.text}</span></Fragment>
-            ))}
-          </p>
-          {evidence.length > 0 && (
-            <p className={a.stale ? "activity-evidence activity-stale" : "activity-evidence"}>
-              {a.stale && <Icon name="clock-3" />}<span>{evidence.join(" · ")}</span>
-            </p>
-          )}
-        </div>
-      </div>
-      <div className="activity-foot">
-        <div className={a.completed.stage && !a.completed.outcome ? "activity-aux activity-completed is-complete" : "activity-aux activity-completed"}>
-          <Icon name={a.completed.stage ? "circle-check" : "minus"} />
-          <div>
-            <p className="activity-aux-label">Last completed</p>
-            <p className="activity-aux-value">{a.completed.text}</p>
+        )}
+        <div className="activity-foot">
+          <div className={a.completed.stage && !a.completed.outcome ? "activity-aux activity-completed is-complete" : "activity-aux activity-completed"}>
+            <Icon name={a.completed.stage ? "circle-check" : "minus"} />
+            <div>
+              <p className="activity-aux-label">Last completed</p>
+              <p className="activity-aux-value">{a.completed.text}</p>
+            </div>
+          </div>
+          <div className={owed ? "activity-aux activity-needs is-needed" : "activity-aux activity-needs"}>
+            <Icon name={!owed ? "minus" : a.needs.kind === "terminal" ? "terminal" : "message-square"} />
+            <div>
+              <p className="activity-aux-label">Needs you</p>
+              <p className="activity-aux-value">
+                {owed && a.needs.lastKnown ? "Last known: " : ""}{a.needs.text}
+                {a.needs.more > 0 && <span className="activity-more"> +{a.needs.more} more</span>}
+              </p>
+              {a.needs.route && <p className="activity-route">{a.needs.route}</p>}
+            </div>
           </div>
         </div>
-        <div className={owed ? "activity-aux activity-needs is-needed" : "activity-aux activity-needs"}>
-          <Icon name={!owed ? "minus" : a.needs.kind === "terminal" ? "terminal" : "message-square"} />
-          <div>
-            <p className="activity-aux-label">Needs you</p>
-            <p className="activity-aux-value">
-              {owed && a.needs.lastKnown ? "Last known: " : ""}{a.needs.text}
-              {a.needs.more > 0 && <span className="activity-more"> +{a.needs.more} more</span>}
-            </p>
-            {a.needs.route && <p className="activity-route">{a.needs.route}</p>}
-          </div>
-        </div>
-      </div>
+      </section>
       <p className="fi-sr-only" role="status" aria-atomic="true">{announcement(a)}</p>
-    </section>
+    </>
   );
 }
 
@@ -135,7 +160,7 @@ function TerminalBlock({ item, name, onAnswer, busy, outcome, mutationsEnabled }
   };
   const showButtons = item.answerable && Boolean(item.dialog_id) && Boolean(onAnswer);
   return (
-    <div className="open-item terminal-required">
+    <div className="open-item terminal-required" data-thread-anchor="">
       <p className="open-meta">Answer in the terminal{item.pane_label ? ` · ${item.pane_label}` : ""}</p>
       {item.question && <p className="open-text">{item.question}</p>}
       <p>{item.text}</p>
@@ -191,14 +216,14 @@ export function OpenItems({ detail, matched, onAnswer, busy, outcome, mutationsE
         name={detail.identity.name} onAnswer={onAnswer} busy={busy} outcome={outcome}
         mutationsEnabled={mutationsEnabled} />)}
       {questions.map((item, n) => (
-        <div className="open-item asking" key={`m${n}`}>
+        <div className="open-item asking" data-thread-anchor="" key={`m${n}`}>
           <p className="open-meta">Orchestrator is asking</p>
           <div className="open-text"><RichText text={item.question ?? item.text} links={links} /></div>
         </div>
       ))}
       {notices.map((item, n) => {
         const heading = `A worker (${item.pane_label ?? "another pane"}) is waiting for terminal permission.`;
-        return <div className="open-item worker-notice" key={`w${n}${item.text}`}>
+        return <div className="open-item worker-notice" data-thread-anchor="" key={`w${n}${item.text}`}>
           <p className="open-meta">{heading}</p>
           {item.text && item.text !== heading && <p>{item.text}</p>}
           <p className="provenance">It never means the orchestrator is waiting. {item.detail}</p>
@@ -206,19 +231,6 @@ export function OpenItems({ detail, matched, onAnswer, busy, outcome, mutationsE
       })}
     </div>
   );
-}
-
-export function QuestionTray({ detail, onAnswer, onDismiss, busy, mutationsEnabled }: {
-  detail: SessionDetailView;
-  onAnswer: (key: string | undefined) => void;
-  onDismiss: Parameters<typeof AskCards>[0]["onDismiss"];
-  busy: boolean;
-  mutationsEnabled: boolean;
-}) {
-  const asks = detail.asks.filter((ask) => ask.actionable);
-  if (asks.length === 0) return null;
-  return <div className="question-tray"><AskCards asks={asks} onAnswer={onAnswer}
-    onDismiss={onDismiss} busy={busy} mutationsEnabled={mutationsEnabled} /></div>;
 }
 
 function speaker(m: TranscriptMessage): string {
@@ -243,7 +255,7 @@ function MessageItem({ m, now, asking, links }: {
   const age = relativeAge(m.occurred_at, now);
   const firstLine = m.text.split(/\r?\n/, 1)[0] || "Intermediate update";
   return (
-    <li className={`message message-${m.role}${asking ? " asking" : ""}${m.kind === "interim" ? " message-interim" : ""}`}>
+    <li data-thread-anchor="" className={`message message-${m.role}${asking ? " asking" : ""}${m.kind === "interim" ? " message-interim" : ""}`}>
       <div className="message-head">
         <span className={asking ? "speaker open-meta" : "speaker"}>{asking ? "Orchestrator is asking" : speaker(m)}</span>
         {" "}
@@ -284,8 +296,8 @@ function merge(a: TranscriptMessage[], b: TranscriptMessage[]): TranscriptMessag
 /** The conversation, always mounted for the selected session (hidden, not unmounted, while Details
  * is open). Keyed by session + transcript revision so a bare 2 s poll never refetches; earlier
  * pages are kept across revisions. Open items follow the last message. */
-export function TranscriptPanel({ detail, hidden = false, onAnswer, busy, outcome, mutationsEnabled }: {
-  detail: SessionDetailView; hidden?: boolean;
+export function TranscriptPanel({ detail, hidden = false, onAnswer, busy, outcome, mutationsEnabled, now }: {
+  detail: SessionDetailView; hidden?: boolean; now?: string;
   onAnswer?: TerminalAnswerAction; busy?: boolean; outcome?: TerminalAnswerOutcome | null;
   mutationsEnabled?: boolean;
 }) {
@@ -346,12 +358,14 @@ export function TranscriptPanel({ detail, hidden = false, onAnswer, busy, outcom
   };
   const page = newest.data;
   const messages = merge(older, page?.messages ?? []);
-  // The thinking row sits after the last message, where the owner's own message just landed. It
-  // counts as a new last item so an owner at the bottom is kept at the bottom when it appears.
-  const signals = activitySignals(detail);
+  // The thinking/working row sits after the last message, where the owner's own message just
+  // landed. It counts as a new last item so an owner at the bottom is kept at the bottom when it
+  // appears.
+  const signals = activitySignals(detail, [], now ?? null);
   const lastId = messages[messages.length - 1]?.message_id;
+  const liveRowKey = signals.thinking ? "thinking" : signals.workingRow ? "working" : null;
   useStickToBottom(scroller, messages[0]?.message_id,
-    signals.thinking && lastId !== undefined ? `${lastId}:thinking` : lastId, hidden);
+    liveRowKey && lastId !== undefined ? `${lastId}:${liveRowKey}` : lastId, hidden);
   // A conversational question is marked on the message that asked it (F6); else a trailing block.
   const { askingIds, matched } = useMemo(() => {
     const ids = new Set<string>();
@@ -381,11 +395,20 @@ export function TranscriptPanel({ detail, hidden = false, onAnswer, busy, outcom
             links={links} />)}
         </ol>
         {signals.thinking && (
-          <div className="thinking-row">
+          <div className="thinking-row" data-thread-anchor="">
             <p className="message-head"><span className="speaker">Orchestrator</span></p>
             <p className="thinking-bubble">
               <ThinkingDots />
               <span>{THINKING_LABEL}{signals.thinkingFor ? ` · ${signals.thinkingFor}` : ""}</span>
+            </p>
+          </div>
+        )}
+        {signals.workingRow && (
+          <div className="working-row" data-thread-anchor="">
+            <p className="working-bubble">
+              <WorkingDots />
+              <strong>{STATE_LABEL.working}</strong>
+              <span>{activityText(signals.activity)}</span>
             </p>
           </div>
         )}

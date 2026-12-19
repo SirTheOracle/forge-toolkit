@@ -59,11 +59,18 @@ export interface ActivitySignals {
   state: ActivityState;
   label: string;
   stale: boolean;
+  /** Idle, but `activity` still carries a live qualifier worth showing glanceably (F-034: the
+   * accepted-limit / "not tracked" detail), e.g. an auto-background fallback. */
+  idleDetail: boolean;
   tone: ActivityTone;
   /** A hook-observed open turn with nothing running yet (live.kind "model"); never on a retained view. */
   thinking: boolean;
   /** How long this thinking stretch has lasted ("12s"), when `thinking` and a start is known. */
   thinkingFor: string | null;
+  /** A hook-observed turn with real work running (a tool, agent or worker-stage wait; never
+   * "model"): verified Working, as opposed to `thinking`. Never on a retained view, never together
+   * with `thinking`. */
+  workingRow: boolean;
   pendingStage: string | null;
   activity: ActivityPart[];
   /** Evidence limits and the retained-view collection note. */
@@ -150,8 +157,8 @@ export function activitySignals(detail: SessionDetailView, fallback: AwaitingOwn
   const needs = needsYou(detail, fallback);
   const pendingStage = detail.stage.session_pending_stage;
   if (!view) {
-    return { state: "unknown", label: STATE_LABEL.unknown, stale: false, tone: "neutral", thinking: false,
-      thinkingFor: null, pendingStage,
+    return { state: "unknown", label: STATE_LABEL.unknown, stale: false, idleDetail: false, tone: "neutral", thinking: false,
+      thinkingFor: null, workingRow: false, pendingStage,
       activity: [{ key: "unavailable", text: UNAVAILABLE }], evidence: [], observed: null, completed, needs };
   }
   const s = view.summary;
@@ -178,6 +185,10 @@ export function activitySignals(detail: SessionDetailView, fallback: AwaitingOwn
   const stale = view.collection === "stale";
   // Thinking needs real turn evidence (the hook), not the generic fallback line (F-029).
   const thinking = !stale && s.state === "working" && live.kind === "model" && live.observed_by === "hook"
+    && liveState;
+  // The mockup-approved in-thread counterpart to `thinking`: real work (a tool, agent or
+  // worker-stage wait), not the model turn itself, so the two rows never show together (V1).
+  const workingRow = !stale && s.state === "working" && live.kind !== "model" && live.observed_by === "hook"
     && liveState;
   // F-009: `waiting_owner` never takes the liveState branch, so the background-task note the
   // fleet card already carries in this same `live.line` must be kept here.
@@ -208,7 +219,8 @@ export function activitySignals(detail: SessionDetailView, fallback: AwaitingOwn
   return {
     state: s.state,
     label: stale ? `Last known · ${STATE_LABEL[s.state]}` : thinking ? THINKING_LABEL : STATE_LABEL[s.state],
-    stale, tone: toneOf(s.state, stale), thinking, thinkingFor: thinking ? duration : null, pendingStage, activity, evidence,
+    stale, idleDetail, tone: toneOf(s.state, stale), thinking, thinkingFor: thinking ? duration : null, workingRow,
+    pendingStage, activity, evidence,
     // The plan asks for an observation age for working / background work and for a retained view.
     observed: age && (stale || s.state === "working" || s.state === "waiting_work")
       ? `${stale ? "Last observed" : "Observed"} ${age}` : null,
