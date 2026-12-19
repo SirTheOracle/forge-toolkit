@@ -14,8 +14,11 @@ Slug: {slug}
 
 Follow the fix-coder skill at {worker_skill}
 
+<<<INCLUDE _integrate>>>
+<<<BEGIN_COLLAPSED>>>
 This is the MECHANICAL stage. You apply a vetted fix plan to the codebase exactly as written. You do NOT redesign, you do NOT re-plan, you do NOT extend scope.
 
+<<<END_COLLAPSED>>>
 Project config: .claude/forge-project.yml
 Fix plan: .dev/proposals/{slug}/fix-plan.md
 Diagnosis (reference only — do NOT re-diagnose): .dev/proposals/{slug}/diagnosis.md
@@ -29,8 +32,10 @@ Progress ticks for the Command Center bar (best-effort; they never block this st
 - A WARN from either command is safe to ignore: continue the stage. On a resumed run, re-declare the
   same ids (an identical declaration is a no-op); never pass --replace.
 
+<<<BEGIN_COLLAPSED>>>
 Read fix-plan.md and execute the plan's Changes section as exact diffs. Apply Defenses + Test Plan exactly as specified. Commit each commit group with a clear conventional-commits message. After each commit group, run the test plan items relevant to that group. After all commit groups land, run the full validation suite from the plan.
 
+<<<END_COLLAPSED>>>
 Hard scope rules:
 - Files outside the plan's Changes section are off-limits. If the plan touches video_prompt_service.py + the ltx23 system prompt + tests, you do NOT touch unrelated files. If a touch is required and not in the plan, STOP and report — do not silently expand scope.
 - Do NOT modify the fix-plan.md. The plan is frozen at this stage.

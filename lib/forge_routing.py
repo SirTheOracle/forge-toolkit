@@ -238,10 +238,28 @@ def decide(stage, *, policy, runtime, assets, rollout, roster, mode,
         if quick_eligible:
             default = "codex-a" if "codex-a" in auto_available else None
 
-        if mode in ("explicit", "assigned"):
+        author = spec["role"] == "author"
+        peer = next(w for w in policy["tiers"][tier] if w.startswith("codex-"))
+        integrator = next(w for w in policy["tiers"][tier] if w != peer)
+        author_blocked = history.get("author_fallback") if author else None
+        busy_peer = peer not in restricted and unavailable.get(peer, "").startswith("busy:")
+        if mode == "auto" and author_blocked:
+            if integrator in ready:
+                selected, status, reason = integrator, "selected", author_blocked
+            else:
+                reason = author_blocked
+            waived = [*waived, author_blocked]
+        elif mode == "auto" and author and busy_peer:
+            if history.get("author_wait_expired") and integrator in ready:
+                selected, status, reason = integrator, "selected", "author-fallback:peer-busy-timeout"
+            else:
+                reason = "author-peer-busy"
+        elif mode in ("explicit", "assigned"):
             if not request:
                 raise ValueError("named route requires a worker")
-            if unavailable.get(request) == "absent":
+            if author_blocked:
+                status, reason = "refused", author_blocked
+            elif unavailable.get(request) == "absent":
                 status, reason = "refused", "worker-absent"
             elif request in restricted:
                 status, reason = "refused", restricted[request]
@@ -252,8 +270,6 @@ def decide(stage, *, policy, runtime, assets, rollout, roster, mode,
         elif quick_eligible and mode == "auto":
             if "codex-a" in ready:
                 selected, status, reason = "codex-a", "selected", "quick-author-pin"
-            elif history.get("author_wait_expired") and "claude-opus" in ready:
-                selected, status, reason = "claude-opus", "selected", "author-fallback:peer-busy-timeout"
             else:
                 reason = "author-peer-busy"
         elif ranking:
@@ -278,7 +294,7 @@ def decide(stage, *, policy, runtime, assets, rollout, roster, mode,
             status, reason = "local-prerequisites", "no-eligible-throughput-worker"
         if selected and mode == "auto" and spec["role"] == "author" and not selected.startswith("codex-"):
             dispatch_stage = stage.removesuffix("-author")
-            if reason != "author-fallback:peer-busy-timeout":
+            if not reason or not reason.startswith("author-fallback:"):
                 reason = "author-collapse"
             peer = next(w for w in policy["tiers"][tier] if w != selected)
             if peer not in roster or peer in restricted:

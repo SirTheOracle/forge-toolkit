@@ -805,6 +805,8 @@ STAGE_SKILL = {
     'proposal': 'adversarial-proposal',      'proposal-lite': 'adversarial-lite',
     'implementation': 'adversarial-implementation',
     'coding': 'forge-coder',
+    'coding-author': 'forge-coder',          'qa-fix-author': 'forge-coder',
+    'fix-code-author': 'fix-coder',
     'qa': 'adversarial-qa',                  'qa-retry': 'adversarial-qa',
     'qa-live-retry': 'adversarial-qa',       'verify': 'adversarial-verify',
     'fix-reproduce': 'fix-reproducer',       'fix-investigate': 'adversarial-investigate',

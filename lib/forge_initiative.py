@@ -99,8 +99,8 @@ TEMPLATES = {
         {"id": "implementation", "title": "Implementation plan", "stages": ["implementation"],
          "rework": ["impl-revise"]},
         {"id": "impl-review", "title": "Implementation review", "stages": ["impl-review"]},
-        {"id": "coding", "title": "Coding", "stages": ["coding"], "task_noun": "commit group"},
-        {"id": "qa", "title": "QA", "stages": ["qa"], "rework": ["qa-fix", "qa-retry"]},
+        {"id": "coding", "title": "Coding", "stages": ["coding"], "rework": ["coding-author"], "task_noun": "commit group"},
+        {"id": "qa", "title": "QA", "stages": ["qa"], "rework": ["qa-fix-author", "qa-fix", "qa-retry"]},
         {"id": "verify", "title": "Verify", "stages": ["verify"], "done_markers": ["CLEAR"]},
         {"id": "pr", "title": "Pull request", "kind": "pr"},
     ],
@@ -109,7 +109,7 @@ TEMPLATES = {
         {"id": "investigate", "title": "Investigate", "stages": ["fix-investigate", "fix-investigate-solo"]},
         {"id": "plan", "title": "Fix plan", "stages": ["fix-plan", "fix-plan-solo"]},
         {"id": "plan-review", "title": "Plan review", "stages": ["fix-plan-review"], "rework": ["fix-plan-revise"]},
-        {"id": "fix", "title": "Fix", "stages": ["fix-code"], "task_noun": "commit group"},
+        {"id": "fix", "title": "Fix", "stages": ["fix-code"], "rework": ["fix-code-author"], "task_noun": "commit group"},
         {"id": "fix-qa", "title": "Fix QA", "verdict_source": "fix-manifest",
          "verdict_stages": ["fix-qa", "fix-qa-retry"], "verdict_pass": ["PASS"]},
         {"id": "pr", "title": "Pull request", "kind": "pr"},
@@ -874,7 +874,9 @@ def step_held(record, entries, step):
             held = done and confirmed_ok
     elif step.get("done_markers"):
         held = stage in (step.get("stages") or []) and done and _marker(_message(response), step["done_markers"])
-    elif step.get("rework"):
+    elif stage in {"coding-author", "qa-fix-author", "fix-code-author"}:
+        held = False
+    elif step.get("rework") and step["id"] not in {"coding", "fix"}:
         held = (done and later) or confirmed_ok
     else:
         held = (stage in (step.get("stages") or []) and done) or confirmed_ok

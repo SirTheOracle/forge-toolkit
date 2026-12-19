@@ -518,6 +518,13 @@ def decision_route(stage, *, tree, rollout, worker, assigned, unavailable, absen
         if observed in ("claude", "codex"):
             proposal_provider = observed
     factor, factor_source = routing_factor(root, slug, stage, size)
+    author_fallback = None
+    author_tool = tree / "lib/forge_author.py"
+    if stage == "coding-author" and slug and author_tool.is_file() and mode != "handoff":
+        output = routing_command(["python3", author_tool, root, "state", slug, stage])
+        if output is None:
+            raise ValueError("AUTHOR_STATE_UNAVAILABLE")
+        author_fallback = json.loads(output).get("reason") or None
     history = {
         "requested_worker": requested, "pipeline": pipeline, "task_factor": factor,
         "size_source": factor_source, "decision_id": uuid.uuid4().hex, "dispatched": dispatched,
@@ -527,6 +534,7 @@ def decision_route(stage, *, tree, rollout, worker, assigned, unavailable, absen
         "prior_workers": {"implementation": latest_stage(("implementation",)).get("to"),
                           "fix-plan": latest_stage(("fix-plan", "fix-plan-revise", "fix-plan-solo")).get("to")},
         "contributors": contributor_data.get("workers", ()), "author_wait_expired": author_wait_expired,
+        "author_fallback": author_fallback,
     }
     return logic.decide(stage, policy=policy, runtime=runtime, assets=assets, rollout=rollout, roster=roster,
                         mode=mode, observations=observations, history=history, cursor=cursor, now=time.time(),

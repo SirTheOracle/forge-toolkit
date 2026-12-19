@@ -1792,7 +1792,7 @@ META={"git-state":(0,"evidence"),"baseline-ancestry":(0,"evidence"),
       "committed":(0,"evidence"),"clean-tree":(0,"evidence"),
       "report-consistent":(1,"evidence"),"tests":(1,"claim"),
       "merge-state":(2,"evidence"),"pushed":(2,"local-ref"),
-      "merge-detail":(2,"evidence"),
+      "merge-detail":(2,"evidence"), "author-series":(0,"evidence"),
       # 77b P31: defence in depth. Tier 1 / evidence provenance, like report-consistent:
       # it is a bridge-side re-read of the ledger, never anything a worker asserted. It
       # RECORDS in both modes and can REFUSE in neither until FORGE_EVIDENCE_MODE is
@@ -1840,10 +1840,28 @@ PY
 # NOTE: NO `trap … RETURN` here or in its callers — cmd_callback already installs
 # `trap _hygiene_release_all RETURN` at :3848 and a second would REPLACE it. This function
 # allocates no temp files precisely so it needs none.
+
+_ev_probe_author_series() {
+    local root="$1" slug="$2" delivery="$3" commit
+    commit="$(git -C "$root" rev-parse HEAD 2>/dev/null)" || { printf 'UNKNOWN:head'; return; }
+    local result
+    result="$(_author "$root" evidence "$slug" "$delivery" "$commit" 2>/dev/null)" || {
+        printf 'FAIL:author-series'; return; }
+    if [ "$result" = null ]; then printf 'UNKNOWN:no-author-series'
+    elif printf '%s' "$result" | python3 -c 'import json,sys; sys.exit(not bool(json.load(sys.stdin)["delta"]))'; then
+        printf 'PASS:declared-integration-delta'
+    else
+        printf 'PASS:author-tree-equal'
+    fi
+}
+
 _ev_record_callback() {
-    local root="$1" slug="$2" stage="$3" worker="$4" cbid="$5" pt="$6" sess="$7" inc="$8"
+    local root="$1" slug="$2" stage="$3" worker="$4" cbid="$5" pt="$6" sess="$7" inc="$8" delivery="${9:-}"
     _EV_T="$(_evidence_probe_timeout "$root")"
-    local gs base bh anc com clean rep tst art verdict
+    local gs base bh anc com clean rep tst art verdict author_grade="UNKNOWN:not-integrator"
+    case "$stage" in
+        coding|qa-fix|fix-code) author_grade="$(_ev_probe_author_series "$root" "$slug" "$delivery")" ;;
+    esac
     gs="$(_ev_probe_git_state "$root")"
     base="$(_evidence_baseline "$root" "$slug" "$stage" "$pt")"
     bh="${base%%|*}"
@@ -1853,10 +1871,10 @@ _ev_record_callback() {
     rep="$(_ev_probe_report_consistent "$root" "$slug" "$pt")"
     tst="$(_ev_probe_tests "$root" "$slug")"
     verdict="$(_ev_verdict "git-state=$gs" "baseline-ancestry=$anc" "committed=$com" \
-                           "clean-tree=$clean" "report-consistent=$rep" "tests=$tst")"
+                           "clean-tree=$clean" "report-consistent=$rep" "tests=$tst" "author-series=$author_grade")"
     art="$(_ev_artifact_write "$root" "$slug" "$stage" "$cbid" callback \
                "git-state=$gs" "baseline-ancestry=$anc" "committed=$com" \
-               "clean-tree=$clean" "report-consistent=$rep" "tests=$tst")"
+               "clean-tree=$clean" "report-consistent=$rep" "tests=$tst" "author-series=$author_grade")"
     _emit_event EVIDENCE "$slug" \
         "stage=$stage worker=$worker callback_id=$cbid pending_timestamp=$pt session=$sess incarnation=$inc git-state=$(_ev_grade "$gs") baseline-ancestry=$(_ev_grade "$anc") committed=$(_ev_grade "$com") clean-tree=$(_ev_grade "$clean") report-consistent=$(_ev_grade "$rep") tests=claim:$(_ev_grade "$tst") verdict=$verdict artifact=${art##*/}"
     _EV_T=""
@@ -4347,6 +4365,7 @@ _hygiene_release_all() {
     local w
     for w in claude-opus codex-a codex-b claude-sonnet; do _worker_unlock "$w"; done
     _lifecycle_unlock
+    _tree_writer_unlock
     _terminal_unlock
 }
 
@@ -6149,6 +6168,49 @@ If blocked:
         raise SystemExit('ERROR: nested include unsupported: ' + name)
     return included
 
+# The integration include replaces just its own line. Commands to recreate the
+# author's changes are conditional; reports, callbacks and validation are shared.
+marker = '<<<INCLUDE _integrate>>>\n'
+if marker in text:
+    if os.path.lexists(os.path.join(prompts_dir, '_integrate.txt')):
+        raise SystemExit('ERROR: shadowed synthetic include: _integrate')
+    series_path = os.path.join(project_root, '.dev', 'proposals', slug, 'author-series.yml')
+    author_work = os.path.join(project_root, '.dev', 'forge-author')
+    active_series = False
+    if os.path.isfile(series_path) and os.path.isdir(author_work):
+        import json
+        with open(series_path) as f:
+            active_series = json.load(f).get('status') in ('ready', 'partial')
+    landing = '''Integrate the already-authored series in .dev/proposals/{slug}/author-series.yml.
+Use the stage skill for scope, validation and reporting. Follow the landing steps below
+for tree changes and commits.
+Keep the existing infra lock through validation and terminal callback. If resuming after an
+interrupted commit, verify the protected result and landed tree before running apply. Only
+continue with the landing if there is no completed commit and the original base still holds.
+Apply with
+forge-bridge author-landing apply --slug {slug} --delivery <current delivery id>.
+In-place authoring already populated the tree. The helper verifies it without application.
+If author-series.yml has serial=true, run author-landing with --group <next_group> and
+commit only that group's literal file list. Pane 0 schedules the next author after the
+current group's authorized commit has landed.
+Run the full validation. Read the literal path list and tree from the series. Use exactly one
+forge-git-request commit with the broker's expected HEAD, these paths, and trailers
+Forge-Authored-By, Forge-Author-Delivery, Forge-Author-Tree and Forge-Author-Groups.
+Use group 1..N for a single landing. If the plan explicitly requires separate landings, use
+--group N and land only the group's paths with Forge-Author-Groups: N; schedule each later
+group as its own delivery. Never stage a patch. On interrupted commit, check the existing
+protected result and tree before attempting any commit. On first validation failure leave
+authorship to the author, run author-landing restore, write author-rejection.md and send
+ERROR AUTHOR_REJECTED. In-place data stays in place. Only after a rejected revision may
+integration edit the tree. Record those edits in Forge-Integration-Delta and in the report.
+Write the ordinary stage report with author, integrator, trees, delta and contributor set.
+Conclude via the ordinary forge-bridge callback for this stage.
+'''
+    text = text.replace(marker, landing if active_series else '', 1)
+    collapsed_only = r'^<<<BEGIN_COLLAPSED>>>\n(.*?)^<<<END_COLLAPSED>>>\n'
+    text = re.sub(collapsed_only, '' if active_series else r'\1', text, flags=re.M | re.S)
+
+
 # Resolve includes (single pass; nested includes are not supported by design).
 def expand(m):
     return resolve_include(m.group(1))
@@ -6310,6 +6372,138 @@ _stale_binary_guard() {
     echo "WARN: $3 is running a Codex binary that was replaced on disk (${verdict#stale }); dispatching anyway (FORGE_STALE_BINARY_GUARD=report) — relaunch: $relaunch" >&2
     return 0
 }
+
+
+_author() {
+    local root="$1"; shift
+    python3 "$(dirname "$(_forge_sibling_bin)")/../lib/forge_author.py" "$root" "$@"
+}
+
+# Global ordering: worker lock, root tree mutex, then existing lifecycle lock.
+_tree_writer_lock() {
+    local root="$1" lock="$1/.dev/forge-tmp/author-writers.lock"
+    [ ! -L "$root/.dev" ] && [ ! -L "$root/.dev/forge-tmp" ] && [ ! -L "$lock" ] || return 1
+    mkdir -p "$root/.dev/forge-tmp" || return
+    exec 6>>"$lock" || return
+    python3 - <<'PYLOCK' || { exec 6>&-; echo TREE_BUSY >&2; return 1; }
+import fcntl, time
+end = time.monotonic() + 5
+while True:
+    try:
+        fcntl.flock(6, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        break
+    except BlockingIOError:
+        if time.monotonic() >= end:
+            raise SystemExit(1)
+        time.sleep(0.05)
+PYLOCK
+}
+
+_tree_writer_unlock() { { exec 6>&-; } 2>/dev/null || true; }
+
+_author_gate() {
+    local root="$1" slug="$2" stage="$3" capability="$4" active="[]"
+    case "$stage" in
+        coding-author|qa-fix-author|fix-code-author)
+            active="$(printf '%s
+' '{"action":"open-commit-deliveries"}' |
+                "$FORGE_BROKER_BIN" control --root "$root" --json)" || return
+            ;;
+    esac
+    _author "$root" gate "$ID_target_session" "$ID_target_incarnation" "$slug" "$stage" "$capability" \
+        "$(dirname "$(_forge_sibling_bin)")/../config/codex-forge-runtime.json" "$active"
+}
+
+_author_host_finish() (
+    local root="$1" slug="$2" stage="$3" delivery="$4" worker="$5" status="$6" cb="$7"
+    _tree_writer_lock "$root" || return
+    case "$stage:$status" in
+        coding-author:DONE|qa-fix-author:DONE|fix-code-author:DONE|coding-author:ERROR|qa-fix-author:ERROR|fix-code-author:ERROR)
+            _author "$root" materialize "$slug" "$stage" "$delivery" "$status"
+            ;;
+        coding:DONE|qa-fix:DONE|fix-code:DONE)
+            local commit
+            commit="$(_author_commit "$root" "$delivery")" || return
+            _author "$root" finish "$slug" "$stage" "$delivery" "$worker" "$status" "$commit" ""
+            ;;
+        coding:ERROR|qa-fix:ERROR|fix-code:ERROR)
+            _author "$root" finish "$slug" "$stage" "$delivery" "$worker" "$status" "" "$(cat "$cb")"
+            ;;
+    esac
+)
+
+_author_commit() {
+    local root="$1" delivery="$2" response operation
+    [[ "$delivery" =~ ^delivery-[0-9a-f]{32}$ ]] || return 1
+    response="$(printf '{"action":"delivery-result","delivery_id":"%s"}
+' "$delivery" |
+        "$FORGE_BROKER_BIN" control --root "$root" --json)" || return
+    operation="$(printf '%s' "$response" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["status"]=="ok" and d["operation_count"]==1; print(d["operation_ids"][0])')" || return
+    [[ "$operation" =~ ^op-[0-9a-f]{32}$ ]] || return 1
+    printf '{"action":"query-result","operation_id":"%s"}
+' "$operation" |
+        "$FORGE_BROKER_BIN" control --root "$root" --json |
+        python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["status"]=="ok" and d["delivery_id"]==sys.argv[1]; print(d["detail"]["commit"])' "$delivery"
+}
+
+cmd_author_state() {
+    local slug="" stage="" root
+    while [ "$#" -ge 2 ]; do
+        case "$1" in --slug) slug="$2" ;; --stage) stage="$2" ;; *) return 2 ;; esac
+        shift 2
+    done
+    [ "$#" -eq 0 ] && [ -n "$slug" ] && [ -n "$stage" ] || return 2
+    root="$(_resolve_project_root "")" || return 1
+    [ -n "$root" ] || return 1
+    _author "$root" state "$slug" "$stage"
+}
+
+cmd_author_checkpoint() {
+    [ "$#" -eq 2 ] && [ "$1" = --group ] && [[ "$2" =~ ^[1-9][0-9]*$ ]] || {
+        echo "Usage: forge-bridge author-checkpoint --group N" >&2; return 2; }
+    local root
+    root="$(_resolve_project_root "")" || return 1
+    [ -n "$root" ] || return 1
+    _author "$root" checkpoint "$2"
+}
+
+cmd_author_landing() (
+    local action="${1:-}" delivery="" slug="" group=all root
+    shift
+    case "$action" in apply|restore) ;; *) return 2 ;; esac
+    while [ "$#" -ge 2 ]; do
+        case "$1" in
+            --delivery) delivery="$2" ;; --slug) slug="$2" ;; --group) group="$2" ;; *) return 2 ;;
+        esac
+        shift 2
+    done
+    [ "$#" -eq 0 ] && [ -n "$slug" ] && [ -n "$delivery" ] || return 2
+    root="$(_resolve_project_root "")" || return 1
+    [ -n "$root" ] || return 1
+    require_identity "author-landing" host-pane || return 1
+    [ -n "$ID_host_pane" ] || return 1
+    local actor
+    actor="$(_initiative_caller)"
+    case "$actor" in claude-opus|claude-sonnet) ;; *) return 1 ;; esac
+    _tree_writer_lock "$root" || return
+    _author "$root" landing-worker "$slug" "$delivery" "$action" "$group"         "$actor" "$ID_host_session" "$ID_host_incarnation"
+)
+
+cmd_author_abort() (
+    [ "$#" -eq 2 ] && [ "$1" = --slug ] || return 2
+    local root
+    root="$(_resolve_project_root "")" || return 1
+    [ -n "$root" ] || return 1
+    require_identity "author-abort" host-pane || return 1
+    [ -n "$ID_host_pane" ] && [ "$(tmux display-message -p -t "$ID_host_pane" '#{pane_index}')" = "$ORCH_IDX" ] || return 1
+    _orchestrator_admission || return 1
+    _tree_writer_lock "$root" || return
+    local active
+    active="$(printf '%s
+' '{"action":"open-commit-deliveries"}' |
+        "$FORGE_BROKER_BIN" control --root "$root" --json)" || return
+    _author "$root" abort "$2" "$ID_target_session" "$ID_target_incarnation" "$active"
+)
 
 # dispatch — render a stage prompt, write it, log, send.
 #   forge-bridge dispatch --slug <s> --stage <s> --worker <w>
@@ -7024,6 +7218,25 @@ PYEOF
             _emit_event ROUTE_OVERRIDE "$slug" "stage=$stage worker=$worker_canonical default=$routing_default decision_id=$routing_id"
         fi
     fi
+    local author_gate_rc=0 author_gate
+    local needs_writer_lock=0
+    case "$stage:$_cap_class" in
+        coding-author:*|qa-fix-author:*|fix-code-author:*|*:commit|*:live-qa) needs_writer_lock=1 ;;
+    esac
+    if [ "$needs_writer_lock" = 1 ] || [ -d "$project_root/.dev/forge-tmp/tree-claim" ]; then
+        _tree_writer_lock "$project_root" || return 1
+    fi
+    if [ -d "$project_root/.dev/forge-tmp/tree-claim" ] || [[ "$stage" = *-author ]]; then
+        author_gate="$(_author_gate "$project_root" "$slug" "$stage" "$_cap_class" 2>&1)" || author_gate_rc=$?
+    fi
+    if [ "$author_gate_rc" != 0 ]; then
+        printf '%s
+' "$author_gate" >&2
+        case "$author_gate" in
+            *TREE_CLAIM_STALE*) "$FORGE_FORGE_BIN" ask --session-scope                 "How should Forge recover the stale author tree claim for $slug?" >&2 || true ;;
+        esac
+        return 1
+    fi
     _snapshot_qa_findings "$stage" "$slug" "$project_root" || { _worker_unlock "$worker_canonical"; return 2; }
     if [ "$_dmode" = enforce ]; then
         # P0-2: awaiting-verify-decision is a send-blocking terminal state (new work would
@@ -7433,6 +7646,14 @@ except Exception: print("no broker reply")' 2>/dev/null) — nothing was sent." 
     fi
     delivery_id="$(printf '%s' "$DELIVERY_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["delivery_id"])')"
     delivery_inc="$(printf '%s' "$DELIVERY_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["session_incarnation"])')"
+    case "$stage" in
+        coding-author|qa-fix-author|fix-code-author)
+            _author "$project_root" prepare "$ID_target_session" "$delivery_inc" "$slug" "$stage"                 "$worker_canonical" "$delivery_id" || return 1 ;;
+        coding|qa-fix|fix-code)
+            if [ -d "$project_root/.dev/forge-tmp/tree-claim" ]; then
+                _author "$project_root" attach "$slug" "$delivery_id" "$worker_canonical" || return 1
+            fi ;;
+    esac
     local ref_msg="Read and follow instructions in .dev/forge-tmp/${worker_canonical}-${stage}-${slug}.txt [delivery_id:$delivery_id]"
     # P1-4: pre-send bookkeeping is FAIL-CLOSED — the pending log, the generation, and the
     # attempting delivery must all persist BEFORE any keystroke; any failure aborts and
@@ -7814,6 +8035,10 @@ EOF
         echo "REFUSED: callback selected pending timestamp changed before lock; no callback was published." >&2
         return 1
     fi
+    case "$stage:$status" in
+        coding-author:DONE|qa-fix-author:DONE|fix-code-author:DONE)
+            _author "$project_root" validate "$slug" "$stage" "$pending_delivery_id" || return 1 ;;
+    esac
     case "$status" in
         DONE|ERROR)
             # R4-2 (terminal path — used by EVERY stage, highest blast radius):
@@ -7945,7 +8170,7 @@ PY
     # (it is not a completion claim) and ERROR makes no work claim at all.
     if [ "$status" = DONE ]; then
         ( _ev_record_callback "$project_root" "$slug" "$stage" "$worker_canonical" \
-              "$cb_id" "$selected_pending_timestamp" "$cb_session" "$cb_incarnation" ) >/dev/null 2>&1 || true
+              "$cb_id" "$selected_pending_timestamp" "$cb_session" "$cb_incarnation" "$pending_delivery_id" ) >/dev/null 2>&1 || true
     fi
 
     _render_status_file
@@ -8307,7 +8532,7 @@ cmd_wait() {
             # the delivery, render a digest, write the status file, or end this wait.
             if [ "$cb_superseded" -eq 0 ]; then
                 if grep -Eq '^delivery_id: [^[:space:]]' "$cb_file"; then
-                    local wait_delivery wait_status wait_terminal wait_sha wait_intent wait_reply wait_code wait_rc=0
+                    local wait_delivery="" wait_status="" wait_terminal wait_sha wait_intent wait_reply wait_code wait_rc=0
                     wait_delivery="$(sed -n 's/^delivery_id:[[:space:]]*//p' "$cb_file" | head -1)"
                     wait_status="$(sed -n 's/^status:[[:space:]]*//p' "$cb_file" | head -1)"
                     case "$wait_status" in DONE) wait_terminal=completed ;; ERROR) wait_terminal=failed ;; *) wait_terminal="" ;; esac
@@ -8328,6 +8553,18 @@ PY
                         fi
                     fi
                 fi
+                [ -n "$wait_status" ] || wait_status=""
+                case "$stage:$wait_status" in
+                    coding-author:DONE|qa-fix-author:DONE|fix-code-author:DONE|coding-author:ERROR|qa-fix-author:ERROR|fix-code-author:ERROR|coding:DONE|qa-fix:DONE|fix-code:DONE|coding:ERROR|qa-fix:ERROR|fix-code:ERROR)
+                        [ -z "$wait_delivery" ] || [ "$wait_rc" -eq 0 ] || {
+                            printf 'STATUS: BLOCKED\nDETAIL: AUTHOR_BROKER_PENDING\n'
+                            return 1
+                        }
+                        [ -z "$wait_delivery" ] || _author_host_finish "$project_root" "$slug" "$stage"                             "$wait_delivery" "$worker_canonical" "$wait_status" "$cb_file" || {
+                            printf 'STATUS: BLOCKED\nSTAGE: %s\nSLUG: %s\nWORKER: %s\nDETAIL: AUTHOR_ACTION_REFUSED\n'                                 "$stage" "$slug" "$worker_canonical"
+                            return 1
+                        } ;;
+                esac
                 _wait_emit_callback "$cb_file" "$slug" "$stage" "$worker_canonical" \
                     "$digest_template" "$project_root"
                 local digest_rc=$?
@@ -9385,7 +9622,7 @@ for cid in sorted(set(graded) - ledger_ids):
         print("constraint-check: NOTE: ignored non-id token '%s' on a verdict line" % cid)
 
 by_id = {str(r.get("id") or "").strip(): r for r in rows if isinstance(r, dict)}
-EXECUTORS = {"coding", "fix-code", "qa-fix"}
+EXECUTORS = {"coding", "fix-code", "qa-fix", "coding-author", "qa-fix-author", "fix-code-author"}
 for cid, (verdict, line) in sorted(graded.items()):
     r = by_id.get(cid) or {}
     # --- check 4: a user-visible PASS must name entry paths AND an observed result ----
@@ -12979,6 +13216,10 @@ case "${1:-help}" in
     status)          shift; cmd_status "$@" ;;
     dispatch)        shift; cmd_dispatch "$@" ;;
     callback)        shift; cmd_callback "$@" ;;
+    author-state)    shift; cmd_author_state "$@" ;;
+    author-checkpoint) shift; cmd_author_checkpoint "$@" ;;
+    author-landing)  shift; cmd_author_landing "$@" ;;
+    author-abort)    shift; cmd_author_abort "$@" ;;
     callback-consume) shift
                       for _cca in "$@"; do
                           case "$_cca" in

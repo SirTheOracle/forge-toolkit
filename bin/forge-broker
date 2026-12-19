@@ -1274,6 +1274,12 @@ def handle_control(root: Path, git_dir: Path, common: Path, root_id: str,
         if STARTUP_RUNTIME is not None:
             verify_runtime_files(STARTUP_RUNTIME)
         return register_delivery(root, git_dir, common, root_id, protected, request, mode)
+    if action == "open-commit-deliveries":
+        if set(request) != {"action"}:
+            raise Refusal("CONTROL_FIELDS_DENIED", "open-commit-deliveries takes no caller identity")
+        deliveries = (load_json(path) for path in sorted((protected / "active").glob("*.json")))
+        return [row["delivery_id"] for row in deliveries
+                if row.get("state") == "open" and row.get("capability_class") == "commit"]
     if action == "attest-launch":
         return inspect_live_codex(root, protected, request)
     if action == "reap-delivery":
