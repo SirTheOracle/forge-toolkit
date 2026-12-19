@@ -247,12 +247,17 @@ class Routes(unittest.TestCase):
 
     def bridge_function(self, name, setup, invocation, **overrides):
         source = (TREE / "bin/forge-bridge").read_text()
-        body = re.search(r"^" + name + r"\(\).*?^\}", source, re.M | re.S)[0]
+        functions = [name]
+        if name == "cmd_dispatch":
+            functions.extend(("_route_dispatch_decide", "_route_dispatch_fields"))
+        body = "\n".join(re.search(r"^" + fn + r"\(\).*?^\}", source, re.M | re.S)[0] for fn in functions)
         stubs = '''
 require_identity() {
     SESSION=fixture
     _FORGE_ID_ROSTER=claude-opus,claude-sonnet,codex-a,codex-b
 }
+_forge_sibling_bin() { printf '%s' "$FORGE_FORGE_BIN"; }
+_forge_identity() { ID_target_session=fixture; ID_target_incarnation=""; }
 _require_root_cwd() { :; }
 _orchestrator_admission() { :; }
 canonical_pane_name() { printf '%s' "$1"; }
@@ -280,7 +285,7 @@ _initiative_plan_check() { return 0; }
                               env=env, text=True, capture_output=True)
 
     def test_actual_dispatch_lane_refusal_before_clear_or_supersede(self):
-        self.history([self.row(response=None)])
+        self.history([self.row(), self.row(stage="implementation", response=None)])
         before = {str(p): p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
         for stage, worker in (("qa", "codex-b"), ("verify", "codex-a")):
             result = self.bridge_function("cmd_dispatch", "", f"cmd_dispatch --slug sample --stage {stage} --worker {worker} --clear --supersede")

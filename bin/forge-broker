@@ -793,6 +793,10 @@ def derive_lane(stage: str, worker: str, rollout: str) -> tuple[str, str]:
     allowed = (cfg["contain_codex_capabilities"] if rollout in {"audit", "contain", "broker-shadow"}
                else cfg["enforce_codex_capabilities"] if rollout == "enforce"
                else cfg["publish_codex_capabilities"])
+    if cap in cfg.get("always_reviewed_host_capabilities", ()):
+        return cap, "reviewed-host"
+    if cap not in cfg["contain_codex_capabilities"] and not cfg["codex"].get("private_codex_home_default"):
+        return cap, "reviewed-host"
     return cap, ("codex" if cap in allowed else "reviewed-host")
 
 
@@ -850,10 +854,84 @@ def inspect_live_codex(root: Path, protected: Path, request: dict) -> dict:
     return manifest
 
 
+def read_protected_module(toolkit: Path, name: str):
+    path = toolkit / "lib" / (name + ".py")
+    if not path.is_file() or path.resolve() != path:
+        raise Refusal("ROUTING_POLICY_MISSING", path.name)
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise Refusal("ROUTING_POLICY_MISSING", path.name)
+    # Protected packages are read-only. Loading source directly avoids a bytecode write.
+    module = importlib.util.module_from_spec(spec)
+    exec(compile(path.read_bytes(), str(path), "exec"), module.__dict__)
+    return module
+
+
+def broker_routing_roster(session: str, workers: tuple[str, ...]) -> tuple[str, ...]:
+    # This is the existing forge_panes.roster observation on the broker's bound
+    # tmux server. A request can neither substitute a roster nor select a socket.
+    target = session if re.fullmatch(r"\$[0-9]+", session) else "=" + session
+    try:
+        result = subprocess.run(tmux_argv("show-environment", "-t", target, "FORGE_WORKERS"),
+                                text=True, capture_output=True, timeout=4,
+                                env={"PATH": "/usr/bin:/bin:/opt/homebrew/bin"})
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise Refusal("ROSTER_INVALID", session) from exc
+    value = result.stdout.rstrip("\n")
+    if ((result.returncode == 0 and value == "-FORGE_WORKERS")
+            or (result.returncode == 1 and not value
+                and result.stderr.strip() == "unknown variable: FORGE_WORKERS")):
+        return workers
+    if result.returncode == 0 and value.startswith("FORGE_WORKERS="):
+        roster = tuple(value.removeprefix("FORGE_WORKERS=").split(","))
+        if set(roster) <= set(workers) and len(set(roster)) == len(roster):
+            return roster
+    raise Refusal("ROSTER_INVALID", session)
+
+
+ROUTING_REFUSALS = {
+    "reasoning-tier": "ROUTE_TIER_DENIED", "worker-skill-unsupported": "PROVIDER_UNSUPPORTED",
+    "provider-order": "PROVIDER_ORDER_DENIED", "reviewed-host-required": "LANE_REQUIRED",
+    "latest-qa-worker": "LATEST_QA_WORKER",
+}
+
+
+def broker_routing_admission(root: Path, session: str, stage: str, worker: str,
+                             slug: str, rollout: str, automatic: bool):
+    toolkit = Path(__file__).resolve().parent.parent
+    policy_path = toolkit / "config/forge-routing.json"
+    if not policy_path.exists():
+        return  # Registration against a pre-routing package remains usable.
+    policy = load_json(policy_path)
+    if stage not in policy["stages"]:
+        return
+    logic = read_protected_module(toolkit, "forge_routing")
+    assets = load_json(toolkit / "config/orchestrator-assets.json")
+    history = {}
+    if stage == "verify":
+        try:
+            history["latest_qa"] = read_protected_module(toolkit, "forge_assets").latest_qa(root, slug)
+        except (OSError, ValueError) as exc:
+            raise Refusal("QA_HISTORY_INVALID", str(exc)) from exc
+    workers = tuple(candidate for tier in policy["tiers"].values() for candidate in tier)
+    roster = broker_routing_roster(session, workers)
+    if worker not in workers:
+        raise Refusal("ROUTE_TIER_DENIED", f"{stage}:{worker}")
+    if worker not in roster:
+        raise Refusal("WORKER_ABSENT", f"{stage}:{worker}")
+    restricted, _ = logic.structural(
+        stage, policy=policy, runtime=runtime_policy(), assets=assets, rollout=rollout,
+        roster=roster, mode="auto" if automatic else "explicit", history=history)
+    if worker in restricted:
+        reason = restricted[worker]
+        raise Refusal(ROUTING_REFUSALS[reason], f"{stage}:{worker}:{reason}")
+
+
 def register_delivery(root: Path, git_dir: Path, common: Path, root_id: str,
                       protected: Path, request: dict, mode: str) -> dict:
     allowed = {"slug", "stage", "worker", "requested_worker", "route_reason",
-               "session", "pane", "prompt_file", "prompt_sha256", "github_repo", "pr_number"}
+               "session", "pane", "prompt_file", "prompt_sha256", "github_repo", "pr_number",
+               "decision_id", "policy_sha256"}
     supplied = set(request) - {"action", "control_token"}
     if supplied - allowed:
         raise Refusal("CONTROL_FIELDS_DENIED", ",".join(sorted(supplied - allowed)))
@@ -886,6 +964,8 @@ def register_delivery(root: Path, git_dir: Path, common: Path, root_id: str,
     if pane_root != root:
         raise Refusal("PANE_ROOT_MISMATCH", str(pane_root))
     stage, worker = str(request.get("stage", "")), str(request.get("worker", ""))
+    broker_routing_admission(root, session, stage, worker, str(request.get("slug", "")), mode,
+                             request.get("requested_worker") == "auto")
     capability, lane = derive_lane(stage, worker, mode)
     if worker.startswith("codex") and lane != "codex":
         raise Refusal("LANE_REQUIRED", f"{stage}:{capability}:reviewed-host")
@@ -914,6 +994,7 @@ def register_delivery(root: Path, git_dir: Path, common: Path, root_id: str,
                 "session_incarnation": incarnation, "pane_index": int(pane), "worker": worker,
                 "requested_worker": str(request.get("requested_worker", worker)),
                 "route_reason": str(request.get("route_reason", "direct")),
+                **{key: str(request[key]) for key in ("decision_id", "policy_sha256") if key in request},
                 "physical_code_root": str(root), "git_dir": str(git_dir), "git_common_dir": str(common),
                 "root_identity": root_id, "stage": stage, "capability_class": capability,
                 "lane": lane, "prompt_sha256": prompt_digest, "expected_head": head,
