@@ -81,6 +81,10 @@
   },
   "stage_capabilities": {
     "adhoc": "workspace",
+    "proposal-lite": "workspace",
+    "coding-author": "workspace",
+    "qa-fix-author": "workspace",
+    "fix-code-author": "workspace",
     "fix-scout": "workspace",
     "review": "workspace",
     "incorporate": "workspace",

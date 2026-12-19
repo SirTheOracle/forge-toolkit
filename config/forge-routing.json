@@ -1,0 +1,227 @@
+{
+  "schema": "forge-routing/1",
+  "_doc": "Stage sizes are estimated workload units used for ranking and structural reservations.",
+  "tiers": {
+    "high": [
+      "claude-opus",
+      "codex-a"
+    ],
+    "throughput": [
+      "claude-sonnet",
+      "codex-b"
+    ]
+  },
+  "tie_order": {
+    "high": [
+      "codex-a",
+      "claude-opus"
+    ],
+    "throughput": [
+      "codex-b",
+      "claude-sonnet"
+    ]
+  },
+  "stages": {
+    "coding": {
+      "tier": "throughput",
+      "size": 2,
+      "role": "integrator"
+    },
+    "coding-author": {
+      "tier": "throughput",
+      "size": 4,
+      "role": "author"
+    },
+    "fix-code": {
+      "tier": "high",
+      "size": 1,
+      "role": "integrator"
+    },
+    "fix-code-author": {
+      "tier": "high",
+      "size": 2,
+      "role": "author"
+    },
+    "fix-investigate": {
+      "tier": "high",
+      "size": 4,
+      "role": "plain"
+    },
+    "fix-investigate-solo": {
+      "tier": "high",
+      "size": 2,
+      "role": "plain"
+    },
+    "fix-plan": {
+      "tier": "high",
+      "size": 3,
+      "role": "plain"
+    },
+    "fix-plan-review": {
+      "tier": "high",
+      "size": 1,
+      "role": "plain",
+      "independent_of": "fix-plan"
+    },
+    "fix-plan-revise": {
+      "tier": "high",
+      "size": 2,
+      "role": "plain"
+    },
+    "fix-plan-solo": {
+      "tier": "high",
+      "size": 2,
+      "role": "plain"
+    },
+    "fix-qa": {
+      "tier": "high",
+      "size": 3,
+      "role": "plain",
+      "independent_of": "contributors"
+    },
+    "fix-qa-retry": {
+      "tier": "high",
+      "size": 2,
+      "role": "plain",
+      "independent_of": "contributors"
+    },
+    "fix-reproduce": {
+      "tier": "high",
+      "size": 2,
+      "role": "plain"
+    },
+    "fix-scout": {
+      "tier": "high",
+      "size": 2,
+      "role": "plain"
+    },
+    "impl-review": {
+      "tier": "high",
+      "size": 2,
+      "role": "plain",
+      "independent_of": "implementation"
+    },
+    "implementation": {
+      "tier": "high",
+      "size": 4,
+      "role": "plain"
+    },
+    "incorporate": {
+      "tier": "high",
+      "size": 1,
+      "role": "plain"
+    },
+    "proposal-lite": {
+      "tier": "high",
+      "size": 3,
+      "role": "plain"
+    },
+    "qa": {
+      "tier": "throughput",
+      "size": 3,
+      "role": "plain",
+      "independent_of": "contributors"
+    },
+    "qa-fix": {
+      "tier": "throughput",
+      "size": 1,
+      "role": "integrator"
+    },
+    "qa-fix-author": {
+      "tier": "throughput",
+      "size": 2,
+      "role": "author"
+    },
+    "qa-retry": {
+      "tier": "throughput",
+      "size": 2,
+      "role": "plain",
+      "independent_of": "contributors"
+    },
+    "review": {
+      "tier": "high",
+      "size": 2,
+      "role": "plain",
+      "independent_of": "proposal-provider"
+    },
+    "verify": {
+      "tier": "high",
+      "size": 2,
+      "role": "plain",
+      "independent_of": "latest-qa-worker"
+    }
+  },
+  "pipelines": {
+    "build": {
+      "stages": [
+        "proposal-lite",
+        "review",
+        "incorporate",
+        "implementation",
+        "impl-review",
+        "coding-author",
+        "coding",
+        "qa",
+        "qa-fix-author",
+        "qa-fix",
+        "qa-retry",
+        "verify"
+      ],
+      "consumers": [
+        "skills/forge-orchestrator/SKILL.md",
+        "codex-skills/forge-orchestrator/SKILL.md",
+        "skills/forge-orchestrator/references/codex.md"
+      ]
+    },
+    "fix-full": {
+      "stages": [
+        "fix-scout",
+        "fix-reproduce",
+        "fix-investigate",
+        "fix-investigate-solo",
+        "fix-plan",
+        "fix-plan-solo",
+        "fix-plan-review",
+        "fix-plan-revise",
+        "fix-code-author",
+        "fix-code",
+        "fix-qa",
+        "fix-qa-retry"
+      ],
+      "consumers": [
+        "skills/forge-orchestrator/SKILL.md",
+        "codex-skills/forge-orchestrator/SKILL.md"
+      ]
+    },
+    "fix-quick": {
+      "stages": [
+        "fix-code-author",
+        "fix-code"
+      ],
+      "consumers": [
+        "skills/forge-fix-runner/SKILL.md"
+      ]
+    }
+  },
+  "unit_boundaries": {
+    "coding-author": "commit-group",
+    "qa-fix-author": "commit-group",
+    "fix-code-author": "commit-group",
+    "implementation": "adversarial-round",
+    "fix-investigate": "adversarial-round",
+    "fix-plan": "adversarial-round",
+    "fix-plan-revise": "adversarial-round",
+    "fix-investigate-solo": "hypothesis",
+    "fix-plan-solo": "plan-section",
+    "qa": "test-case-batch",
+    "qa-retry": "test-case-batch",
+    "fix-qa": "test-case-batch",
+    "fix-qa-retry": "test-case-batch",
+    "review": "review-section",
+    "impl-review": "review-section",
+    "fix-plan-review": "review-section",
+    "_default": "whole-stage"
+  },
+  "large_task_units": 6,
+  "reading_max_age_s": 1800
+}

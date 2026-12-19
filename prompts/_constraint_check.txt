@@ -22,7 +22,7 @@ finding — report it.
 If the ledger is empty, quote its `none_recorded_reason` in your CONSTRAINT CHECK section
 and say whether you believe it. Silence is not a pass.
 
-**If your stage APPLIES a plan rather than judging one** (`coding`, `coding-fix`,
+**If your stage APPLIES a plan rather than judging one** (`coding`, `coding-author`, `qa-fix-author`, `fix-code-author`,
 `fix-code`, `qa-fix`): a constraint that contradicts your plan is **not** licence to
 deviate. Stop, record `VIOLATED`, and escalate with `forge ask`. Editing off-plan to
 satisfy a constraint is the failure the SCOPE DIFF CHECK exists to catch. **Your rows may

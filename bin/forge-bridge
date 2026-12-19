@@ -6338,6 +6338,11 @@ cmd_dispatch() {
         return 1
     fi
 
+    if [ "$stage" = coding-fix ]; then
+        echo "ROUTE_STAGE_RETIRED: coding-fix" >&2
+        return 2
+    fi
+
     # Identity gate at the TOP of the body (session-pin invariant): the pending
     # guard and --supersede below filter by ID_target_session/ID_host_incarnation,
     # so the gate MUST populate them first — a late gate leaves the filters inert.
@@ -9181,7 +9186,7 @@ for cid in sorted(set(graded) - ledger_ids):
         print("constraint-check: NOTE: ignored non-id token '%s' on a verdict line" % cid)
 
 by_id = {str(r.get("id") or "").strip(): r for r in rows if isinstance(r, dict)}
-EXECUTORS = {"coding", "coding-fix", "fix-code", "qa-fix"}
+EXECUTORS = {"coding", "fix-code", "qa-fix"}
 for cid, (verdict, line) in sorted(graded.items()):
     r = by_id.get(cid) or {}
     # --- check 4: a user-visible PASS must name entry paths AND an observed result ----

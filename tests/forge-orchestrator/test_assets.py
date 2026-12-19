@@ -78,12 +78,17 @@ class Assets(unittest.TestCase):
             with self.assertRaisesRegex(package.host.Refusal, "forge-issue-sync"):
                 package.source_files()
 
+    def test_coding_fix_template_is_retired(self):
+        self.assertNotIn("coding-fix", assets.manifest()["stages"])
+        for directory in ("prompts", "digests"):
+            self.assertFalse((TREE / directory / "coding-fix.txt").exists())
+
     def test_route_selection_and_admission_match_supported_rosters(self):
         absence = ("codex-a", "codex-b")
         for absent in ((), absence):
             for stage in assets.manifest()["stages"]:
                 with self.subTest(absent=absent, stage=stage):
-                    if stage in ("proposal-lite", "coding-fix"):
+                    if stage == "proposal-lite":
                         # Existing source templates do not advertise a capability for selection.
                         with self.assertRaisesRegex(ValueError, "capability-unknown"):
                             assets.select_route(stage, absent=absent)

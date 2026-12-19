@@ -64,7 +64,7 @@ FORGE_PROMPTS_DIR="$FORGE_CONFIG_DIR/prompts"
 # reported green.
 PROMPT_NAMES=(
     _ask_escalation _constraint_check _git_ident _scope_diff_check _unchanged_flow_sweep
-    coding coding-fix fix-code fix-investigate fix-investigate-solo
+    coding coding-author qa-fix-author fix-code fix-code-author fix-investigate fix-investigate-solo
     fix-plan fix-plan-review fix-plan-revise fix-plan-solo fix-qa fix-qa-retry
     fix-reproduce fix-scout impl-review implementation incorporate
     proposal proposal-lite qa qa-fix qa-retry review verify
@@ -96,9 +96,9 @@ CODEX_SKILL_NAMES=(forge-orchestrator forge-coder fix-coder adversarial-proposal
     adversarial-lite adversarial-implementation adversarial-qa adversarial-verify
     docs-refresh proposal-reviewer)
 DIGEST_NAMES=(proposal proposal-lite review incorporate implementation impl-review
-    coding coding-fix qa qa-retry qa-fix verify fix-reproduce fix-investigate
+    coding coding-author qa qa-retry qa-fix qa-fix-author verify fix-reproduce fix-investigate
     fix-investigate-solo fix-plan fix-plan-solo fix-plan-review fix-plan-revise
-    fix-code fix-qa fix-qa-retry fix-scout)
+    fix-code-author fix-code fix-qa fix-qa-retry fix-scout)
 FORGE_DIGESTS_DIR="$FORGE_CONFIG_DIR/digests"
 owned() {
     "$PYTHON_BIN" "$SCRIPT_DIR/lib/forge_install.py" "$1" "$2" "$3" "$FORGE_CONFIG_DIR/install-ownership.json"
@@ -467,6 +467,8 @@ owned copy "$SCRIPT_DIR/config/orchestrator-assets.json" "$FORGE_CONFIG_DIR/orch
 for pane_file in "${PANE_FILES[@]}"; do
     owned copy "$SCRIPT_DIR/config/$pane_file" "$FORGE_CONFIG_DIR/$pane_file"
 done
+owned retire prompts/coding-fix.txt "$FORGE_PROMPTS_DIR/coding-fix.txt"
+owned retire digests/coding-fix.txt "$FORGE_DIGESTS_DIR/coding-fix.txt"
 for name in "${PROMPT_NAMES[@]}"; do
     owned copy "$SCRIPT_DIR/prompts/$name.txt" "$FORGE_PROMPTS_DIR/$name.txt"
 done

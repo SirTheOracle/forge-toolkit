@@ -100,7 +100,7 @@ TEMPLATES = {
          "rework": ["impl-revise"]},
         {"id": "impl-review", "title": "Implementation review", "stages": ["impl-review"]},
         {"id": "coding", "title": "Coding", "stages": ["coding"], "task_noun": "commit group"},
-        {"id": "qa", "title": "QA", "stages": ["qa"], "rework": ["qa-fix", "qa-retry", "coding-fix"]},
+        {"id": "qa", "title": "QA", "stages": ["qa"], "rework": ["qa-fix", "qa-retry"]},
         {"id": "verify", "title": "Verify", "stages": ["verify"], "done_markers": ["CLEAR"]},
         {"id": "pr", "title": "Pull request", "kind": "pr"},
     ],
@@ -124,6 +124,8 @@ def group(step) -> list:
 
 def template_for_stage(stage):
     """(kind, index) of the template step whose group claims `stage`, else (None, None)."""
+    if stage == "coding-fix":
+        return "build", next(i for i, step in enumerate(TEMPLATES["build"]) if step["id"] == "qa")
     for kind, steps in TEMPLATES.items():
         for index, step in enumerate(steps):
             if stage in group(step):
@@ -1329,6 +1331,8 @@ def row_fingerprint(ts, stage, frm, to, session, incarnation, delivery_id) -> st
 def scaffold(root, slug, stage, session, incarnation, ts, out, frm="", to="", delivery_id="") -> None:
     """S4, best-effort. Raises nothing the caller must handle except LockBusy/OSError/Invalid,
     which the CLI turns into one WARN."""
+    if stage == "coding-fix":
+        return
     kind, index = template_for_stage(stage)
     if kind is None or not valid_slug(slug) or slug == "adhoc":
         return
