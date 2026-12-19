@@ -6146,10 +6146,10 @@ PYEOF
 }
 
 # Render a template file with includes + variable substitution.
-# Args: template_path slug stage worker worker_pane project_root
+# Args: template_path slug stage worker worker_pane project_root [dry_run]
 # Echoes rendered text on stdout. Returns 1 if template missing.
 _render_template() {
-    local tmpl_path="$1" slug="$2" stage="$3" worker="$4" worker_pane="$5" project_root="$6"
+    local tmpl_path="$1" slug="$2" stage="$3" worker="$4" worker_pane="$5" project_root="$6" render_dry_run="${7:-}"
     if [ ! -f "$tmpl_path" ]; then
         echo "ERROR: template not found: $tmpl_path" >&2
         return 1
@@ -6162,7 +6162,14 @@ _render_template() {
     oc_text=$(_render_operator_constraints "$project_root" "$slug" 2>&1); oc_rc=$?
     local worker_skill=""
     if grep -q '{worker_skill}' "$tmpl_path"; then
-        worker_skill=$(_stage_assets "$stage" "$worker") || return 2
+        # render_dry_run: a preview renders no matter what route()'s lane/provider
+        # admission check would say — the same "never refuses" guarantee --dry-run
+        # already gets from the infra-lock and legacy lane checks. The 7th arg is
+        # explicit, not ambient, so _publish_render's callers (which never pass it)
+        # are untouched.
+        local -a _ra_dryflag=()
+        [ "$render_dry_run" = true ] && _ra_dryflag=(--dry-run)
+        worker_skill=$(_stage_assets "$stage" "$worker" ${_ra_dryflag[@]+"${_ra_dryflag[@]}"}) || return 2
     fi
     python3 - "$tmpl_path" "$FORGE_PROMPTS_DIR" "$slug" "$stage" "$worker" \
         "$worker_pane" "$project_root" "$preamble" "$oc_rc" "$oc_text" "$worker_skill" <<'PYEOF'
@@ -6775,7 +6782,18 @@ PYROUTE
         route_root="$(_resolve_project_root "")" || return 2
         route_rc=0
         routing_record="$(_route_dispatch_decide "$route_root" "$slug" "$stage" "$original_worker" ${routing_args[@]+"${routing_args[@]}"})" || route_rc=$?
-        if [ "$route_rc" -ne 0 ]; then
+        if [ "$route_rc" -ne 0 ] && [ "$original_worker" != auto ] && [ -z "$handoff_from" ]; then
+            # C10: a named (explicit/assigned) dispatch keeps its pre-routing behaviour —
+            # Hard Rule 22 (tier) and Hard Rule 23 (infra-lock) below run FIRST, against the
+            # named worker, exactly as they did before this routing layer existed. The
+            # routing layer has no enforcement authority over a named worker: neither a
+            # clean refusal (rc 3) nor a hard failure of the decision call itself (e.g. rc 1
+            # when $FORGE_FORGE_BIN is unresolvable) has a legacy precedent to override those
+            # gates, so both are dropped here and left entirely to them. "auto" and handoff
+            # dispatches have no such precedent to preserve, so they keep refusing
+            # immediately, as today.
+            route_support=no
+        elif [ "$route_rc" -ne 0 ]; then
             if [ "$original_worker" != auto ] && [ "$route_rc" -eq 3 ]; then
                 local refusal
                 refusal="$(_route_dispatch_fields reason <<< "$routing_record")" || return 2
@@ -6793,14 +6811,15 @@ PYROUTE
             fi
             printf '%s\n' "$routing_record" >&2
             return "$route_rc"
-        fi
-        local chosen
-        chosen="$(_route_dispatch_fields selected dispatch_stage <<< "$routing_record")" || return 2
-        read -r worker stage <<< "$chosen"
-        [ "$stage" != - ] || stage="$original_stage"
-        if [ -n "$expected_handoff_worker" ] && [ "$expected_handoff_worker" != "$worker" ]; then
-            echo "ROUTE_WAIT: handoff peer changed" >&2
-            return 3
+        else
+            local chosen
+            chosen="$(_route_dispatch_fields selected dispatch_stage <<< "$routing_record")" || return 2
+            read -r worker stage <<< "$chosen"
+            [ "$stage" != - ] || stage="$original_stage"
+            if [ -n "$expected_handoff_worker" ] && [ "$expected_handoff_worker" != "$worker" ]; then
+                echo "ROUTE_WAIT: handoff peer changed" >&2
+                return 3
+            fi
         fi
     elif [ "$worker" = auto ]; then
         echo "ERROR: --worker auto requires a staged routing policy" >&2
@@ -7077,7 +7096,7 @@ sys.stdout.buffer.write(data)
 PY
 )" || { _emit_event ERROR "$slug" "stage=$stage reason=source-prompt-invalid"; return 1; }
     else
-        rendered=$(FORGE_HANDOFF_RENDER_SOURCE="$handoff_from" _render_template "$tmpl_path" "$slug" "$stage" "$worker_canonical" "$worker_pane" "$project_root") || {
+        rendered=$(FORGE_HANDOFF_RENDER_SOURCE="$handoff_from" _render_template "$tmpl_path" "$slug" "$stage" "$worker_canonical" "$worker_pane" "$project_root" "$dry_run") || {
             _emit_event ERROR "$slug" "stage=$stage reason=template-render-failed"
             return 1
         }
@@ -8451,7 +8470,7 @@ if sess and inc: spec.append(('exact', os.path.join(d, '%s.%s.%s.callback' % (ba
 if sess: spec.append(('session-only', os.path.join(d, '%s.%s.callback' % (base,sess))))
 spec.append(('unqualified', os.path.join(d, base+'.callback')))
 # CALLBACK_SCHEMA_LOCKSTEP bridge-scanner known
-known={'slug','stage','status','worker','session','incarnation','origin','callback_id','timestamp','selected_pending_timestamp','message','parked_at','parked_reason','uncommitted','delivery_id','physical_code_root','root_identity','prompt_sha256'}
+known={'slug','stage','status','worker','session','incarnation','origin','callback_id','timestamp','selected_pending_timestamp','message','parked_at','parked_reason','uncommitted','delivery_id','physical_code_root','root_identity','prompt_sha256','usage_generation'}
 # CALLBACK_SCHEMA_LOCKSTEP bridge-scanner required
 required={'slug','stage','status','worker','callback_id','timestamp','message'}
 plausible=[]; invalid=[]
@@ -10839,7 +10858,7 @@ try: import yaml
 except Exception: yaml=None
 root=os.path.realpath(sys.argv[1]); dev=os.path.join(root,'.dev')
 # CALLBACK_SCHEMA_LOCKSTEP bridge-audit known
-known={'slug','stage','status','worker','session','incarnation','origin','callback_id','timestamp','selected_pending_timestamp','message','parked_at','parked_reason','uncommitted','delivery_id','physical_code_root','root_identity','prompt_sha256'}
+known={'slug','stage','status','worker','session','incarnation','origin','callback_id','timestamp','selected_pending_timestamp','message','parked_at','parked_reason','uncommitted','delivery_id','physical_code_root','root_identity','prompt_sha256','usage_generation'}
 # CALLBACK_SCHEMA_LOCKSTEP bridge-audit required
 required={'slug','stage','status','worker','callback_id','timestamp','message'}
 live={}

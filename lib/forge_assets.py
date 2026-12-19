@@ -256,7 +256,7 @@ class AbsentWorker(ValueError):
 
 
 def route(stage, worker, *, tree=TREE, prompts=None, digests=None, skill_root=None, absent=(),
-          admission_only=False, admission_mode="explicit"):
+          admission_only=False, admission_mode="explicit", dry_run=False):
     spec = manifest(tree)
     if not TOKEN.fullmatch(stage):
         raise ValueError("invalid stage token")
@@ -269,7 +269,10 @@ def route(stage, worker, *, tree=TREE, prompts=None, digests=None, skill_root=No
     if worker in absent:
         raise AbsentWorker(worker)
     routing_files = (tree / "config/forge-routing.json", TREE / "lib/forge_routing.py")
-    if worker in WORKERS and stage != "proposal" and all(path.is_file() for path in routing_files):
+    # dry_run: a preview renders no matter what the lane/provider admission check would
+    # say, the same "never refuses" guarantee the bridge's own infra-lock and legacy lane
+    # checks give --dry-run — it commits nothing, so there is nothing to admit it to.
+    if not dry_run and worker in WORKERS and stage != "proposal" and all(path.is_file() for path in routing_files):
         policy, runtime, _ = routing_config(tree)
         mode = "auto" if admission_mode == "auto" else "explicit"
         roster = [candidate for candidate in WORKERS if candidate not in absent]
@@ -279,7 +282,7 @@ def route(stage, worker, *, tree=TREE, prompts=None, digests=None, skill_root=No
             mode=mode, history={})
         if worker in denied:
             raise ValueError(f"unsupported worker route: {stage}/{worker}")
-    else:
+    elif not dry_run:
         # Partial observe upgrades keep the bridge's legacy tier guard. Check the
         # installed manifest here without introducing a second stage-to-tier map.
         if provider not in entry["providers"]:
@@ -735,6 +738,7 @@ def main():
     parser.add_argument("--worker")
     parser.add_argument("--assigned-worker")
     parser.add_argument("--admission-only", action="store_true")
+    parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--unavailable", action="append", default=[])
     parser.add_argument("--absent", action="append", default=[])
     parser.add_argument("--root", type=Path)
@@ -803,7 +807,8 @@ def main():
                     prompts=os.environ.get("FORGE_PROMPTS_DIR"), digests=os.environ.get("FORGE_DIGESTS_DIR"),
                     skill_root=os.environ.get("FORGE_" + provider.upper() + "_SKILLS_DIR"), absent=args.absent,
                     admission_only=args.admission_only,
-                    admission_mode=os.environ.get("FORGE_ROUTE_ASSET_MODE", "explicit")))
+                    admission_mode=os.environ.get("FORGE_ROUTE_ASSET_MODE", "explicit"),
+                    dry_run=args.dry_run))
         return 0
     except AbsentWorker as exc:
         print(f"ASSET_REFUSED worker-absent {exc}", file=sys.stderr)

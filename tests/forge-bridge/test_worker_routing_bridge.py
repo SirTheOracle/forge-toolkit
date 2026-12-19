@@ -83,6 +83,10 @@ class BridgeWorkerRoutingTests(unittest.TestCase):
         self.assertEqual(result.stdout, "installed prompt differs")
 
     def test_phase_one_refuses_in_both_routing_modes(self):
+        # C10: a named (explicit) worker keeps its pre-routing behaviour — phase one's
+        # own "reasoning-tier" refusal has no legacy precedent, so it is dropped and the
+        # dispatch falls through to the legacy Hard Rule 22 tier guard, which refuses on
+        # its own terms (rc 1, its own message) rather than phase one's (rc 3).
         for mode in ("observe", "enforce"):
             with self.subTest(mode=mode):
                 result, trace = self.run_bridge(
@@ -90,9 +94,10 @@ class BridgeWorkerRoutingTests(unittest.TestCase):
                                      "--worker", "claude-sonnet", "--dry-run"],
                     TEST_CASE="refuse", FORGE_ROUTING_MODE=mode,
                 )
-                self.assertEqual(result.returncode, 3, result.stderr)
-                self.assertIn("reasoning-tier", result.stderr)
-                self.assertEqual(trace, ["route:claude-sonnet"])
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("HIGH-reasoning tier (Hard Rule 22)", result.stderr)
+                self.assertEqual(
+                    trace, ["route:claude-sonnet", "identity:dispatch:claude-sonnet", "event:ERROR"])
 
     def test_missing_policy_and_lock_revalidation(self):
         result, trace = self.run_bridge(

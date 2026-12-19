@@ -264,6 +264,13 @@ def decide(stage, *, policy, runtime, assets, rollout, roster, mode,
             elif request in restricted:
                 status, reason = "refused", restricted[request]
             elif request in unavailable:
+                # C10: a busy (not absent, not structurally restricted) named worker is
+                # not "silently replaced" by another candidate and is not refused either
+                # — status stays at its "wait" default so the caller holds the request
+                # open for this exact worker. What must not happen (CRITICAL-4) is the
+                # BRIDGE treating that "wait" as an immediate hard refusal that preempts
+                # its own legacy gates (Hard Rule 22, infra-lock): see cmd_dispatch's
+                # explicit/assigned deferral, which is the actual fix for that symptom.
                 reason = "assigned-worker-unavailable" if mode == "assigned" else "requested-worker-unavailable"
             else:
                 selected, status, reason = request, "selected", mode

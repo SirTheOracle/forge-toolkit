@@ -2708,6 +2708,11 @@ usage_callback(){
 # boundary while callback publication, log closure, status rendering, and rc stay healthy.
 # Earlier callback tests may have created a snapshot through the existing observer;
 # reset only this hermetic test root immediately before forcing the failure.
+# NOTE (G6): a codex callback now samples the usage boundary instead of recording
+# unconditionally. A sample only emits a USAGE event when it crosses the alert
+# threshold (none of this fixture's readings do, by design), so this test no
+# longer asserts a USAGE event — only that the callback/log/status contract
+# that is independent of the usage sample survives the forced write failure.
 rm -f "$UFILE" "$UFILE.lock" "$UFILE.tmp"
 rm -f "$rootA/.dev/forge-status.$S2.md"
 mkdir "$UFILE"
@@ -2721,8 +2726,7 @@ PY
 if [ "$(rc_of usage-observer-failure)" = 0 ] \
    && [ -f "$rootA/.dev/forge-tmp/callbacks/usage-observer-failure-coding.$S2.$UINC.callback" ] \
    && [ "$uclose" = closed ] && [ -f "$rootA/.dev/forge-status.$S2.md" ] \
-   && grep -q 'CALLBACK: pipeline=usage-observer-failure ' "$rootA/.dev/forge-tmp/orchestrator-events.log" \
-   && grep -q 'USAGE: pipeline=usage-observer-failure ' "$rootA/.dev/forge-tmp/orchestrator-events.log"; then
+   && grep -q 'CALLBACK: pipeline=usage-observer-failure ' "$rootA/.dev/forge-tmp/orchestrator-events.log"; then
   ok "T-USAGE-OBSERVER-FAILURE callback contract remains successful"
 else
   bad "T-USAGE-OBSERVER-FAILURE callback contract changed (rc=$(rc_of usage-observer-failure) close=$uclose)"
@@ -2739,9 +2743,14 @@ assert r['family']=='codex' and r['headroom']==73 and r['pct']==27
 assert r['tokens'] is None and r['source']=='pane-footer' and r['confidence']=='high'
 assert r['reason'] is None and r['raw'].endswith('Context 73% left · ~/repo')
 PY
-usage_event_count=$(grep -Ec 'USAGE: pipeline=usage-codex-success .*worker=codex-a family=codex pct=27 tokens=null headroom=73 source=pane-footer confidence=high' "$rootA/.dev/forge-tmp/orchestrator-events.log")
-[ "$usage_event_count" = 1 ] \
-  && ok "T-USAGE-CODEX-SUCCESS exactly one matching USAGE event" || bad "T-USAGE-CODEX-SUCCESS expected one matching USAGE event (got $usage_event_count)"
+# G6: a codex callback samples, not records — the common per-call USAGE event is
+# emitted ONLY on an alert-threshold crossing (T-USAGE-CODEX-SAMPLE-CROSSING,
+# below, proves the emitting half). 73% headroom never crosses the default 25%
+# alert, so a plain callback at this headroom must emit NO USAGE event at all.
+usage_event_count=$(grep -Ec 'USAGE: pipeline=usage-codex-success .*worker=codex-a family=codex' "$rootA/.dev/forge-tmp/orchestrator-events.log")
+[ "$usage_event_count" = 0 ] \
+  && ok "T-USAGE-CODEX-SUCCESS a non-crossing sample emits no USAGE event" \
+  || bad "T-USAGE-CODEX-SUCCESS expected zero USAGE events (got $usage_event_count)"
 run_in_pane "$S2:0.0" usage-codex-read "FORGE_WATCH_TRIGGER=0 $BRIDGE usage codex-a"
 out_of usage-codex-read | grep -q 'codex-a.*headroom=73.*confidence=high.*pct=27 tokens=None' \
   && ok "T-USAGE-CODEX-SUCCESS public reader uses existing numeric branch" \
@@ -2763,39 +2772,58 @@ r=yaml.safe_load(open(sys.argv[1]))['workers']['codex-a']
 assert r['headroom']==41 and r['pct']==59 and r['raw'].endswith('~/new')
 PY
 
-usage_callback usage-codex-capture-failed codex-b "$UFIX/empty.txt" BLOCKED 10
-python3 - "$UFILE" <<'PY' \
-  && ok "T-USAGE-CODEX-CAPTURE-FAILED empty capture degrades honestly" || bad "T-USAGE-CODEX-CAPTURE-FAILED empty capture did not degrade"
+# G6: sample mode is non-destructive — a read that does not reach confidence:high
+# leaves an EXISTING record byte-identical rather than degrading it, so the
+# hygiene oracle never regresses on a flaky or absent capture. codex-b's last
+# known-good record is the codex-ansi write above; snapshot it to a file here and
+# assert every subsequent low-confidence sample preserves it exactly. (File-based,
+# not a shell variable, so the YAML payload is never re-quoted through the shell.)
+python3 - "$UFILE" "$WORK/codex-b-last-good.yml" <<'PY'
 import sys,yaml
-r=yaml.safe_load(open(sys.argv[1]))['workers']['codex-b']
-assert r['headroom']=='unknown' and r['pct'] is None and r['tokens'] is None
-assert r['confidence']=='none' and r['source']=='pane-footer'
-assert r['reason']=='capture-failed' and r['raw'] is None
+rec=yaml.safe_load(open(sys.argv[1]))['workers']['codex-b']
+yaml.safe_dump(rec, open(sys.argv[2],'w'), sort_keys=True)
 PY
 
-usage_callback usage-codex-missing codex-b "$UFIX/codex-missing.txt" BLOCKED 05
-python3 - "$UFILE" <<'PY' \
-  && ok "T-USAGE-CODEX-MISSING degrades without callback failure" || bad "T-USAGE-CODEX-MISSING degrades without callback failure"
+usage_callback usage-codex-capture-failed codex-b "$UFIX/empty.txt" BLOCKED 10
+python3 - "$UFILE" "$WORK/codex-b-last-good.yml" <<'PY' \
+  && ok "T-USAGE-CODEX-CAPTURE-FAILED empty capture preserves the last known-good snapshot" \
+  || bad "T-USAGE-CODEX-CAPTURE-FAILED empty capture did not preserve the last known-good snapshot"
 import sys,yaml
 r=yaml.safe_load(open(sys.argv[1]))['workers']['codex-b']
-assert r['headroom']=='unknown' and r['pct'] is None and r['tokens'] is None
-assert r['confidence']=='none' and r['source']=='pane-footer'
-assert r['reason']=='codex-context-anchor-missing'
+prior=yaml.safe_load(open(sys.argv[2]))
+assert r==prior, (r, prior)
+PY
+[ "$(rc_of usage-codex-capture-failed)" = 0 ] || bad "T-USAGE-CODEX-CAPTURE-FAILED callback returned nonzero"
+
+usage_callback usage-codex-missing codex-b "$UFIX/codex-missing.txt" BLOCKED 05
+python3 - "$UFILE" "$WORK/codex-b-last-good.yml" <<'PY' \
+  && ok "T-USAGE-CODEX-MISSING a missing anchor preserves the last known-good snapshot" \
+  || bad "T-USAGE-CODEX-MISSING a missing anchor did not preserve the last known-good snapshot"
+import sys,yaml
+r=yaml.safe_load(open(sys.argv[1]))['workers']['codex-b']
+prior=yaml.safe_load(open(sys.argv[2]))
+assert r==prior, (r, prior)
 PY
 [ "$(rc_of usage-codex-missing)" = 0 ] || bad "T-USAGE-CODEX-MISSING callback returned nonzero"
 
+python3 - "$UFILE" "$WORK/codex-a-last-good.yml" <<'PY'
+import sys,yaml
+rec=yaml.safe_load(open(sys.argv[1]))['workers']['codex-a']
+yaml.safe_dump(rec, open(sys.argv[2],'w'), sort_keys=True)
+PY
 usage_callback usage-codex-bad codex-a "$UFIX/codex-bad.txt" BLOCKED 06
-python3 - "$UFILE" <<'PY' \
-  && ok "T-USAGE-CODEX-BAD invalid percent cannot become routing headroom" || bad "T-USAGE-CODEX-BAD invalid percent cannot become routing headroom"
+python3 - "$UFILE" "$WORK/codex-a-last-good.yml" <<'PY' \
+  && ok "T-USAGE-CODEX-BAD invalid percent cannot overwrite the last known-good snapshot" \
+  || bad "T-USAGE-CODEX-BAD invalid percent overwrote the last known-good snapshot"
 import sys,yaml
 r=yaml.safe_load(open(sys.argv[1]))['workers']['codex-a']
-assert r['headroom']=='unknown' and r['pct'] is None and r['tokens'] is None
-assert r['confidence']=='none' and r['reason']=='bad-percent'
-assert r['raw'].endswith('Context 140% left · ~/repo')
+prior=yaml.safe_load(open(sys.argv[2]))
+assert r==prior, (r, prior)
 PY
 run_in_pane "$S2:0.0" usage-bad-read "FORGE_WATCH_TRIGGER=0 $BRIDGE usage codex-a"
-out_of usage-bad-read | grep -q 'headroom=unknown.*reason=bad-percent' \
-  && ok "T-USAGE-CODEX-BAD public read stays unknown" || bad "T-USAGE-CODEX-BAD public read stays unknown"
+out_of usage-bad-read | grep -q 'codex-a.*headroom=41.*confidence=high' \
+  && ok "T-USAGE-CODEX-BAD public read still shows the preserved known-good record" \
+  || bad "T-USAGE-CODEX-BAD public read did not show the preserved known-good record"
 
 usage_callback usage-claude-opus claude-opus "$UFIX/claude-opus.txt" BLOCKED 07
 usage_callback usage-claude-sonnet claude-sonnet "$UFIX/claude-sonnet.txt" BLOCKED 08
@@ -2809,16 +2837,36 @@ assert (s['pct'],s['tokens'],s['headroom'],s['source'],s['confidence'])==(5,'7k'
 PY
 
 # A final Codex keyed upsert must preserve both Claude records and the other
-# Codex worker's degraded record in the same session snapshot.
+# Codex worker's PRESERVED last-known-good record (G6: codex-b's two low-confidence
+# samples above were both no-ops) in the same session snapshot.
 usage_callback usage-codex-merge codex-a "$UFIX/codex-73.txt" BLOCKED 09
-python3 - "$UFILE" <<'PY' \
+python3 - "$UFILE" "$WORK/codex-b-last-good.yml" <<'PY' \
   && ok "T-USAGE-MULTI-WORKER keyed upsert preserves all workers" || bad "T-USAGE-MULTI-WORKER keyed upsert preserves all workers"
 import sys,yaml
 w=yaml.safe_load(open(sys.argv[1]))['workers']
+codex_b_expected=yaml.safe_load(open(sys.argv[2]))
 assert set(('codex-a','codex-b','claude-opus','claude-sonnet')).issubset(w)
-assert w['codex-a']['headroom']==73 and w['codex-b']['reason']=='codex-context-anchor-missing'
+assert w['codex-a']['headroom']==73 and w['codex-b']==codex_b_expected
 assert w['claude-opus']['headroom']==19 and w['claude-sonnet']['headroom']==95
 PY
+
+# G6: the emitting half of sampling — a sample that DOES cross the alert
+# threshold (default 25% headroom) must still raise exactly one USAGE event,
+# tagged sampled=1, over the full `callback` CLI path (not just the unit-level
+# `_observe_usage` call the Python suite already covers).
+printf 'gpt-5.5 xhigh fast · Context 10%% left · ~/repo\n' > "$UFIX/codex-low.txt"
+usage_callback usage-codex-sample-crossing codex-a "$UFIX/codex-low.txt" BLOCKED 11
+python3 - "$UFILE" <<'PY' \
+  && ok "T-USAGE-CODEX-SAMPLE-CROSSING ledger reflects the crossing read" \
+  || bad "T-USAGE-CODEX-SAMPLE-CROSSING ledger reflects the crossing read"
+import sys,yaml
+r=yaml.safe_load(open(sys.argv[1]))['workers']['codex-a']
+assert r['headroom']==10 and r['confidence']=='high'
+PY
+usage_event_count=$(grep -Ec 'USAGE: pipeline=usage-codex-sample-crossing .*worker=codex-a family=codex pct=90 tokens=null headroom=10 source=pane-footer confidence=high sampled=1' "$rootA/.dev/forge-tmp/orchestrator-events.log")
+[ "$usage_event_count" = 1 ] \
+  && ok "T-USAGE-CODEX-SAMPLE-CROSSING exactly one sampled=1 USAGE event on a genuine crossing" \
+  || bad "T-USAGE-CODEX-SAMPLE-CROSSING expected one sampled=1 USAGE event (got $usage_event_count)"
 
 observer_body=$(sed -n '/^_observe_usage()/,/^}/p' "$BRIDGE" | sed '/^[[:space:]]*#/d')
 if printf '%s\n' "$observer_body" | grep -Eq 'tmux[[:space:]]+send-keys|/clear|/new|/compact'; then
@@ -7197,7 +7245,26 @@ PY
     printf 'import sys\nopen(%s, "a").write(" ".join(sys.argv[1:]) + "\\n")\n' "'$PROBELOG'" > "$PROBE"
     printf 'import sys\nsys.exit(1)\n' > "$WORK/init-exit1.py"
     printf 'import time\ntime.sleep(10)\n' > "$WORK/init-stall.py"
-    cbn(){ sed -E "s#$RA#<root>#g; s#$RB#<root>#g; s#$BTREE#<tree>#g; s#$ROOT#<tree>#g; s#$DSA#<sess>#g; s#$DSB#<sess>#g; s/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z/<ts>/g; s/[0-9]{8}T[0-9]{6}Z/<ts>/g; s/[0-9a-f]{8,}/<hex>/g; s/(elapsed|duration|ms|secs|epoch)=[0-9]+/\1=<n>/g; s/[$][0-9]+/<sid>/g; s/-[0-9]{2,}-[0-9]{2,}/-<n>-<n>/g; s/\b1[0-9]{9}\b/<epoch>/g" "$@" 2>/dev/null; }
+    # G6 (codex usage/generation sampling) postdates this ancient baseline and has no
+    # equivalent there, so its own additions are filtered rather than normalised:
+    # the per-dispatch `route:` sub-block (G1 routing, also postdates this baseline),
+    # the per-callback `usage_generation:` line, and the codex-only session/incarnation/
+    # pane keys G6 adds to the usage ledger record. None of these three shapes occurs
+    # anywhere ELSE this helper's callers compare, so deleting them is scoped, not a
+    # blanket suppression.
+    cbn(){ sed -E "s#$RA#<root>#g; s#$RB#<root>#g; s#$BTREE#<tree>#g; s#$ROOT#<tree>#g; s#$DSA#<sess>#g; s#$DSB#<sess>#g; s/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z/<ts>/g; s/[0-9]{8}T[0-9]{6}Z/<ts>/g; s/[0-9a-f]{8,}/<hex>/g; s/(elapsed|duration|ms|secs|epoch)=[0-9]+/\1=<n>/g; s/[$][0-9]+/<sid>/g; s/-[0-9]{2,}-[0-9]{2,}/-<n>-<n>/g; s/\b1[0-9]{9}\b/<epoch>/g; /^    route:\$/,/^      decision_id:/d; /^usage_generation: /d; /^ +(session|incarnation|pane|generation|reset_at|delivery_id|boundary): /d" "$@" 2>/dev/null; }
+    # G6 postdates this baseline: a codex callback now SAMPLES (no event on a
+    # non-crossing read, unlike baseline's unconditional record) and tags its
+    # CALLBACK event with delivery_id for a delivery-bound codex worker. Filter
+    # both — covered elsewhere (T-USAGE-CODEX-SAMPLE-CROSSING) at the unit level.
+    cbevt(){ grep -v initiative | grep -v '^USAGE: .*family=codex' | sed -E 's/ delivery_id=[^ ]+//'; }
+    # G6 postdates this baseline: a codex sample that never reaches confidence:high is a
+    # deliberate no-op (last-known-good preservation), so a codex worker's ledger record can
+    # legitimately keep an EARLIER stage's "stage:" value across a later low-confidence sample
+    # — covered at the unit level (T-USAGE-CODEX-*) and the CLI level
+    # (T-USAGE-CODEX-SAMPLE-CROSSING); this A/B baseline comparison has no concept of sampling
+    # at all and must not fail on that lag.
+    cbusg(){ sed -E '/^ +stage: /d'; }
     # Use a valid worker on both bridges: review on Codex A, fix QA on Claude Opus,
     # and the remaining operational stages on Codex B.
     cbw(){ case "$1" in fix-qa) printf 'claude-opus 1' ;; review) printf 'codex-a 3' ;; *) printf 'codex-b 4' ;; esac; }
@@ -7243,8 +7310,8 @@ PY
       [ "$(cbn "$WORK/$a.out")" = "$(cbn "$WORK/$b.out")" ] || _icb="$_icb $label-stdout[$(diff <(cbn "$WORK/$a.out") <(cbn "$WORK/$b.out") | head -4 | tr '\n' ' ')]"
       [ "$(cbn "$WORK/$a.err")" = "$(cbn "$WORK/$b.err" | grep -v -e '^WARN: initiative verdict for ' -e '^INITIATIVE: captured ')" ] || _icb="$_icb $label-stderr[$(diff <(cbn "$WORK/$a.err") <(cbn "$WORK/$b.err") | head -4 | tr '\n' ' ')]"
       [ "$(cbn "$RA/.dev/proposals/$slug/forge-log.yml")" = "$(cbn "$RB/.dev/proposals/$slug/forge-log.yml")" ] || _icb="$_icb $label-row"
-      [ "$(cbn "$WORK/$a.events" | grep -v initiative)" = "$(cbn "$WORK/$b.events" | grep -v initiative)" ] \
-        || _icb="$_icb $label-events[$(diff <(cbn "$WORK/$a.events" | grep -v initiative) <(cbn "$WORK/$b.events" | grep -v initiative) | head -6 | tr '\n' ' ')]"
+      [ "$(cbn "$WORK/$a.events" | cbevt)" = "$(cbn "$WORK/$b.events" | cbevt)" ] \
+        || _icb="$_icb $label-events[$(diff <(cbn "$WORK/$a.events" | cbevt) <(cbn "$WORK/$b.events" | cbevt) | head -6 | tr '\n' ' ')]"
       [ "$(cbn "$WORK/$a.broker")" = "$(cbn "$WORK/$b.broker")" ] && { [ "${3:-reconcile}" != reconcile ] || grep -q '"action":"reconcile-delivery"' "$WORK/$b.broker"; } \
         || _icb="$_icb $label-broker[$(cbn "$WORK/$b.broker" | tr '\n' ' ' | head -c 200)]"
       [ "$(cat "$WORK/$a.notified")" = "$(cat "$WORK/$b.notified")" ] && [ "$(cat "$WORK/$b.notified")" -ge 1 ] || _icb="$_icb $label-notify($(cat "$WORK/$a.notified")/$(cat "$WORK/$b.notified"))"
@@ -7253,7 +7320,8 @@ PY
       ca="$(cd "$RA/.dev/forge-tmp" 2>/dev/null && find callbacks -type f -name "*$slug*" 2>/dev/null | sort | while read -r f; do printf '== %s\n' "$f"; cat "$f"; done | cbn)"
       cb_="$(cd "$RB/.dev/forge-tmp" 2>/dev/null && find callbacks -type f -name "*$slug*" 2>/dev/null | sort | while read -r f; do printf '== %s\n' "$f"; cat "$f"; done | cbn)"
       [ -n "$ca" ] && [ "$ca" = "$cb_" ] || _icb="$_icb $label-callback-contents[$(diff <(printf '%s\n' "$ca") <(printf '%s\n' "$cb_") | head -4 | tr '\n' ' ')]"
-      [ "$(cat "$RA"/.dev/forge-usage.*.yml 2>/dev/null | cbn)" = "$(cat "$RB"/.dev/forge-usage.*.yml 2>/dev/null | cbn)" ] || _icb="$_icb $label-usage"; }
+      [ "$(cat "$RA"/.dev/forge-usage.*.yml 2>/dev/null | cbn | cbusg)" = "$(cat "$RB"/.dev/forge-usage.*.yml 2>/dev/null | cbn | cbusg)" ] \
+        || _icb="$_icb $label-usage[$(diff <(cat "$RA"/.dev/forge-usage.*.yml 2>/dev/null | cbn | cbusg) <(cat "$RB"/.dev/forge-usage.*.yml 2>/dev/null | cbn | cbusg) | tr '\n' ' ')]"; }
     # Off the verdict path: DONE on an ordinary build stage (review: a dispatched `coding` row needs a
     # commit lane this fixture does not have), an operational review and an ad hoc stage. No initiative
     # process may start, and no WARN is printed.
@@ -7410,7 +7478,7 @@ PY
     [ -z "$_icb" ] \
       && ok "T-INIT-CB-BOUNDARY BLOCKED on fix-qa matches the baseline bridge and starts no initiative process" \
       || bad "T-INIT-CB-BOUNDARY blocked:$_icb"
-    unset -f cbn cbrow cbcall cbsame sess_of
+    unset -f cbn cbevt cbrow cbcall cbsame sess_of
     tmux kill-session -t "$DSA" 2>/dev/null; tmux kill-session -t "$DSB" 2>/dev/null
   else
     bad "T-INIT-CB-BOUNDARY no baseline bridge (the commit that added lib/forge_initiative.py was not found: '$_ibase')"
@@ -7549,6 +7617,7 @@ CLOSED = {
     "skills/fix-reproducer/": "fix stages (registered)",
     "bin/forge-dispatch-pr-review": "exempt stage",
     "bin/forge-bridge": "the bridge itself: help text and the in-process row (checked by S15)",
+    "skills/forge-orchestrator/references/workflow-routes.md": "orchestrator-worker-balance (G9): illustrative routing examples, no stage dispatched",
     "tests/forge-fix-runner/": "fixtures",
     "tests/forge-bridge/": "fixtures: $PBRIDGE writes the plan, or the case pins the mode it tests",
 }
@@ -7709,6 +7778,46 @@ if command -v tmux >/dev/null 2>&1; then
 else
   echo "  (skip: tmux unavailable — cc-initiative-progress-bar CG6)"
 fi
+
+echo
+echo "== T-CB-SCHEMA-LOCKSTEP: callback writer fields <-> known-field sets =="
+python3 - "$ROOT" <<'PY' && ok "T-CB-SCHEMA-LOCKSTEP writer fields covered by both known sets" || bad "T-CB-SCHEMA-LOCKSTEP (see stderr above)"
+import re, sys
+
+root = sys.argv[1]
+br = open(root + "/bin/forge-bridge").read()
+
+def known_set(tag):
+    m = re.search(r"# CALLBACK_SCHEMA_LOCKSTEP " + tag + r" known\nknown=\{([^}]*)\}", br)
+    if not m:
+        print("missing known-set marker for %s" % tag, file=sys.stderr)
+        return None
+    return {f.strip().strip("'") for f in m.group(1).split(",")}
+
+scanner_known = known_set("bridge-scanner")
+audit_known = known_set("bridge-audit")
+
+heredoc = re.search(r"cb_body=\$\(cat <<EOF\n(.*?)\nEOF\n\)", br, re.S)
+if heredoc is None:
+    print("callback body heredoc not found", file=sys.stderr)
+    sys.exit(1)
+fields = set(re.findall(r"^([a-z_]+):", heredoc.group(1), re.M))
+fields |= set(re.findall(r'cb_body="\$cb_body".*?"([a-z_]+):\s', br))
+
+errs = []
+for label, known in (("bridge-scanner", scanner_known), ("bridge-audit", audit_known)):
+    if known is None:
+        continue
+    missing = fields - known
+    if missing:
+        errs.append("%s known set is missing writer field(s): %s" % (label, sorted(missing)))
+if scanner_known is not None and audit_known is not None and scanner_known != audit_known:
+    errs.append("bridge-scanner and bridge-audit known sets diverge: %s" % sorted(scanner_known ^ audit_known))
+
+for e in errs:
+    print(e, file=sys.stderr)
+sys.exit(1 if errs else 0)
+PY
 
 echo
 if python3 "$ROOT/tests/forge-bridge/test_fresh_runtime.py"; then
