@@ -213,11 +213,23 @@ def decide(stage, *, policy, runtime, assets, rollout, roster, mode,
         ready = [w for w in eligible if w not in unavailable]
         cost = spec["size"] * task_factor
         large = cost >= policy["large_task_units"]
-        key_form = "readiness-first" if large else "load-first"
+        # In a mixed throughput build the mandatory integrator and QA assignment
+        # reserves Sonnet's capacity. Keep authoring with its eligible peer even when
+        # the bridge must obtain fresh context at this new assignment boundary.
+        reservation_first = tier == "throughput" and spec["role"] == "author" and any(
+            reserved[w] for w in policy["tiers"][tier]
+        )
+        if reservation_first:
+            key_form = "author-reservation-first"
+        else:
+            key_form = "readiness-first" if large else "load-first"
+
         def key(worker):
             headroom = inputs[worker]["readiness"]
             workload = loads[worker] + reserved[worker]
             tie = policy["tie_order"][tier].index(worker)
+            if reservation_first:
+                return reserved[worker], workload, headroom, tie
             return (headroom, workload, tie) if large else (workload, headroom, tie)
         ranking = [{"worker": w, "key": list(key(w))} for w in sorted(ready, key=key)]
         default = min(auto_available, key=key) if auto_available else None
@@ -229,8 +241,10 @@ def decide(stage, *, policy, runtime, assets, rollout, roster, mode,
         if mode in ("explicit", "assigned"):
             if not request:
                 raise ValueError("named route requires a worker")
-            if request in restricted or unavailable.get(request) == "absent":
-                status, reason = "refused", restricted.get(request, "worker-absent")
+            if unavailable.get(request) == "absent":
+                status, reason = "refused", "worker-absent"
+            elif request in restricted:
+                status, reason = "refused", restricted[request]
             elif request in unavailable:
                 reason = "assigned-worker-unavailable" if mode == "assigned" else "requested-worker-unavailable"
             else:
@@ -251,6 +265,8 @@ def decide(stage, *, policy, runtime, assets, rollout, roster, mode,
             else:
                 first, second = ranking[0]["key"], ranking[1]["key"]
                 labels = ("readiness", "load", "tie") if large else ("load", "readiness", "tie")
+                if reservation_first:
+                    labels = ("load", "load", "readiness", "tie")
                 reason = "rank:" + next(label for label, a, b in zip(labels, first, second) if a != b)
         elif mode == "handoff":
             source = history.get("handoff_worker")

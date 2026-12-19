@@ -4038,7 +4038,10 @@ cmd_route() {
     for worker in claude-opus claude-sonnet codex-a codex-b; do
         case ",$workers," in *",$worker,"*) ;; *) args+=(--absent "$worker") ;; esac
     done
-    python3 "$toolkit/lib/forge_assets.py" select ${args[@]+"${args[@]}"}
+    if [ -n "$session" ]; then
+        args+=(--session "$session")
+    fi
+    FORGE_TMUX_BIN="$FORGE_TMUX_BIN" python3 "$toolkit/lib/forge_assets.py" select ${args[@]+"${args[@]}"}
 }
 
 cmd_seat_absent() {

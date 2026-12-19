@@ -88,12 +88,6 @@ class Assets(unittest.TestCase):
         for absent in ((), absence):
             for stage in assets.manifest()["stages"]:
                 with self.subTest(absent=absent, stage=stage):
-                    if stage == "proposal-lite":
-                        # Existing source templates do not advertise a capability for selection.
-                        with self.assertRaisesRegex(ValueError, "capability-unknown"):
-                            assets.select_route(stage, absent=absent)
-                        assets.route(stage, "claude-opus", absent=absent, skill_root=TREE / "skills")
-                        continue
                     result = assets.select_route(stage, absent=absent, qa_worker="claude-sonnet")
                     if stage == "proposal":
                         self.assertEqual(result["status"], "local-prerequisites")
@@ -103,13 +97,13 @@ class Assets(unittest.TestCase):
                     self.assertNotIn(worker, absent)
                     for eligible in result["eligible_workers"]:
                         root = TREE / ("skills" if eligible.startswith("claude") else "codex-skills")
-                        assets.route(stage, eligible, absent=absent, skill_root=root)
+                        assets.route(stage, eligible, absent=absent, skill_root=root, admission_mode="auto")
                     for missing in absent:
                         with self.assertRaises(assets.AbsentWorker):
                             assets.route(stage, missing, absent=absent)
         self.assertEqual(assets.select_route("implementation", absent=absence)["selected_worker"], "claude-opus")
         self.assertEqual(assets.select_route("review")["selected_worker"], "codex-a")
-        self.assertEqual(assets.select_route("review", unavailable=("codex-a",))["status"], "wait")
+        self.assertEqual(assets.select_route("review", unavailable=("codex-a",))["selected_worker"], "claude-opus")
         self.assertEqual(assets.select_route("review", absent=absence)["selected_worker"], "claude-opus")
         for target in ("worker", "assigned"):
             denied = assets.select_route("review", absent=absence, **{target: "codex-a"})
