@@ -2,7 +2,7 @@
   "schema": "forge-orchestrator-assets/1",
   "providers": {
     "claude": ["forge-orchestrator", "forge-coder", "forge-fix-runner", "fix-coder", "adversarial-proposal", "adversarial-lite", "adversarial-implementation", "adversarial-qa", "adversarial-verify", "docs-refresh", "proposal-reviewer", "command-center", "fix-reproducer", "adversarial-investigate", "adversarial-fix-plan", "fix-plan-reviewer", "adversarial-fix-qa"],
-    "codex": ["forge-orchestrator", "forge-coder", "fix-coder", "adversarial-proposal", "adversarial-lite", "adversarial-implementation", "adversarial-qa", "adversarial-verify", "docs-refresh", "proposal-reviewer", "fix-plan-reviewer"]
+    "codex": ["forge-orchestrator", "forge-coder", "fix-coder", "adversarial-proposal", "adversarial-lite", "adversarial-implementation", "adversarial-qa", "adversarial-verify", "docs-refresh", "proposal-reviewer", "fix-plan-reviewer", "adversarial-fix-plan", "adversarial-investigate"]
   },
   "required": ["skills/forge-orchestrator/SKILL.md", "skills/forge-orchestrator/references/claude.md", "skills/forge-orchestrator/references/codex.md", "codex-skills/forge-orchestrator/SKILL.md", "agents/forge-orchestrator.md", "commands/forge.md", "commands/forge-orchestrator.md", "commands/forge-status.md", "lib/forge_orchestrator.py", "lib/forge_assets.py", "lib/forge_routing.py"],
   "synthetic": ["_preamble", "_operator_constraints", "_qa_completion", "_handoff", "_handoff_resume", "_integrate"],

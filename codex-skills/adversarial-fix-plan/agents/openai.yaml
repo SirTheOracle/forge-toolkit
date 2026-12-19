@@ -1,0 +1,4 @@
+interface:
+  display_name: "Adversarial Fix Planning"
+  short_description: "Write or revise the vetted fix-plan.md"
+  default_prompt: "Use $adversarial-fix-plan with the delivered diagnosis, output directory and environment. Write fix-plan.md from joined native child work."

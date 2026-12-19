@@ -94,7 +94,7 @@ UNVENDORABLE_PROMPTS=(env-fix qa-live-retry)
 
 CODEX_SKILL_NAMES=(forge-orchestrator forge-coder fix-coder adversarial-proposal
     adversarial-lite adversarial-implementation adversarial-qa adversarial-verify
-    docs-refresh proposal-reviewer fix-plan-reviewer)
+    docs-refresh proposal-reviewer fix-plan-reviewer adversarial-fix-plan adversarial-investigate)
 DIGEST_NAMES=(proposal proposal-lite review incorporate implementation impl-review
     coding coding-author qa qa-retry qa-fix qa-fix-author verify fix-reproduce fix-investigate
     fix-investigate-solo fix-plan fix-plan-solo fix-plan-review fix-plan-revise
