@@ -559,6 +559,8 @@ def process(root_raw: str, request_path: Path, *, trusted_host: bool = False) ->
             return result
         delivery = active_delivery(protected, str(req.get("delivery_id")))
         validate_request(req, delivery, root, root_id)
+        if (protected / "handoffs" / f"{delivery['delivery_id']}.json").is_file():
+            raise Refusal("HANDOFF_IN_PROGRESS", delivery["delivery_id"])
         if req.get("operation") == "commit":
             detail = commit(root, git_dir, protected, transactions, req, delivery)
         elif req.get("operation") == "publish-pr-review":
@@ -568,6 +570,8 @@ def process(root_raw: str, request_path: Path, *, trusted_host: bool = False) ->
         result = {"schema": RESULT_SCHEMA, "operation_id": opid, "status": "ok",
                   "delivery_id": req["delivery_id"], "finished_at": utc(), "detail": detail}
     except Refusal as exc:
+        if exc.code == "HANDOFF_IN_PROGRESS":
+            raise  # A refusal to start an operation is not a source result.
         result = {"schema": RESULT_SCHEMA, "operation_id": opid, "status": "error",
                   "delivery_id": req.get("delivery_id"), "finished_at": utc(),
                   "code": exc.code, "detail": exc.detail}
@@ -1239,6 +1243,93 @@ def reconcile_delivery(root: Path, git_dir: Path, common: Path, root_id: str,
     return result
 
 
+def handoff_packet_bytes(root: Path, slug: str, delivery_id: str, raw_path: object) -> bytes:
+    if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9._-]*", slug):
+        raise Refusal("HANDOFF_PACKET_INVALID", slug)
+    components = (".dev", "proposals", slug, "handoff")
+    name = f"{delivery_id}.yml"
+    if raw_path != str(root.joinpath(*components, name)):
+        raise Refusal("HANDOFF_PACKET_INVALID", delivery_id)
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for component in components:
+            child = os.open(component, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        child = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+        os.close(fd)
+        fd = child
+        meta = os.fstat(fd)
+        if not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1 or meta.st_size > LIFECYCLE_MAX_BYTES:
+            raise Refusal("HANDOFF_PACKET_INVALID", delivery_id)
+        with os.fdopen(os.dup(fd), "rb") as packet:
+            data = packet.read(LIFECYCLE_MAX_BYTES + 1)
+    except OSError as exc:
+        raise Refusal("HANDOFF_PACKET_INVALID", delivery_id) from exc
+    finally:
+        os.close(fd)
+    if len(data) > LIFECYCLE_MAX_BYTES:
+        raise Refusal("HANDOFF_PACKET_INVALID", delivery_id)
+    return data
+
+
+def handoff_control(root: Path, root_id: str, protected: Path, request: dict) -> dict:
+    write_intent = request["action"] == "write-handoff-intent"
+    fields = {"packet_path", "packet_sha256", "decision_id", "session_incarnation"}
+    allowed = {"action", "delivery_id"} | (fields if write_intent else set())
+    if set(request) != allowed:
+        raise Refusal("CONTROL_FIELDS_DENIED", "handoff control fields")
+    delivery_id = str(request["delivery_id"])
+    if not re.fullmatch(r"delivery-[0-9a-f]{32}", delivery_id):
+        raise Refusal("DELIVERY_ID_INVALID", delivery_id)
+    delivery = load_json(protected / "deliveries" / f"{delivery_id}.json")
+    if delivery.get("physical_code_root") != str(root) or delivery.get("root_identity") != root_id:
+        raise Refusal("LIFECYCLE_ROOT_MISMATCH", delivery_id)
+    state = delivery.get("state")
+    if state not in {"open", "handed-off"}:
+        raise Refusal("DELIVERY_CLOSED", delivery_id)
+    intent_path = protected / "handoffs" / f"{delivery_id}.json"
+    if state == "open":
+        active_delivery(protected, delivery_id)
+        active = protected / "active" / f"{delivery['session']}.p{delivery['pane_index']}.json"
+        if not active.exists() or load_json(active).get("delivery_id") != delivery_id:
+            raise Refusal("LIFECYCLE_NOT_ACTIVE_OWNER", delivery_id)
+        try:
+            delivery_results(protected, delivery_id)
+        except Refusal as exc:
+            if exc.code != "DELIVERY_RESULT_CARDINALITY":
+                raise
+        else:
+            raise Refusal("HANDOFF_RESULT_EXISTS", delivery_id)
+    stored = load_json(intent_path) if intent_path.is_file() else None
+    if write_intent:
+        intent = dict({key: request[key] for key in fields}, delivery_id=delivery_id)
+        if stored is not None and stored != intent:
+            raise Refusal("HANDOFF_INTENT_MISMATCH", delivery_id)
+    elif stored is None:
+        raise Refusal("HANDOFF_INTENT_MISSING", delivery_id)
+    else:
+        intent = stored
+    if (intent.get("delivery_id") != delivery_id
+            or intent.get("session_incarnation") != delivery.get("session_incarnation")
+            or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", str(intent.get("decision_id", "")))):
+        raise Refusal("HANDOFF_INTENT_INVALID", delivery_id)
+    digest = str(intent.get("packet_sha256", ""))
+    if not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise Refusal("HANDOFF_INTENT_INVALID", delivery_id)
+    if state == "open":
+        packet = handoff_packet_bytes(root, str(delivery.get("slug", "")), delivery_id, intent.get("packet_path"))
+        if not secrets.compare_digest(sha(packet), digest):
+            raise Refusal("HANDOFF_PACKET_CHANGED", delivery_id)
+    elif stored is None:
+        raise Refusal("HANDOFF_INTENT_MISSING", delivery_id)
+    if write_intent:
+        if stored is None:
+            atomic_json(intent_path, intent)
+        return intent
+    return transition_delivery(root, protected, delivery, "handed-off")
+
+
 def handle_control(root: Path, git_dir: Path, common: Path, root_id: str,
                    protected: Path, request: dict, mode: str, token: str) -> dict:
     global STOP
@@ -1312,6 +1403,8 @@ def handle_control(root: Path, git_dir: Path, common: Path, root_id: str,
                      "operator_command": str(request.get("operator_command", "forge codex-broker reap")),
                      "at": utc()})
         return result
+    if action in {"write-handoff-intent", "handoff-delivery"}:
+        return handoff_control(root, root_id, protected, request)
     if action == "terminalize-delivery":
         # Permissive by design for operator reap, supersede, and cancellation.
         # Do not unify with strict worker-evidenced reconcile-delivery.
