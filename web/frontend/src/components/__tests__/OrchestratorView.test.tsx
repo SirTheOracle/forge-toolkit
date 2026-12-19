@@ -233,6 +233,14 @@ describe("ActivityBanner (the StageLine rules)", () => {
     expect(container.textContent).toContain("a background command is not tracked");
   });
 
+  it("F2b: the idleDetail limit stays glanceable in the collapsed toggle, not just the expanded panel", () => {
+    const limit = "Idle · last turn complete · a background command is not tracked · implementation returned, not yet picked up.";
+    const d = detail({ orchestrator: orch({ state: "idle", activity: limit,
+      live: { ...orch().summary.live, state: "idle", line: limit, kind: "none", observed_by: "records" } }) });
+    const { container } = render(<ActivityBanner detail={d} />);              // collapsed: no `open`
+    expect(q(container, ".activity-preview")).toHaveTextContent("a background command is not tracked");
+  });
+
   it("shows the unconfirmed wording and falls back to the activity sentence", () => {
     const d = detail({ orchestrator: orch({ state: "unknown", activity: "Turn started at 10:04 · current activity unconfirmed." }) });
     const { container } = banner(d);

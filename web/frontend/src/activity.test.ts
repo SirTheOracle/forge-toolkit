@@ -137,6 +137,17 @@ describe("activitySignals and announcement", () => {
     expect(observed("idle", "stale")).toBe("Last observed 4m ago");
   });
 
+  it("F2b: flags idleDetail only for an idle view whose line carries the accepted-limit text (F-034)", () => {
+    const limit = "Idle · last turn complete · a background command is not tracked · implementation returned, not yet picked up.";
+    const withLimit = activitySignals(makeDetail("a", { orchestrator: orchestrator({ state: "idle", activity: limit,
+      live: { ...orchestrator().summary.live, state: "idle", line: limit, kind: "none", observed_by: "records" } }) }));
+    expect(withLimit.idleDetail).toBe(true);
+    const plainIdle = activitySignals(makeDetail("a", { orchestrator: orchestrator({ state: "idle" }) }));
+    expect(plainIdle.idleDetail).toBe(false);
+    const workingState = activitySignals(makeDetail("a", { orchestrator: orchestrator({ state: "working" }) }));
+    expect(workingState.idleDetail).toBe(false);
+  });
+
   it("strips a non-last part's trailing period before the join separator (A2), keeping every qualifier", () => {
     const d = makeDetail("a", { orchestrator: orchestrator({ state: "idle",
       live: { ...orchestrator().summary.live, state: "idle", line: "Idle." },

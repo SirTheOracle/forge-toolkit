@@ -203,7 +203,7 @@ test("session view, fleet card and inbox agree on background work", async ({ pag
   await page.goto("/");
   await page.getByRole("button", { name: /^forge-e2e/ }).click();
   fixtureCli("agent-start", "--name", "forge-e2e", "--label", "digest agent");
-  await expect(banner(page)).toContainText("Waiting on background work", { timeout: 5000 });
+  await expect(activityToggle(page)).toContainText("Waiting on background work", { timeout: 5000 });
   await expect(page.locator('.fi-row[data-group="running"]').getByRole("button", { name: /waiting on background work/i })).toBeVisible();
   const fleet = await (await page.request.get("/api/fleet")).json();
   expect(fleet.sessions[0].status).toBe("waiting_work");
@@ -213,5 +213,7 @@ test("auto-background fallback remains Idle and states the accepted limit", asyn
   removeAsk("alpha");
   await open(page);
   fixtureCli("untracked-background", "--name", "forge-e2e");
-  await expect(banner(page)).toContainText(/Idle.*not tracked/i, { timeout: 5000 });
+  // F2b: the label (Idle) and the preview's live qualifier (not tracked) are glanceable on the
+  // collapsed toggle itself now, with no click needed to reach the detail panel.
+  await expect(activityToggle(page)).toContainText(/Idle.*not tracked/i, { timeout: 5000 });
 });

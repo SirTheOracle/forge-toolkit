@@ -75,6 +75,17 @@ export function useStickToBottom(ref: RefObject<HTMLElement | null>, firstId: st
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el || hidden) return;
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => {
+      if (getComputedStyle(el).overflowY === "visible") return;
+      const before = measure.current;
+      const next = geometry(el);
+      if (sameGeometry(before, next)) return;
+      if (follow.current) el.scrollTop = el.scrollHeight;
+      else restoreAnchor(el, anchor.current);
+      measure.current = next;
+      lastTop.current = el.scrollTop;
+      anchor.current = readingAnchor(el);
+    });
     const onScroll = () => {
       const next = geometry(el);
       const maxTop = Math.max(0, next.height - next.viewportHeight);
@@ -87,17 +98,6 @@ export function useStickToBottom(ref: RefObject<HTMLElement | null>, firstId: st
       anchor.current = readingAnchor(el);
     };
     el.addEventListener("scroll", onScroll, { passive: true });
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => {
-      if (getComputedStyle(el).overflowY === "visible") return;
-      const before = measure.current;
-      const next = geometry(el);
-      if (sameGeometry(before, next)) return;
-      if (follow.current) el.scrollTop = el.scrollHeight;
-      else restoreAnchor(el, anchor.current);
-      measure.current = next;
-      lastTop.current = el.scrollTop;
-      anchor.current = readingAnchor(el);
-    });
     observer?.observe(el);
     if (el.firstElementChild) observer?.observe(el.firstElementChild);
     return () => {

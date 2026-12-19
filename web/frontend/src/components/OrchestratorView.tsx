@@ -53,7 +53,7 @@ export function ActivityBanner({ detail, now, open = false, onOpenChange }: {
         </span>
         <strong className="activity-label">{a.label}</strong>
         {a.thinkingFor && <span className="activity-duration">· {a.thinkingFor}</span>}
-        {!open && !a.thinking && (a.state === "working" || a.state === "waiting_work")
+        {!open && !a.thinking && (a.state === "working" || a.state === "waiting_work" || a.idleDetail)
           && <span className="activity-preview">{nowLine}</span>}
         <Icon name="chevron-down" className="readout-chevron" />
       </button>

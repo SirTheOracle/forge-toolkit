@@ -60,6 +60,10 @@ export function pipeTable(
   if (!startsTable(lines, start)) return null;
   const heading = cells(lines[start]!);
   const rule = divider(lines[start + 1]);
+  // A table whose own header used a leading pipe never absorbs a bare continuation line that
+  // lacks one (T4): that is exactly the shape of prose or a pipe-containing shell command
+  // following the table, not a further row of it.
+  const leadingPipe = lines[start]!.trimStart().startsWith("|");
   const rows: string[][] = [];
   let valid = !!heading && heading.length === rule?.length;
   let next = start + (rule ? 2 : 1);
@@ -67,6 +71,7 @@ export function pipeTable(
     const line = lines[next]!;
     if (!line.includes("|") || startsOtherBlock(line)) break;
     if (!rule && !line.trimStart().startsWith("|")) break;
+    if (leadingPipe && !line.trimStart().startsWith("|")) break;
     if (divider(lines[next + 1]) && cells(line)) break; // adjacent table
     const row = cells(line);
     if (!row || row.length !== heading?.length) valid = false;
