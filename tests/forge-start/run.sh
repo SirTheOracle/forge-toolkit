@@ -13,7 +13,9 @@ GOLD="$ROOT/tests/forge-start/golden-plain.log"
 # an unresolved WORK makes the --root arguments un-normalizable by sed.
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/fst.XXXXXX")"; WORK="$(cd "$WORK" && pwd -P)"
 RSESS="fstrap-$$"; ROLESESS="fsrole-$$"; SSTAMP="fsstamp-$$"; PRELSESS="fsprel-$$"
-trap 'tmux kill-session -t "$RSESS" 2>/dev/null; tmux kill-session -t "$ROLESESS" 2>/dev/null; tmux kill-session -t "$SSTAMP" 2>/dev/null; tmux kill-session -t "$PRELSESS" 2>/dev/null; rm -rf "$WORK"' EXIT
+# SIZESOCK: a private tmux server (own socket) only T-START-SIZE-LIVE uses; killed on exit.
+SIZESOCK="fssize-$$"
+trap 'tmux kill-session -t "$RSESS" 2>/dev/null; tmux kill-session -t "$ROLESESS" 2>/dev/null; tmux kill-session -t "$SSTAMP" 2>/dev/null; tmux kill-session -t "$PRELSESS" 2>/dev/null; tmux -L "$SIZESOCK" kill-server 2>/dev/null; rm -rf "$WORK"' EXIT
 PASS=0; FAIL=0
 ok(){ PASS=$((PASS+1)); printf '  ok: %s\n' "$1"; }
 bad(){ FAIL=$((FAIL+1)); printf '  FAIL: %s\n' "$1"; }
@@ -323,6 +325,98 @@ out=$(cd "$POPROOT" && HOME="$C_HOME" PATH="$SHIM:$PATH" TMLOG="$TMLOG" HOSTCALL
   bash "$Q/bin/forge-start" --claude-only --orchestrator codex --here refusal 2>&1); rc=$?
 { [ "$rc" = 3 ] && grep -q CLAUDE_ONLY_UNSUPPORTED <<<"$out" && [ ! -s "$TMLOG" ] && [ ! -s "$WORK/host.calls" ]; } \
   && ok "T-START-CLAUDE-ONLY explicit Codex host refuses before route" || bad "T-START-CLAUDE-ONLY explicit Codex rc=$rc out=$out"
+
+echo "── T-START-SIZE-ARGV: plain-mode new-session carries a working size; overrides; bad override falls back (headless-session-size) ──"
+DZ="$WORK/sizeargv"; mkdir -p "$DZ"; git -C "$DZ" init -q
+TMLOG="$WORK/size-env.log"; : > "$TMLOG"
+( cd "$DZ" && TMLOG="$TMLOG" PATH="$SHIM:$PATH" FORGE_DETACHED_COLS=220 FORGE_DETACHED_ROWS=66 FORGE_BRIDGE_BIN="$FB" FORGE_BIN="$RA" HOME="$WORK/h" bash "$START" --here sizeenv >/dev/null 2>&1 )
+grep -q '^new-session -d -s sizeenv -x 220 -y 66 -c ' "$TMLOG" \
+  && ok "T-START-SIZE-ARGV FORGE_DETACHED_COLS/ROWS overrides are honoured" || bad "T-START-SIZE-ARGV override: $(grep new-session "$TMLOG")"
+TMLOG="$WORK/size-bad.log"; : > "$TMLOG"
+err=$( cd "$DZ" && TMLOG="$TMLOG" PATH="$SHIM:$PATH" FORGE_DETACHED_COLS=9999 FORGE_DETACHED_ROWS=-5 FORGE_BRIDGE_BIN="$FB" FORGE_BIN="$RA" HOME="$WORK/h" bash "$START" --here sizebad 2>&1 >/dev/null )
+{ grep -q '^new-session -d -s sizebad -x 200 -y 60 -c ' "$TMLOG" \
+  && [ "$(grep -c 'FORGE_DETACHED_COLS=9999 is not an integer in 80..500; using 200' <<<"$err")" = 1 ] \
+  && [ "$(grep -c 'FORGE_DETACHED_ROWS=-5 is not an integer in 40..200; using 60' <<<"$err")" = 1 ]; } \
+  && ok "T-START-SIZE-ARGV invalid overrides fall back to 200x60 with one warning each" \
+  || bad "T-START-SIZE-ARGV fallback: $(grep new-session "$TMLOG") err=$err"
+
+if command -v tmux >/dev/null 2>&1; then
+  echo "── T-START-SIZE-LIVE: a real detached plain start is 200x60 and every Claude seat is tall enough for its prompt ──"
+  # A private tmux server (-L, no config) so the operator's sessions and tmux.conf are never
+  # touched and default-size is tmux's own 80x24 — the size a headless start used to get.
+  # Pane shells get a stub HOME/ZDOTDIR whose rc pins PATH to stub claude/codex/forge.
+  _realtmux="$(command -v tmux)"; ZS="$WORK/sizeshim"; ZB="$WORK/sizebin"; ZH="$WORK/sizehome"; mkdir -p "$ZS" "$ZB" "$ZH"
+  printf '#!/bin/bash\nexec "%s" -L "%s" -f /dev/null "$@"\n' "$_realtmux" "$SIZESOCK" > "$ZS/tmux"
+  for c in claude codex forge; do printf '#!/bin/bash\nexec sleep 60\n' > "$ZB/$c"; done
+  chmod +x "$ZS/tmux" "$ZB/claude" "$ZB/codex" "$ZB/forge"
+  printf 'export PATH="%s:/usr/bin:/bin:/usr/sbin:/sbin"\n' "$ZB" > "$ZH/.zprofile"; cp "$ZH/.zprofile" "$ZH/.zshrc"
+  cp "$ZH/.zprofile" "$ZH/.bash_profile"; cp "$ZH/.zprofile" "$ZH/.bashrc"
+  DZL="$WORK/sizelive"; mkdir -p "$DZL"; git -C "$DZL" init -q
+  ( cd "$DZL" && env -u TMUX -u FORGE_DETACHED_COLS -u FORGE_DETACHED_ROWS HOME="$ZH" ZDOTDIR="$ZH" PATH="$ZS:$ZB:$PATH" \
+      FORGE_BRIDGE_BIN="$FB" FORGE_BIN="$RA" FORGE_SPAWN_READY_TIMEOUT_S=0 bash "$START" --here --no-attach sizelive >/dev/null 2>&1 ); rc=$?
+  _win=$("$ZS/tmux" display-message -p -t sizelive '#{window_width}x#{window_height}' 2>/dev/null)
+  _hts=$("$ZS/tmux" list-panes -t sizelive:0 -F '#{pane_index} #{pane_height}' 2>/dev/null)
+  { [ "$rc" = 0 ] && [ "$_win" = 200x60 ]; } \
+    && ok "T-START-SIZE-LIVE detached plain start: window 200x60" || bad "T-START-SIZE-LIVE rc=$rc window=$_win"
+  printf '%s\n' "$_hts" | awk '$1<=2 {n++; if ($2<12) short=1} END {exit !(n==3 && !short)}' \
+    && ok "T-START-SIZE-LIVE Claude panes 0,1,2 are at least 12 rows ($(printf '%s' "$_hts" | tr '\n' ' '))" \
+    || bad "T-START-SIZE-LIVE pane heights: $(printf '%s' "$_hts" | tr '\n' ' ')"
+  "$ZS/tmux" kill-server 2>/dev/null || true
+fi
+
+echo "── T-START-ATTACH-ARGV: an attaching start is sized by its terminal, as before; hooks are installed (headless-session-size g2) ──"
+TMLOG="$WORK/size-attach.log"; : > "$TMLOG"; : > "$RALOG"
+( cd "$DZ" && TMLOG="$TMLOG" PATH="$SHIM:$PATH" FORGE_START_ATTACH=1 FORGE_BRIDGE_BIN="$FB" FORGE_BIN="$RA" HOME="$WORK/h" bash "$START" --here sizeatt >/dev/null 2>&1 )
+{ grep -q '^new-session -d -s sizeatt -c ' "$TMLOG" && ! grep '^new-session' "$TMLOG" | grep -q -- ' -[xy] '; } \
+  && ok "T-START-ATTACH-ARGV attached-mode new-session carries no fixed size" || bad "T-START-ATTACH-ARGV: $(grep new-session "$TMLOG")"
+grep -qx 'layout-rebalance --install --session sizeatt' "$RALOG" \
+  && ok "T-START-ATTACH-ARGV plain start installs the layout re-balance hooks" || bad "T-START-ATTACH-ARGV hooks: $(cat "$RALOG")"
+TMLOG="$WORK/size-pop.log"; : > "$TMLOG"; : > "$RALOG"
+TMLOG="$TMLOG" PATH="$SHIM:$PATH" FAKE_HAS_RC=0 FAKE_PANES=1 FAKE_DISP="$POPROOT" FORGE_BIN="$RA" FORGE_BRIDGE_BIN="$FB" HOME="$WORK/h" bash "$START" --populate-existing sizepop >/dev/null 2>&1
+grep -qx 'layout-rebalance --install --session sizepop' "$RALOG" \
+  && ok "T-START-ATTACH-ARGV populate start installs the layout re-balance hooks" || bad "T-START-ATTACH-ARGV populate hooks: $(cat "$RALOG")"
+
+if command -v tmux >/dev/null 2>&1; then
+  echo "── T-START-REBALANCE-LIVE: a 200x60 headless session keeps its proportions when real terminals attach ──"
+  # Same private server and stubs as T-START-SIZE-LIVE. FORGE_BIN forwards layout-rebalance to
+  # this checkout's bin/forge (the hook then runs it from inside tmux) and stubs everything else.
+  ZF="$WORK/rebalance-forge"
+  printf '#!/bin/bash\n[ "$1" = layout-rebalance ] && exec "%s" "$@"\nexec "%s" "$@"\n' "$ROOT/bin/forge" "$RA" > "$ZF"; chmod +x "$ZF"
+  ZP="$WORK/ptyattach.py"
+  cat > "$ZP" <<'PY'
+import fcntl, os, pty, select, struct, sys, termios, time
+cols, rows = int(sys.argv[1]), int(sys.argv[2])
+pid, fd = pty.fork()
+if pid == 0:
+    fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+    os.execvp(sys.argv[3], sys.argv[3:])
+end = time.monotonic() + 2
+while time.monotonic() < end:
+    if select.select([fd], [], [], 0.1)[0]:
+        try:
+            os.read(fd, 65536)
+        except OSError:
+            break
+os.kill(pid, 9); os.waitpid(pid, 0)
+PY
+  DRB="$WORK/rebalancelive"; mkdir -p "$DRB"; git -C "$DRB" init -q
+  ( cd "$DRB" && env -u TMUX -u FORGE_DETACHED_COLS -u FORGE_DETACHED_ROWS HOME="$ZH" ZDOTDIR="$ZH" PATH="$ZS:$ZB:$PATH" \
+      FORGE_BRIDGE_BIN="$FB" FORGE_BIN="$ZF" FORGE_SPAWN_READY_TIMEOUT_S=0 bash "$START" --here --no-attach rebal >/dev/null 2>&1 )
+  # within 2 rows of 40/30/30 of the window height, every pane at least 5 rows
+  _rb_ok() { "$ZS/tmux" list-panes -t rebal:0 -F '#{pane_index} #{pane_height} #{window_height}' 2>/dev/null | awk '
+    function abs(v) { return v < 0 ? -v : v }
+    { n++; t = ($1 == 0) ? $3 * 0.4 : $3 * 0.3; if ($2 < 5 || abs($2 - t) > 2) bad = 1 }
+    END { exit !(n == 5 && !bad) }'; }
+  _rb_hts() { "$ZS/tmux" list-panes -t rebal:0 -F '#{pane_height}' 2>/dev/null | tr '\n' /; "$ZS/tmux" display-message -p -t rebal '#{window_width}x#{window_height}' 2>/dev/null; }
+  _rb_wait() { local i; for i in 1 2 3 4 5 6 7 8 9 10; do _rb_ok && return 0; sleep 0.3; done; return 1; }
+  python3 "$ZP" 80 24 "$ZS/tmux" attach-session -t rebal >/dev/null 2>&1
+  _rb_wait && ok "T-START-REBALANCE-LIVE 80x24 attach keeps 40/30/30, every pane >= 5 rows ($(_rb_hts))" \
+    || bad "T-START-REBALANCE-LIVE 80x24 attach: $(_rb_hts)"
+  python3 "$ZP" 190 74 "$ZS/tmux" attach-session -t rebal >/dev/null 2>&1
+  _rb_wait && ok "T-START-REBALANCE-LIVE a later 190x74 attach restores 40/30/30 ($(_rb_hts))" \
+    || bad "T-START-REBALANCE-LIVE 190x74 attach: $(_rb_hts)"
+  "$ZS/tmux" kill-server 2>/dev/null || true
+fi
 
 if command -v tmux >/dev/null 2>&1; then
   echo "── T-START-POP-TRAP-LIVE: real tmux, injected failure, session survives ──"

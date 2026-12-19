@@ -55,6 +55,8 @@
 #                  [--route legacy|qualified] [--clear-only] [--pane N]...
 #                  is every pane at its input prompt? only `idle` is ever called ready;
 #                  exit 0 all idle, 1 not ready (PANES-NOT-READY line + each pane's last line)
+#   forge layout-rebalance --session S [--socket PATH] [--install]
+#                  restore the five-pane proportions after a resize; --install sets the hooks
 #   forge pane-relaunch --session S --pane N [--print]
 #                  relaunch one legacy-route pane with its canonical launch line; refuses a pane
 #                  that is busy or prompting or has an open pending/delivery, the pane it runs
@@ -75,8 +77,24 @@ CC_HOOK_MARK="forge-cc-hook"
 REGISTRY_FILE="${FORGE_REGISTRY_FILE:-$HOME/.config/forge/registry.yml}"
 FORGE_TMUX_BIN="${FORGE_TMUX_BIN:-tmux}"
 FORGE_START_BIN="${FORGE_START_BIN:-$HOME/bin/forge-start}"
+# Size of a session created with no terminal attached (spawn step 6). Without -x/-y tmux uses
+# default-size (80x24), where Claude panes are too short to draw the prompt the readiness
+# check keys on. An attaching terminal still resizes the session (window-size stays latest).
+FORGE_DETACHED_COLS="${FORGE_DETACHED_COLS:-200}"
+FORGE_DETACHED_ROWS="${FORGE_DETACHED_ROWS:-60}"
 
 die() { printf 'forge: %s\n' "$*" >&2; exit 1; }
+
+# _detached_dim NAME VALUE DEFAULT LO HI: VALUE when it is an integer in LO..HI, else DEFAULT
+# with one warning on stderr, so a bad override can never create an unusably small session.
+_detached_dim() {
+    case "$2" in
+        [0-9]|[0-9][0-9]|[0-9][0-9][0-9]|[0-9][0-9][0-9][0-9])
+            if [ "$((10#$2))" -ge "$4" ] && [ "$((10#$2))" -le "$5" ]; then printf '%s' "$((10#$2))"; return 0; fi ;;
+    esac
+    printf 'forge: %s=%s is not an integer in %s..%s; using %s\n' "$1" "$2" "$4" "$5" "$3" >&2
+    printf '%s' "$3"
+}
 
 # Step 6: fire a detached, fail-open forge-watch check after a state-changing write so the board/
 # ambient surface update at ~1s. FORGE_WATCH_TRIGGER=0 disables (tests); the watcher's non-blocking
@@ -2559,10 +2577,14 @@ cmd_spawn() {
         die "spawn: session '$at_root' at $root is unhealthy (${pc:-?} panes, need 5) — needs-repair (recorded to the board), NOT reused/killed. Repair it, or kill it and re-spawn."
     fi
 
+    local cols rows
+    cols="$(_detached_dim FORGE_DETACHED_COLS "$FORGE_DETACHED_COLS" 200 80 500)"
+    rows="$(_detached_dim FORGE_DETACHED_ROWS "$FORGE_DETACHED_ROWS" 60 40 200)"
+
     # 5. Dry-run: report the CREATE plan (billing verdict included), mutate nothing.
     if [ "$dry" = true ]; then
-        printf 'DRY-RUN new-session -d -s %s -c %s -e TMUX_SESSION=%s -e FORGE_INITIATIVE=%s -e FORGE_ROOT=%s billing=%s\n' \
-            "$name" "$root" "$name" "$name" "$root" "$([ "$brc" -eq 0 ] && echo OK || echo FAIL)"
+        printf 'DRY-RUN new-session -d -s %s -x %s -y %s -c %s -e TMUX_SESSION=%s -e FORGE_INITIATIVE=%s -e FORGE_ROOT=%s billing=%s\n' \
+            "$name" "$cols" "$rows" "$root" "$name" "$name" "$root" "$([ "$brc" -eq 0 ] && echo OK || echo FAIL)"
         if [ "$no_populate" = false ]; then
             printf 'DRY-RUN on_spawn: %s %s\n' "$(_spawn_on_spawn_cmd "$root" | tr '\n' ' ')" "$name"
         fi
@@ -2570,8 +2592,8 @@ cmd_spawn() {
     fi
 
     # 6. Name-mutex CREATE (P1a/c). tmux duplicate-session error IS the mutex.
-    #    Substrate first: detached, session-wide stamps via -e (reach every pane).
-    if ! "$FORGE_TMUX_BIN" new-session -d -s "$name" -c "$root" \
+    #    Substrate first: detached at a working size, session-wide stamps via -e (reach every pane).
+    if ! "$FORGE_TMUX_BIN" new-session -d -s "$name" -x "$cols" -y "$rows" -c "$root" \
             -e "TMUX_SESSION=$name" -e "FORGE_INITIATIVE=$name" -e "FORGE_ROOT=$root" 2>/dev/null; then
         local other=""
         other="$(session_root "$name" 2>/dev/null || true)"
@@ -2662,6 +2684,63 @@ cmd_panes_ready() {
     root="$(cd "$root" 2>/dev/null && pwd -P)" || die "panes-ready: no such root '$root'"
     FORGE_TMUX_BIN="$FORGE_TMUX_BIN" FORGE_BRIDGE_BIN="$FORGE_BRIDGE_BIN" \
         python3 "$(_toolkit_root)/lib/forge_panes.py" ready --session "$session" --root "$root" ${pass[@]+"${pass[@]}"}
+}
+
+# forge layout-rebalance --session S [--socket PATH] [--install]
+# Re-applies the five-pane split's own proportions to window 0 of S: pane 0 = top 40%, the lower
+# area 50/50 left/right, each lower column 50/50 top/bottom (the exact sizes split-window -p
+# 60/50/50/50 gives at creation). A session born at one size and attached from a smaller terminal
+# otherwise keeps stale absolute rows (4/1/16/1/16 at 80x24). No-op unless window 0 has exactly
+# the five-pane forge geometry; never zoomed (resize-pane would unzoom); never changes the active
+# pane. resize-pane changes no window size, so the hooks below cannot re-fire themselves.
+# --install sets session hooks client-attached + client-resized and window 0's window-resized
+# (client-attached fires before tmux resizes the window; window-resized carries the new size) to
+# run this command. The hook names the server socket, so it works from any environment.
+cmd_layout_rebalance() {
+    local session="" socket="" install=0 self
+    while [ $# -gt 0 ]; do case "$1" in
+        --session) [ $# -ge 2 ] || die "layout-rebalance: --session requires a value"; session="$2"; shift 2 ;;
+        --socket) [ $# -ge 2 ] || die "layout-rebalance: --socket requires a value"; socket="$2"; shift 2 ;;
+        --install) install=1; shift ;;
+        *) die "layout-rebalance: unknown flag $1" ;;
+    esac; done
+    [ -n "$session" ] || die "layout-rebalance requires --session S"
+    local -a tm=("$FORGE_TMUX_BIN")
+    [ -z "$socket" ] || tm+=(-S "$socket")
+    if [ "$install" = 1 ]; then
+        self="$(_toolkit_root)/bin/forge"
+        local run q="'"
+        run="run-shell -b \"${q}${self//$q/$q\\$q$q}${q} layout-rebalance --socket '#{socket_path}' --session '#{session_name}'\""
+        "${tm[@]}" set-hook -t "=$session:" client-attached "$run" \
+            && "${tm[@]}" set-hook -t "=$session:" client-resized "$run" \
+            && "${tm[@]}" set-hook -w -t "=$session:0" window-resized "$run" \
+            || die "layout-rebalance: could not install hooks on '$session'"
+        return 0
+    fi
+    local info n zoomed ww wh geo
+    info="$("${tm[@]}" display-message -p -t "=$session:0" '#{window_panes} #{window_zoomed_flag} #{window_width} #{window_height}' 2>/dev/null)" || return 0
+    read -r n zoomed ww wh <<<"$info"
+    [ "$n" = 5 ] && [ "$zoomed" = 0 ] || return 0
+    geo="$("${tm[@]}" list-panes -t "=$session:0" -F '#{pane_index} #{pane_left} #{pane_top} #{pane_width}' 2>/dev/null)" || return 0
+    printf '%s\n' "$geo" | awk -v WW="$ww" '
+      {L[$1]=$2; T[$1]=$3; W[$1]=$4; seen[$1]=1; n++}
+      END {
+        if (n != 5) exit 1
+        for (i=0; i<5; i++) if (!(i in seen)) exit 1
+        if (L[0]!=0 || T[0]!=0 || W[0]!=WW) exit 1
+        if (L[1]!=0 || L[2]!=0 || L[3]<=0 || L[3]!=L[4]) exit 1
+        if (T[1]!=T[3] || T[2]!=T[4] || !(T[0]<T[1] && T[1]<T[2])) exit 1
+      }' || return 0
+    local lower=$(( wh * 60 / 100 ))
+    local top=$(( wh - 1 - lower ))
+    local upper=$(( lower - 1 - lower * 50 / 100 ))
+    local left=$(( ww - 1 - ww * 50 / 100 ))
+    [ "$top" -ge 1 ] && [ "$upper" -ge 1 ] && [ "$left" -ge 1 ] || return 0
+    "${tm[@]}" resize-pane -t "=$session:0.0" -y "$top" 2>/dev/null || true
+    "${tm[@]}" resize-pane -t "=$session:0.1" -x "$left" 2>/dev/null || true
+    "${tm[@]}" resize-pane -t "=$session:0.1" -y "$upper" 2>/dev/null || true
+    "${tm[@]}" resize-pane -t "=$session:0.3" -y "$upper" 2>/dev/null || true
+    return 0
 }
 
 # _spawn_ready_check <session> <root> <route> — steps 10/10a. Waits up to
@@ -4349,9 +4428,10 @@ PY
     end)       shift; exec /usr/bin/python3 -I "$(_toolkit_root)/lib/forge_end.py" "$@" ;;
     parked)    shift; cmd_parked "$@" ;;
     panes-ready) shift; cmd_panes_ready "$@" ;;
+    layout-rebalance) shift; cmd_layout_rebalance "$@" ;;
     pane-relaunch) shift; cmd_pane_relaunch "$@" ;;
     seat-absent) shift; cmd_seat_absent "$@" ;;
     cli-drift) shift; cmd_cli_drift "$@" ;;
     -h|--help|help) sed -n '2,/^# Dispatch REUSES/{ /^# Dispatch REUSES/d; p; }' "$0" | sed 's/^# \{0,1\}//' ;;
-    *) die "unknown verb '$1' (try: dispatch reply spawn ask asks preflight register worktree root-assets status board tasks gc recover end parked panes-ready pane-relaunch cli-drift codex-broker web-contract-version)" ;;
+    *) die "unknown verb '$1' (try: dispatch reply spawn ask asks preflight register worktree root-assets status board tasks gc recover end parked panes-ready layout-rebalance pane-relaunch cli-drift codex-broker web-contract-version)" ;;
 esac

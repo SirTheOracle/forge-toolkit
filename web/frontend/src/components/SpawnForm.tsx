@@ -60,6 +60,19 @@ function problemDetail(error: unknown): string {
 
 const lowerFirst = (text: string) => text.charAt(0).toLowerCase() + text.slice(1);
 
+/** cc-start-name-error: the backend's session-name rule (SESSION_NAME_RE in models.py), said the
+ * way the backend says it. An empty name is valid: the server names the session. */
+export const NAME_RULE =
+  "Name can use letters, digits, - and _ only (no spaces or dots), up to 64 characters, and can't start with -.";
+const NAME_RE = /^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/;
+export const nameValid = (name: string) => name === "" || NAME_RE.test(name);
+
+/** The nearest valid name, offered on a button and applied only by its click: "My Project - Headless"
+ * becomes "My-Project-Headless". "" when nothing usable is left. */
+export function suggestName(name: string): string {
+  return name.trim().replace(/[^A-Za-z0-9_-]+/g, "-").replace(/-{2,}/g, "-").replace(/^-+|-+$/g, "").slice(0, 64);
+}
+
 /** "Start a new session" (plan §3.7; cc-start-session-picker), shown in the popover anchored to
  * New session in the Sessions header (D7). Two choices for the chosen project: resume one of its
  * not-running sessions, or start a new one. A session is always started in a saved project; the
@@ -81,7 +94,10 @@ export default function SpawnForm({
     if (wasBusy.current && !busy) setResuming(null);
     wasBusy.current = busy;
   }, [busy]);
-  const startDisabled = !mutations || !tmuxOk || !chosen || !chosen.launchable || busy || resuming !== null;
+  const nameOk = nameValid(name);
+  const suggestion = nameOk ? "" : suggestName(name);
+  const ruleId = `${ids}-name-rule`;
+  const startDisabled = !mutations || !tmuxOk || !chosen || !chosen.launchable || busy || resuming !== null || !nameOk;
   const list = dormant.data && dormant.data.project_id === projectId ? dormant.data : undefined;
   const rows = list?.state === "ok" ? list.items : [];
   const resumeOff = !mutations || !tmuxOk || busy || resuming !== null || list?.state !== "ok";
@@ -99,6 +115,26 @@ export default function SpawnForm({
   const startButton = (
     <button type="submit" className="spawn-start" disabled={startDisabled}>Start session</button>
   );
+  const nameField = (
+    <>
+      <label>Name (optional) <input aria-label="Spawn name" placeholder="Leave blank to name it automatically"
+        value={name} onChange={(e) => onName(e.target.value)}
+        aria-invalid={nameOk ? undefined : true} aria-describedby={nameOk ? undefined : ruleId} /></label>
+      {!nameOk && (
+        <div className="spawn-name-rule">
+          <p id={ruleId}>{NAME_RULE}</p>
+          {suggestion && <button type="button" className="fi-btn" onClick={() => onName(suggestion)}>Use {suggestion}</button>}
+        </div>
+      )}
+    </>
+  );
+  // The answer to Start session sits directly under it, in whichever form is showing.
+  const problemAlert = (error || recovery) ? (
+    <div className="spawn-problem spawn-error" role="alert">
+      {error && <p>{error}</p>}
+      {recovery}
+    </div>
+  ) : null;
 
   let body: ReactNode;
   let announce = "";
@@ -173,9 +209,9 @@ export default function SpawnForm({
       {items.length === 0 ? (
         <form onSubmit={submit}>
           <p className="spawn-none">Add a project first.</p>
-          <label>Name (optional) <input aria-label="Spawn name" placeholder="Leave blank to name it automatically"
-            value={name} onChange={(e) => onName(e.target.value)} /></label>
+          {nameField}
           {startButton}
+          {problemAlert}
         </form>
       ) : (
         <>
@@ -196,6 +232,7 @@ export default function SpawnForm({
             <form onSubmit={submit}>
               {chosen && <p className="spawn-callout">{chosen.name} can't start sessions: {blockerReason(chosen.launch_blocker)}.</p>}
               {startButton}
+              {problemAlert}
             </form>
           ) : (
             <>
@@ -214,10 +251,10 @@ export default function SpawnForm({
               <section className="spawn-zone" aria-labelledby={`${ids}-new`}>
                 <h3 id={`${ids}-new`}>Start a new one</h3>
                 <form onSubmit={submit}>
-                  <label>Name (optional) <input aria-label="Spawn name" placeholder="Leave blank to name it automatically"
-                    value={name} onChange={(e) => onName(e.target.value)} /></label>
+                  {nameField}
                   {typedMatch && <p className="spawn-hint">{name} is not running; this resumes it.</p>}
                   {startButton}
+                  {problemAlert}
                 </form>
               </section>
             </>
@@ -226,7 +263,6 @@ export default function SpawnForm({
       )}
       {receiptNotice && <p className="spawn-note">{receiptNotice}</p>}
       {receipt && <Receipt receipt={receipt} />}
-      {error && <p role="alert">{error}</p>}{recovery}
     </section>
   );
 }

@@ -29,6 +29,9 @@ interface Intent {
   owner: string; ownerLabel?: string; action: string; body: ActionBody; instance: string;
   finishKey?: string;
   receipt?: OperationReceipt; error?: string; retry?: boolean; uncertain?: boolean;
+  /** cc-start-name-error: the server refused this request outright (a 4xx other than
+   * request_id_conflict). Nothing ran, so it is not pending and the form is usable again. */
+  refused?: boolean;
   /** Composer sends only: which draft, at which edit revision, and whether it was cleared. */
   draftKey?: string; draftRevision?: number; draftCleared?: boolean;
   /** Spawns only (cc-start-session-picker): blank name, typed name, or a listed row's Resume. */
@@ -36,7 +39,7 @@ interface Intent {
 }
 const STORE = "forge-web.intents";
 const REVS = "forge-web.draft-revisions";
-const pending = (i: Intent) => !i.uncertain && (!i.receipt || ["queued", "running"].includes(i.receipt.state));
+const pending = (i: Intent) => !i.uncertain && !i.refused && (!i.receipt || ["queued", "running"].includes(i.receipt.state));
 function savedIntents(): Record<string, Intent> {
   try { return JSON.parse(window.sessionStorage.getItem(STORE) || "{}"); } catch { return {}; }
 }
@@ -126,7 +129,7 @@ export default function App() {
       if (!["message", "answer"].includes(i.action) || !i.draftKey || i.draftCleared) continue;
       const done = Boolean(r && r.state === "exited" && r.components.delivered === true
         && r.request_id === i.body.request_id && r.session_key === i.owner);
-      const failed = Boolean(i.retry || i.uncertain || (r && r.state === "exited" && r.components.delivered === false));
+      const failed = Boolean(i.retry || i.uncertain || i.refused || (r && r.state === "exited" && r.components.delivered === false));
       if (!done && !failed) continue;
       const key = i.draftKey;
       const text: string = typeof i.body.text === "string" ? i.body.text : "";
@@ -139,7 +142,9 @@ export default function App() {
     }
   }, [intents, draftRevs, update]);
   useEffect(() => { if (selected) window.localStorage.setItem("forge-web.selection", selected); }, [selected]);
-  const rows = useMemo(() => settled ? buildInbox(settled.fleet, settled.details, intents) : null, [settled, intents]);
+  // A refused reply covers nothing: it is left out, so its item stays in the inbox.
+  const rows = useMemo(() => settled ? buildInbox(settled.fleet, settled.details,
+    Object.fromEntries(Object.entries(intents).filter(([, i]) => !i.refused))) : null, [settled, intents]);
   // The inbox, its Needs-you count, "Send and next" and the default selection read these.
   const scoped = useMemo(() => rows && rows.filter((row) => inScope(row.card, members.get(row.key), scope, testSet)),
     [rows, members, scope, testSet]);
@@ -211,7 +216,7 @@ export default function App() {
   const submit = useCallback(async (i: Intent) => {
     if (sending.current.has(i.owner)) return;
     sending.current.add(i.owner);
-    update(i.owner, { ...i, receipt: undefined, error: undefined, retry: false, uncertain: false });
+    update(i.owner, { ...i, receipt: undefined, error: undefined, retry: false, uncertain: false, refused: false });
     try {
       const receipt = i.action === "spawn" ? await postSpawn(i.body)
         : i.action === "finish" && i.finishKey ? await postFinishEnd(i.finishKey, i.body)
@@ -224,7 +229,12 @@ export default function App() {
       } else if (i.action === "end" && e instanceof ApiProblem && e.problem.code === "preview_expired") {
         setEndPreview(null); setEndMessage("The confirmation expired. Check the refreshed facts again."); setEndOpen(true);
         update(i.owner,{error:undefined,uncertain:false,retry:false});
-      } else if (e instanceof ApiProblem) update(i.owner, { error: `${e.problem.code}: ${e.problem.detail}`, uncertain: true });
+      } else if (e instanceof ApiProblem) {
+        // A 4xx other than request_id_conflict is a definite refusal: nothing ran. Anything else
+        // (a 5xx, a conflicting request id) leaves the outcome unknown.
+        const definite = e.status >= 400 && e.status < 500 && e.problem.code !== "request_id_conflict";
+        update(i.owner, { error: e.problem.detail, uncertain: !definite, refused: definite });
+      }
       else update(i.owner, { error: "Response lost; reconcile this exact request before another action.", retry: true });
     } finally { sending.current.delete(i.owner); }
   }, [update]);
@@ -290,7 +300,7 @@ export default function App() {
     const i = intents[advance.from];
     if (!i || i.body.request_id !== advance.requestId) { setAdvance(null); return; }
     const r = i.receipt;
-    if (i.uncertain) { setAdvance(null); return; }
+    if (i.uncertain || i.refused) { setAdvance(null); return; }
     if (!r || r.state === "queued" || r.state === "running") return;
     if (r.state === "exited" && r.request_id === advance.requestId && r.components.delivered === true) {
       setAdvance(null);
@@ -473,7 +483,7 @@ export default function App() {
     : [`Last successful read ${boardAge === null ? "never" : `${Math.floor(boardAge)}s ago`}`,
        snapshot.board.unavailable_reason, snapshot.board.stale ? "Source heartbeat stale." : null].filter(Boolean).join(" · ");
   const recover = Object.values(intents).filter(i => i.owner !== "spawn" && i.owner !== selected
-    && (pending(i) || i.uncertain) && !allSessions?.sessions.some(s => s.identity.key === i.owner));
+    && (pending(i) || i.uncertain || i.refused) && !allSessions?.sessions.some(s => s.identity.key === i.owner));
   const banner = snapshot && (!snapshot.mutations_enabled || snapshot.tmux_state === "unavailable");
   const fold = (panel: keyof Panels, label: string) => (
     <button ref={panel === "projects" ? projectsToggle : undefined} type="button" className="fi-btn fi-fold"

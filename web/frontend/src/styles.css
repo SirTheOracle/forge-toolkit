@@ -183,6 +183,12 @@ svg.lucide.fi-project-icon { color: var(--project, var(--muted)); }
 .spawn-hint { margin: -4px 0 10px; color: var(--muted); font-size: var(--fs-12); }
 .spawn-problem { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 0 0 8px; font-size: var(--fs-13); }
 .spawn-problem > p { margin: 0; flex: 1 1 12em; }
+/* cc-start-name-error: the answer to Start session, directly under it, and the name rule under
+ * the Name field while the typed name can't be started. */
+.spawn-error { margin: 10px 0 0; padding: 8px 12px; border-left: 3px solid var(--danger);
+  background: color-mix(in srgb, var(--danger) 8%, transparent); overflow-wrap: anywhere; }
+.spawn-name-rule { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: -4px 0 10px; font-size: var(--fs-12); }
+.spawn-name-rule > p { margin: 0; flex: 1 1 14em; color: var(--danger); }
 .spawn-callout { margin: 0 0 10px; padding: 8px 12px; border-left: 3px solid var(--warn); background: var(--warnBg);
   font-size: var(--fs-13); overflow-wrap: anywhere; }
 .spawn-list { display: grid; gap: 2px; margin: 0 0 8px; padding: 0; list-style: none; max-height: min(40vh, 320px); overflow-y: auto; }

@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { ComponentProps } from "react";
-import SpawnForm, { blockerReason } from "../SpawnForm";
+import SpawnForm, { NAME_RULE, blockerReason, nameValid, suggestName } from "../SpawnForm";
 import type { DormantQuery } from "../SpawnForm";
 import { ApiProblem } from "../../api";
 import type { DormantSession, DormantSessions, FleetSnapshot, ProjectView } from "../../types";
@@ -295,6 +295,56 @@ describe("SpawnForm: states and exact copy", () => {
     expect(screen.queryByLabelText("Spawn project")).toBeNull();
     expect(screen.getByLabelText("Spawn name")).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Resume a session" })).toBeNull();
+  });
+});
+
+// cc-start-name-error: "My Project - Headless" used to fail with no word at all.
+describe("SpawnForm: the session-name rule", () => {
+  it.each([["", true], ["My-Project-Headless", true], ["_x", true], ["a".repeat(64), true],
+    ["My Project - Headless", false], ["a.b", false], ["-x", false], ["a".repeat(65), false]])(
+    "nameValid(%j) is %s", (name, ok) => { expect(nameValid(name)).toBe(ok); });
+
+  it.each([["My Project - Headless", "My-Project-Headless"], ["  my session.v2  ", "my-session-v2"],
+    ["--x--", "x"], ["a  b", "a-b"], ["...", ""], ["b".repeat(70), "b".repeat(64)]])(
+    "suggestName(%j) is %j", (name, suggestion) => { expect(suggestName(name)).toBe(suggestion); });
+
+  it("an invalid name shows the rule under the field, disables Start and sends nothing", () => {
+    const onStart = vi.fn();
+    view({ name: "My Project - Headless", onStart });
+    const input = screen.getByLabelText("Spawn name");
+    expect(input).toHaveAttribute("aria-invalid", "true");
+    const rule = screen.getByText(NAME_RULE);
+    expect(input).toHaveAttribute("aria-describedby", rule.id);
+    expect(startButton()).toBeDisabled();
+    fireEvent.submit(startButton().closest("form")!);
+    expect(onStart).not.toHaveBeenCalled();
+  });
+
+  it("Use <suggestion> fills the field on click, and only on click", () => {
+    const onName = vi.fn();
+    view({ name: "My Project - Headless", onName });
+    expect(onName).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Use My-Project-Headless" }));
+    expect(onName).toHaveBeenCalledWith("My-Project-Headless");
+  });
+
+  it("offers no Use button when nothing usable is left, and no rule for a valid name", () => {
+    const { unmount } = view({ name: "..." });
+    expect(screen.getByText(NAME_RULE)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Use / })).toBeNull();
+    unmount();
+    view({ name: "My-Project-Headless" });
+    expect(screen.queryByText(NAME_RULE)).toBeNull();
+    expect(screen.getByLabelText("Spawn name")).not.toHaveAttribute("aria-invalid");
+    expect(startButton()).toBeEnabled();
+  });
+
+  it("a start error is an alert directly under Start session", () => {
+    view({ dormant: query({ data: listing([]) }), error: "The server refused the request (HTTP 422)." });
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("The server refused the request (HTTP 422).");
+    expect(alert).toHaveClass("spawn-error");
+    expect(startButton().nextElementSibling).toBe(alert);
   });
 });
 

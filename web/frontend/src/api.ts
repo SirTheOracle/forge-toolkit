@@ -21,25 +21,36 @@ export class ApiProblem extends Error {
   }
 }
 
+/** A parsed error body is the server's envelope only when `code` and `detail` are both strings;
+ * anything else (FastAPI's default `{"detail": [...]}`, a proxy page) must never reach the UI as
+ * `undefined` or `[object Object]`. */
+function isProblem(body: unknown): body is Problem {
+  if (typeof body !== "object" || body === null) return false;
+  const { code, detail } = body as { code?: unknown; detail?: unknown };
+  return typeof code === "string" && typeof detail === "string";
+}
+
+async function problemOf(response: Response): Promise<Problem> {
+  const synthesized: Problem = {
+    code: `http_${response.status}`,
+    detail: response.statusText || `The server refused the request (HTTP ${response.status}).`,
+    revision: null,
+    current_object_key: null,
+  };
+  try {
+    const body: unknown = await response.json();
+    return isProblem(body) ? body : synthesized;
+  } catch {
+    return synthesized;                                  // the body was not JSON
+  }
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, {
     ...init,
     headers: { "content-type": "application/json", ...(init?.headers ?? {}) },
   });
-  if (!response.ok) {
-    let problem: Problem = {
-      code: `http_${response.status}`,
-      detail: response.statusText,
-      revision: null,
-      current_object_key: null,
-    };
-    try {
-      problem = (await response.json()) as Problem;
-    } catch {
-      /* the body was not a Problem; keep the synthesized one */
-    }
-    throw new ApiProblem(response.status, problem);
-  }
+  if (!response.ok) throw new ApiProblem(response.status, await problemOf(response));
   if (response.status === 204) return undefined as T;
   return (await response.json()) as T;
 }
@@ -62,7 +73,7 @@ export async function getSource(sessionKey: string, sourceKey: string): Promise<
     `/api/sessions/${encodeURIComponent(sessionKey)}/sources/${encodeURIComponent(sourceKey)}`,
   );
   if (!response.ok) {
-    throw new ApiProblem(response.status, (await response.json()) as Problem);
+    throw new ApiProblem(response.status, await problemOf(response));
   }
   // text/plain, and it is rendered into a <pre> as a text node — never innerHTML.
   return await response.text();

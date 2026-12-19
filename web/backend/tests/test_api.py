@@ -358,6 +358,46 @@ def test_a_malformed_body_is_rejected_before_any_resolution(client):
                            data=json.dumps(body)).status_code == 422
 
 
+NAME_RULE = ("Name can use letters, digits, - and _ only (no spaces or dots), up to 64 characters, "
+             "and can't start with -.")
+
+
+def test_a_spaced_spawn_name_is_refused_with_one_readable_sentence(client):
+    """cc-start-name-error: 'My Project - Headless' used to come back as FastAPI's default
+    {"detail": [...]} list, which the UI printed as 'undefined: [object Object]'."""
+    fleet = wait_for_session(client)
+    response = client.post("/api/spawn", json={
+        "request_id": RID, "revision": fleet["revision"],
+        "expected_server_instance": fleet["server_instance"],
+        "project_id": "p-" + "a" * 12, "name": "My Project - Headless"})
+    assert response.status_code == 422
+    body = response.json()
+    assert set(body) == {"code", "detail", "revision", "current_object_key", "end_preview"}
+    assert body["code"] == "invalid_request"
+    assert isinstance(body["detail"], str)
+    assert body["detail"] == NAME_RULE
+    assert "My Project - Headless" not in body["detail"]
+
+
+def test_every_route_refuses_a_malformed_body_in_the_problem_envelope(client):
+    fleet = wait_for_session(client)
+    key = fleet["sessions"][0]["identity"]["key"]
+    for body in (
+        {"request_id": "not-a-uuid", "revision": 1, "text": "x"},
+        {"request_id": RID, "revision": 1},                          # missing text
+        {"request_id": RID, "revision": 1, "text": "x", "cwd": "/"},  # extra="forbid"
+    ):
+        response = client.post("/api/sessions/%s/actions/message" % key, data=json.dumps(body))
+        assert response.status_code == 422
+        problem = response.json()
+        assert problem["code"] == "invalid_request"
+        assert isinstance(problem["detail"], str) and problem["detail"]
+        assert "{" not in problem["detail"] and "[" not in problem["detail"], problem["detail"]
+    missing = client.post("/api/sessions/%s/actions/message" % key,
+                          json={"request_id": RID, "revision": 1}).json()
+    assert missing["detail"] == "text: Field required"
+
+
 def test_the_detail_carries_an_orchestrator_view(client):
     fleet = wait_for_session(client)
     key = fleet["sessions"][0]["identity"]["key"]
