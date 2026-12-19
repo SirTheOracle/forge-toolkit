@@ -21,6 +21,8 @@
 #   forge preflight [--root PATH] [--allow-api-billing]
 #   forge route --stage STAGE [--decide] [--session S --root PATH --slug SLUG] [--worker WORKER]
 #   forge route --table
+#   forge route replay --log FILE --events FILE [--root PATH]
+#   forge route calibrate --report [--root PATH]
 #   forge register <root> [--force]
 #   forge worktree ensure --session S [--from DIR] [--print-path]
 #                  [--allow-dirty-base] [--dry-run]
@@ -4026,6 +4028,7 @@ cmd_route() {
     toolkit="$(_toolkit_root)"
     case "${1:-}" in
         --table) shift; python3 "$toolkit/lib/forge_assets.py" table "$@"; return ;;
+        replay|calibrate) python3 "$toolkit/lib/forge_assets.py" "$@"; return ;;
     esac
     while [ $# -gt 0 ]; do
         case "$1" in

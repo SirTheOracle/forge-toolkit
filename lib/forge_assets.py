@@ -585,9 +585,151 @@ ROUTE_COUNTERS = ("forge_done", "attempts", "resets", "continuations", "low_head
                   "unknown_readings", "mandatory", "interchangeable", "size_weighted_load")
 
 
+def report_input(path, document, explicit=None):
+    kind = document.get("input_kind") if isinstance(document, dict) else None
+    if kind and kind not in ("simulated", "live"):
+        raise ValueError("unknown routing input kind")
+    if kind == "simulated" or "fixtures" in path.parts:
+        if explicit == "live":
+            raise ValueError("fixture input cannot be labeled live")
+        return "SIMULATED"
+    return (explicit or kind or "live").upper()
+
+
+def event_fields(line):
+    prefix, separator, body = line.partition(":")
+    if not separator:
+        return "", {}
+    return prefix.strip(), dict(re.findall(r"(?:^|\s)([a-z][a-z_]+)=([^\s]*)", body))
+
+
+def replay_report(tree, root, log, events, input_kind):
+    logic = routing_logic()
+    policy, _runtime, _assets = routing_config(tree)
+    if not log.is_file() or not events.is_file():
+        raise ValueError("replay requires a readable dispatch log and event log")
+    log_document = routing_yaml(log)
+    rows = forge_log_rows(log)
+    label = report_input(log, log_document, input_kind)
+    decisions_path = root / ".dev/forge-routing"
+    counters = {worker: dict.fromkeys(ROUTE_COUNTERS, 0) for worker in WORKERS}
+    scope_sessions = {(str(row.get("session")), str(row.get("incarnation"))) for row in rows}
+    slugs = {row["pipeline"] for row in rows if row.get("pipeline")}
+    if log_document.get("pipeline"):
+        slugs.add(log_document["pipeline"])
+    decisions = {}
+    for path in sorted(decisions_path.glob("*/*.json")):
+        if not slugs or path.parent.name in slugs:
+            record = json.loads(path.read_text())
+            decision_id = record.get("decision_id")
+            if decision_id != path.stem or decision_id in decisions:
+                raise ValueError(f"invalid or duplicate decision id in {path.name}")
+            decisions[decision_id] = record
+
+    replayed = []
+    for decision_id, record in decisions.items():
+        if record.get("schema") != "forge-route-decision/1" or not isinstance(record.get("replay"), dict):
+            raise ValueError(f"invalid routing decision {decision_id}")
+        rerun = logic.decide(**record["replay"])
+        for key in ("selected", "reason", "policy_sha256"):
+            if record.get(key) != rerun.get(key):
+                raise ValueError(f"routing replay mismatch {decision_id} {key}")
+        staged = record["replay"]["policy"]["stages"].get(record.get("stage"))
+        if staged:
+            workers = record["replay"]["policy"]["tiers"][staged["tier"]]
+            roster = record["replay"]["roster"]
+            for worker in workers:
+                if worker in roster and record.get("inputs", {}).get(worker, {}).get("readiness") == 2:
+                    counters[worker]["unknown_readings"] += 1
+        replayed.append(decision_id)
+
+    superseded = 0
+    for row in rows:
+        worker = row.get("to")
+        if worker not in counters:
+            continue
+        counted = counters[worker]
+        response = str(row.get("response") or "")
+        counted["attempts"] += 1
+        if response.startswith("FORGE_DONE"):
+            counted["forge_done"] += 1
+        if response.startswith("FORGE_SUPERSEDED"):
+            superseded += 1
+        route = row.get("route") or {}
+        decision_id = route.get("decision_id")
+        if not decision_id:
+            continue
+        if decision_id not in decisions:
+            raise ValueError(f"dispatch row references missing decision {decision_id}")
+        record = decisions[decision_id]
+        if (worker != record["selected"] or route.get("selected") != worker
+                or route.get("reason") != record["reason"] or row.get("stage") != record["dispatch_stage"]):
+            raise ValueError(f"dispatch row disagrees with decision {decision_id}")
+        spec = record["replay"]["policy"]["stages"][record["stage"]]
+        tier = record["replay"]["policy"]["tiers"][spec["tier"]]
+        available = set(tier).difference(record["restricted"])
+        if not response.startswith("FORGE_SUPERSEDED"):
+            counted["interchangeable" if len(available) > 1 else "mandatory"] += 1
+            counted["size_weighted_load"] += record["cost"]
+
+    for line in events.read_text().splitlines():
+        event, fields = event_fields(line)
+        worker = fields.get("worker")
+        if worker not in counters:
+            continue
+        identity = (fields.get("event_session"), fields.get("event_incarnation"))
+        if scope_sessions and identity not in scope_sessions:
+            continue
+        if event == "HYGIENE_DECISION" and fields.get("action") == "RESET_CONFIRMED":
+            counters[worker]["resets"] += 1
+        elif event == "HYGIENE_DECISION" and fields.get("action") == "SEND_CONTINUATION":
+            counters[worker]["continuations"] += 1
+        elif event == "WORKER_LOW_CONTEXT":
+            counters[worker]["low_headroom"] += 1
+
+    tiers = {tier: {counter: sum(counters[worker][counter] for worker in workers) for counter in ROUTE_COUNTERS}
+             for tier, workers in policy["tiers"].items()}
+    return {"label": label, "replayed": replayed, "superseded": superseded, "workers": counters, "tiers": tiers}
+
+
+def calibration_report(root, input_kind):
+    from statistics import median
+    by_stage = {}
+    seen = set()
+    labels = set()
+    for path in sorted((root / ".dev").glob("forge-usage.*.yml")):
+        usage = routing_yaml(path)
+        labels.add(report_input(path, usage, input_kind))
+        boundaries = usage.get("boundaries") or {}
+        for key, dispatch in boundaries.items():
+            if not key.endswith("/dispatch") or not isinstance(dispatch, dict):
+                continue
+            delivery_id = key.removesuffix("/dispatch")
+            terminal = boundaries.get(delivery_id + "/terminal")
+            if not isinstance(terminal, dict) or delivery_id in seen:
+                continue
+            if any(dispatch.get(field) is None or dispatch.get(field) != terminal.get(field)
+                   for field in ("session", "incarnation", "pane")):
+                continue
+            if any(record.get("confidence") != "high" or record.get("reason") == "stale-generation"
+                   or type(record.get("headroom")) is not int for record in (dispatch, terminal)):
+                continue
+            delta = dispatch["headroom"] - terminal["headroom"]
+            stage = terminal.get("stage") or dispatch.get("stage")
+            if not stage or delta < 0:
+                continue
+            seen.add(delivery_id)
+            by_stage.setdefault(stage, []).append(delta)
+    if len(labels) > 1:
+        raise ValueError("calibration input combines simulated and live readings")
+    return {"label": next(iter(labels), report_input(root, {}, input_kind)),
+            "stages": {stage: {"samples": len(values), "median_headroom_consumed": median(values)}
+                       for stage, values in sorted(by_stage.items())}}
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("check", "route", "select", "lane", "contract", "snapshot-findings", "table"))
+    parser.add_argument("action", choices=("check", "route", "select", "lane", "contract", "snapshot-findings", "table", "replay", "calibrate"))
     parser.add_argument("--tree", type=Path, default=TREE)
     parser.add_argument("--stage")
     parser.add_argument("--worker")
@@ -595,7 +737,11 @@ def main():
     parser.add_argument("--admission-only", action="store_true")
     parser.add_argument("--unavailable", action="append", default=[])
     parser.add_argument("--absent", action="append", default=[])
-    parser.add_argument("--root", type=Path, default=Path.cwd())
+    parser.add_argument("--root", type=Path)
+    parser.add_argument("--log", type=Path)
+    parser.add_argument("--events", type=Path)
+    parser.add_argument("--input-kind", choices=("live", "simulated"))
+    parser.add_argument("--report", action="store_true")
     parser.add_argument("--slug")
     parser.add_argument("--decide", action="store_true")
     parser.add_argument("--session")
@@ -605,20 +751,34 @@ def main():
     parser.add_argument("--size", type=int, choices=(1, 2, 3))
     parser.add_argument("--author-wait-expired", action="store_true")
     args = parser.parse_args()
-    if args.action not in ("check", "table") and not args.stage:
+    if args.action in ("route", "select", "lane", "contract", "snapshot-findings") and not args.stage:
         parser.error("--stage is required")
+    if args.action == "replay" and (args.log is None or args.events is None):
+        parser.error("replay requires --log and --events")
+    if args.action == "calibrate" and not args.report:
+        parser.error("calibrate requires --report")
     if args.action == "route" and not args.worker:
         parser.error("--worker is required")
+    root = args.root or Path.cwd()
     try:
         if args.action == "table":
             print(route_table(args.tree))
+            return 0
+        if args.action == "replay":
+            if args.root is None:
+                parents = args.log.resolve().parents
+                root = next((parent.parent for parent in parents if parent.name == ".dev"), root)
+            print(json.dumps(replay_report(args.tree, root, args.log, args.events, args.input_kind), sort_keys=True))
+            return 0
+        if args.action == "calibrate":
+            print(json.dumps(calibration_report(root, args.input_kind), sort_keys=True))
             return 0
         if args.action == "check":
             errors = inventory(args.tree)
             print("\n".join(errors) if errors else "Asset inventory complete")
             return bool(errors)
         if args.action == "snapshot-findings":
-            print(snapshot_findings(args.root.resolve(), args.slug, args.stage))
+            print(snapshot_findings(root.resolve(), args.slug, args.stage))
             return 0
         if args.action == "contract":
             print("source-prompt" if source_prompt_stage(args.stage, tree=args.tree) else "asset")
@@ -632,7 +792,7 @@ def main():
             result = select_route(
                 args.stage, tree=args.tree, rollout=rollout, worker=args.worker, assigned=args.assigned_worker,
                 unavailable=args.unavailable, absent=args.absent, record=args.decide,
-                decision={"root": args.root, "slug": args.slug, "session": args.session,
+                decision={"root": root, "slug": args.slug, "session": args.session,
                           "handoff": args.handoff_from, "superseding": args.superseding,
                           "pipeline": args.pipeline, "size": args.size,
                           "author_wait_expired": args.author_wait_expired})
