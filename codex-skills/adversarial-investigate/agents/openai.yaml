@@ -1,0 +1,4 @@
+interface:
+  display_name: "Adversarial Investigation"
+  short_description: "Investigate a Forge fix and produce diagnosis.md"
+  default_prompt: "Use $adversarial-investigate with the delivered output directory and environment. Join isolated native investigators and write diagnosis.md."

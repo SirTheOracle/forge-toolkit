@@ -26,8 +26,8 @@ const BUILD: Step[] = [
   { id: "incorporate", title: "Incorporate", stages: ["incorporate"] },
   { id: "implementation", title: "Implementation plan", stages: ["implementation"], rework: ["impl-revise"] },
   { id: "impl-review", title: "Implementation review", stages: ["impl-review"] },
-  { id: "coding", title: "Coding", stages: ["coding"], task_noun: "commit group" },
-  { id: "qa", title: "QA", stages: ["qa"], rework: ["qa-fix", "qa-retry", "coding-fix"] },
+  { id: "coding", title: "Coding", stages: ["coding-author", "coding"], task_noun: "commit group" },
+  { id: "qa", title: "QA", stages: ["qa"], rework: ["qa-fix-author", "qa-fix", "qa-retry"] },
   { id: "verify", title: "Verify", stages: ["verify"], done_markers: ["CLEAR"] },
   { id: "pr", title: "Pull request", kind: "pr" },
 ];

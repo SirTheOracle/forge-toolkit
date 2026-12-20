@@ -10,6 +10,17 @@ import sys
 import tempfile
 
 
+RETIRED = {
+    "prompts/coding-fix.txt": {
+        "3122e9c8adc95c876f7d0d5f4656885c8411125c35fb6c9103ab2956d0150e17",
+        "9d392771f8d8ae486c597913e81b328ef7b8adf6971136b9055a9474de48aee8",
+        "bf454cb921ea8df88a16f12ebd51f0187f6f6d28fbfbb81bd9b63a6ef34d31a6",
+        "fa586024f0869ed5d4c1a4b352c74faab3de49a76d41721f898a5fb675a951d8",
+    },
+    "digests/coding-fix.txt": {"16857b59b598b23a8735d37b5e186fd472cb419fbe9239976e9ead8e0086bde6"},
+}
+
+
 def identity(path):
     if path.is_symlink():
         return {"link": os.readlink(path)}
@@ -61,6 +72,42 @@ def _manage_locked(action, source, target, state):
                 raise ValueError("refusing to overwrite an unowned or modified install record")
         write_atomic_json(target, json.loads(source.read_text()))
         owned[key] = identity(target)
+    elif action == "refresh":
+        current = identity(target)
+        if current is not None and (key not in owned or current != owned[key]):
+            print("Preserved unowned or modified: " + key)
+            return
+        desired = identity(source)
+        if desired is None or source.is_symlink() or target.is_symlink():
+            raise ValueError("invalid refresh asset")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".forge-refresh-", dir=target.parent) as temp:
+            staged = Path(temp) / "new"
+            backup = Path(temp) / "old"
+            if source.is_dir():
+                shutil.copytree(source, staged)
+            else:
+                shutil.copy2(source, staged)
+            if target.exists():
+                os.replace(target, backup)
+            try:
+                os.replace(staged, target)
+            except OSError:
+                if backup.exists():
+                    os.replace(backup, target)
+                raise
+        owned[key] = desired
+    elif action == "retire":
+        if str(source) not in RETIRED or target != state.parent / source:
+            raise ValueError("not a declared retired asset")
+        if not target.exists() and not target.is_symlink():
+            return
+        if (target.is_symlink() or not target.is_file() or target.stat().st_nlink != 1
+                or identity(target).get("sha256") not in RETIRED[str(source)]):
+            print("RETIRED_MODIFIED: " + key)
+            return
+        target.unlink()
+        owned.pop(key, None)
     elif action == "remove":
         if key not in owned or identity(target) != owned[key]:
             print("Preserved unowned or modified: " + key)

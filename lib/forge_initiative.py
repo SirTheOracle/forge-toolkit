@@ -99,8 +99,8 @@ TEMPLATES = {
         {"id": "implementation", "title": "Implementation plan", "stages": ["implementation"],
          "rework": ["impl-revise"]},
         {"id": "impl-review", "title": "Implementation review", "stages": ["impl-review"]},
-        {"id": "coding", "title": "Coding", "stages": ["coding"], "task_noun": "commit group"},
-        {"id": "qa", "title": "QA", "stages": ["qa"], "rework": ["qa-fix", "qa-retry", "coding-fix"]},
+        {"id": "coding", "title": "Coding", "stages": ["coding"], "rework": ["coding-author"], "task_noun": "commit group"},
+        {"id": "qa", "title": "QA", "stages": ["qa"], "rework": ["qa-fix-author", "qa-fix", "qa-retry"]},
         {"id": "verify", "title": "Verify", "stages": ["verify"], "done_markers": ["CLEAR"]},
         {"id": "pr", "title": "Pull request", "kind": "pr"},
     ],
@@ -109,7 +109,7 @@ TEMPLATES = {
         {"id": "investigate", "title": "Investigate", "stages": ["fix-investigate", "fix-investigate-solo"]},
         {"id": "plan", "title": "Fix plan", "stages": ["fix-plan", "fix-plan-solo"]},
         {"id": "plan-review", "title": "Plan review", "stages": ["fix-plan-review"], "rework": ["fix-plan-revise"]},
-        {"id": "fix", "title": "Fix", "stages": ["fix-code"], "task_noun": "commit group"},
+        {"id": "fix", "title": "Fix", "stages": ["fix-code"], "rework": ["fix-code-author"], "task_noun": "commit group"},
         {"id": "fix-qa", "title": "Fix QA", "verdict_source": "fix-manifest",
          "verdict_stages": ["fix-qa", "fix-qa-retry"], "verdict_pass": ["PASS"]},
         {"id": "pr", "title": "Pull request", "kind": "pr"},
@@ -124,6 +124,8 @@ def group(step) -> list:
 
 def template_for_stage(stage):
     """(kind, index) of the template step whose group claims `stage`, else (None, None)."""
+    if stage == "coding-fix":
+        return "build", next(i for i, step in enumerate(TEMPLATES["build"]) if step["id"] == "qa")
     for kind, steps in TEMPLATES.items():
         for index, step in enumerate(steps):
             if stage in group(step):
@@ -872,7 +874,9 @@ def step_held(record, entries, step):
             held = done and confirmed_ok
     elif step.get("done_markers"):
         held = stage in (step.get("stages") or []) and done and _marker(_message(response), step["done_markers"])
-    elif step.get("rework"):
+    elif stage in {"coding-author", "qa-fix-author", "fix-code-author"}:
+        held = False
+    elif step.get("rework") and step["id"] not in {"coding", "fix"}:
         held = (done and later) or confirmed_ok
     else:
         held = (stage in (step.get("stages") or []) and done) or confirmed_ok
@@ -1329,6 +1333,8 @@ def row_fingerprint(ts, stage, frm, to, session, incarnation, delivery_id) -> st
 def scaffold(root, slug, stage, session, incarnation, ts, out, frm="", to="", delivery_id="") -> None:
     """S4, best-effort. Raises nothing the caller must handle except LockBusy/OSError/Invalid,
     which the CLI turns into one WARN."""
+    if stage == "coding-fix":
+        return
     kind, index = template_for_stage(stage)
     if kind is None or not valid_slug(slug) or slug == "adhoc":
         return

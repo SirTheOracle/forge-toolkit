@@ -1,0 +1,3 @@
+Read .dev/proposals/{slug}/author-report.md. Report completed groups, offline test results,
+and any outstanding issues from the report. Read author-series.yml when present and report
+the author, delivery, mode, materialized tree, and whether integration is pending.

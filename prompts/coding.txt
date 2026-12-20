@@ -16,9 +16,12 @@ Follow the forge-coder skill at {worker_skill}
 Project config: .claude/forge-project.yml
 Implementation doc: .dev/proposals/{slug}/implementation.md
 
+<<<INCLUDE _integrate>>>
+<<<BEGIN_COLLAPSED>>>
 Execute all phases: validation → branch check → apply changes →
 test each group → full validation → report.
 
+<<<END_COLLAPSED>>>
 Write coder-report.md to .dev/proposals/{slug}/
 
 Progress ticks for the Command Center bar (best-effort; they never block this stage):

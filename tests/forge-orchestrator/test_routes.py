@@ -41,15 +41,17 @@ class Routes(unittest.TestCase):
         return dict(to=to, stage=stage, timestamp=timestamp, response=response)
 
     def cli(self, *args, rollout="contain"):
-        env = {**os.environ, "FORGE_CODEX_ROLLOUT": rollout}
+        env = {**os.environ, "FORGE_CODEX_ROLLOUT": rollout, "FORGE_TMUX_BIN": str(self.tmux_stub)}
         env.pop("TMUX_PANE", None)
         return subprocess.run([str(TREE / "bin/forge"), "route", "--root", str(self.root), *args],
                               env=env, text=True, capture_output=True)
 
     def test_build_and_fix_routes_are_host_independent(self):
         expected = {s: "claude-opus" for s in FIX}
-        expected.update(dict(review="codex-a", incorporate="claude-opus", implementation="codex-a",
-                             **{"impl-review": "claude-opus", "coding": "claude-sonnet", "qa": "claude-sonnet",
+        for stage in ("fix-investigate-solo", "fix-plan-solo", "fix-scout", "fix-plan-review"):
+            expected[stage] = "codex-a"
+        expected.update(dict(review="codex-a", incorporate="codex-a", implementation="codex-a",
+                             **{"impl-review": "codex-a", "coding": "claude-sonnet", "qa": "claude-sonnet",
                                 "qa-fix": "claude-sonnet", "qa-retry": "claude-sonnet", "verify": "claude-opus"}))
         for host in ("claude", "codex"):
             for stage, worker in expected.items():
@@ -82,7 +84,7 @@ class Routes(unittest.TestCase):
         self.assertEqual(out["reason"], "reviewed-host-required")
         self.assertEqual(assets.select_route("qa", unavailable=["claude-sonnet"])["status"], "wait")
         self.assertEqual(assets.select_route("implementation", unavailable=["codex-a"])["selected_worker"], "claude-opus")
-        self.assertEqual(assets.select_route("review", unavailable=["codex-a"])["status"], "wait")
+        self.assertEqual(assets.select_route("review", unavailable=["codex-a"])["selected_worker"], "claude-opus")
 
     def test_assignment_is_not_silently_replaced(self):
         for key in ("worker", "assigned"):
@@ -161,6 +163,33 @@ class Routes(unittest.TestCase):
         self.assertEqual(missing.returncode, 2)
         self.assertNotIn("Traceback", missing.stderr)
 
+    def test_plain_route_projects_workload_decisions_without_changing_the_schema(self):
+        self.tmux_stub.write_text(
+            '#!/bin/bash\n'
+            'case "$*" in\n'
+            '  "show-environment -t =fixture FORGE_WORKERS") echo "unknown variable: FORGE_WORKERS" >&2; exit 1 ;;\n'
+            '  "display-message -p -t fixture:0.0 #{session_created}") echo 42 ;;\n'
+            '  *) exit 2 ;;\n'
+            'esac\n'
+        )
+        self.history([dict(self.row(to="codex-a", stage="implementation", response=None),
+                           session="fixture", incarnation=42, delivery_id="pending")])
+        for stage, worker in (("implementation", "claude-opus"), ("proposal-lite", "claude-opus")):
+            with self.subTest(stage=stage):
+                args = ("--session", "fixture", "--slug", "sample", "--stage", stage)
+                plain = self.cli(*args)
+                traced = self.cli(*args, "--decide")
+                self.assertEqual(plain.returncode, 0, plain.stderr)
+                self.assertEqual(traced.returncode, plain.returncode, traced.stderr)
+                result, decision = json.loads(plain.stdout), json.loads(traced.stdout)
+                self.assertEqual(result["selected_worker"], decision["selected"])
+                self.assertEqual(result["selected_worker"], worker)
+                self.assertEqual(decision["unavailable"]["codex-a"], "busy:pending")
+                self.assertEqual(set(result), {
+                    "stage", "tier", "requested_worker", "selected_worker", "eligible_workers", "rejected_workers",
+                    "status", "reason", "capability_class", "lane", "rollout",
+                })
+
     def test_shared_lane_output_matches_route_and_legacy_format(self):
         for stage in (*BUILD, *FIX):
             out = subprocess.run([str(TREE / "bin/forge"), "codex-lane", "--root", str(self.root),
@@ -218,12 +247,17 @@ class Routes(unittest.TestCase):
 
     def bridge_function(self, name, setup, invocation, **overrides):
         source = (TREE / "bin/forge-bridge").read_text()
-        body = re.search(r"^" + name + r"\(\).*?^\}", source, re.M | re.S)[0]
+        functions = [name]
+        if name == "cmd_dispatch":
+            functions.extend(("_route_dispatch_decide", "_route_dispatch_fields"))
+        body = "\n".join(re.search(r"^" + fn + r"\(\).*?^\}", source, re.M | re.S)[0] for fn in functions)
         stubs = '''
 require_identity() {
     SESSION=fixture
     _FORGE_ID_ROSTER=claude-opus,claude-sonnet,codex-a,codex-b
 }
+_forge_sibling_bin() { printf '%s' "$FORGE_FORGE_BIN"; }
+_forge_identity() { ID_target_session=fixture; ID_target_incarnation=""; }
 _require_root_cwd() { :; }
 _orchestrator_admission() { :; }
 canonical_pane_name() { printf '%s' "$1"; }
@@ -251,7 +285,7 @@ _initiative_plan_check() { return 0; }
                               env=env, text=True, capture_output=True)
 
     def test_actual_dispatch_lane_refusal_before_clear_or_supersede(self):
-        self.history([self.row(response=None)])
+        self.history([self.row(), self.row(stage="implementation", response=None)])
         before = {str(p): p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
         for stage, worker in (("qa", "codex-b"), ("verify", "codex-a")):
             result = self.bridge_function("cmd_dispatch", "", f"cmd_dispatch --slug sample --stage {stage} --worker {worker} --clear --supersede")

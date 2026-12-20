@@ -1,0 +1,28 @@
+<<<INCLUDE _preamble>>>
+
+<<<INCLUDE _handoff>>>
+
+<<<INCLUDE _ask_escalation>>>
+
+<<<INCLUDE _operator_constraints>>>
+
+<<<INCLUDE _constraint_check>>>
+
+You are authoring the {stage} stage for {slug}. The reference skill is {worker_skill}.
+Resolve the critical and major findings in .dev/qa/{slug}/issues.md. Preserve advisory findings for the next audit.
+Consult the claim owner record and delivery context for the author mode. Scratch and archive
+modes use .dev/forge-author/<this delivery id>/tree as the editing and test root. In-place
+mode uses the project root. All modes use offline tests and leave staging and committing to
+the integrator. The staged execution and commit steps in the reference skill apply only to
+the later integration delivery. Work in order and record test results. At each finished group
+run forge-bridge author-checkpoint --group N from the project root. Group numbers start at
+one on the first delivery. Consult forge-bridge author-state --slug {slug} --stage {stage}
+and start group numbering at next_group. If it returns serial=true, edit and checkpoint
+only next_group in this delivery. Leave later
+groups untouched. Their author deliveries begin at the preceding authorized commit.
+Write .dev/proposals/{slug}/author-report.md with completed groups, paths, tests,
+known gaps, CONFIDENCE, BLOCKING_ITEMS, NOT_COVERED, and the required CONSTRAINT CHECK.
+
+Report DONE with forge-bridge callback --slug {slug} --stage {stage} --worker {worker} \
+  --status DONE --quiet --message "see .dev/proposals/{slug}/author-report.md".
+Report a terminal failure as ERROR and a question as BLOCKED with the same command.

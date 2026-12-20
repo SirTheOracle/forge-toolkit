@@ -2,19 +2,11 @@
 
 ## Selection Before Assignment
 
-Run the protected `forge route --root {project_root} --slug {slug} --stage
-{stage}`. The command is read-only: it neither assigns work nor probes a model.
-It filters reasoning tier, advertised worker skill, and capability lane before
-considering availability. Observe eligible panes through bridge health/read;
-repeat `--unavailable WORKER` for each observed unavailable pane. Unknown
-availability is not permission to launch into a busy pane.
-
-Report `requested_worker`, `selected_worker`, and `reason`. Carry them to
-dispatch as `--requested-worker`, `--worker`, and `--route-reason`. Only
-`status: selected` exits zero. `wait`, `refused`, and `local-prerequisites`
-exit nonzero and authorize no dispatch. The route output is not a capability
-grant; ordinary identity, asset, policy, lock, constraints, pending, and
-delivery guards still apply at dispatch.
+Dispatch staged work with `forge-bridge dispatch --worker auto`. The decision filters
+tier, skill, lane and structural exclusions before applying workload and availability.
+Read `SELECTED` and `DISPATCHED` for the actual worker and stage, including a collapsed
+author route. Use those for wait and digest. `forge route --decide` previews this
+decision. `wait`, `refused` and `local-prerequisites` are non-dispatch outcomes.
 
 Ad-hoc work (`--stage adhoc`) has no template, tier, or default worker: route it
 with the `--worker` the user named, then dispatch with `--source-prompt FILE`.
@@ -29,22 +21,37 @@ request. Use `--assigned-worker` after assignment: an unavailable assigned worke
 halts/waits. Do not mark a worker unavailable merely because its lane is
 ineligible. Capability restrictions alone do not open the local-QA exception.
 
-Current contain-policy build selection:
+<!-- forge-route-table:begin -->
+Eligibility under the default `contain` rollout, before roster and workload checks.
 
-| Stage | Execution |
-| --- | --- |
-| proposal | Local isolated native A/B/C, not worker-dispatchable |
-| review | codex-a; wait if unavailable |
-| incorporate / impl-review | claude-opus preferred among eligible HIGH workers |
-| implementation | codex-a, then eligible claude-opus before assignment |
-| coding / qa-fix | claude-sonnet on reviewed-host |
-| qa / qa-retry | claude-sonnet on reviewed-host |
-| verify | claude-opus on reviewed-host, different from latest QA worker |
-
-All fix stages are HIGH and worker-dispatched. Default to eligible claude-opus;
-Codex A is an option only for stages with Codex worker assets and an eligible
-lane. A Codex host can coordinate Claude workers without acquiring their skills
-or permissions. Never load a Claude-only fix skill as a Codex native child.
+| Stage | Tier | Eligible workers | Restrictions and conditions |
+| --- | --- | --- | --- |
+| `proposal` | Local | Pane 0 | Native isolated proposal workflow required |
+| `coding` | THROUGHPUT | `claude-sonnet` | `codex-b` (reviewed-host-required) |
+| `coding-author` | THROUGHPUT | `claude-sonnet`, `codex-b` | — |
+| `fix-code` | HIGH | `claude-opus` | `codex-a` (reviewed-host-required) |
+| `fix-code-author` | HIGH | `claude-opus`, `codex-a` | Quick fix pins eligible Codex A; full fix uses ranking |
+| `fix-investigate` | HIGH | `claude-opus` | `codex-a` (worker-skill-unsupported). Claude Agent Teams skill; Codex native-child port requires qualification |
+| `fix-investigate-solo` | HIGH | `claude-opus`, `codex-a` | — |
+| `fix-plan` | HIGH | `claude-opus` | `codex-a` (worker-skill-unsupported). Claude Agent Teams skill; Codex native-child port requires qualification |
+| `fix-plan-review` | HIGH | `claude-opus`, `codex-a` | Auto excludes the planner when a peer is eligible |
+| `fix-plan-revise` | HIGH | `claude-opus` | `codex-a` (worker-skill-unsupported). Claude Agent Teams skill; Codex native-child port requires qualification |
+| `fix-plan-solo` | HIGH | `claude-opus`, `codex-a` | — |
+| `fix-qa` | HIGH | `claude-opus` | `codex-a` (worker-skill-unsupported). Auto prefers a worker outside the tested tree’s contributor set |
+| `fix-qa-retry` | HIGH | `claude-opus` | `codex-a` (worker-skill-unsupported). Auto prefers a worker outside the tested tree’s contributor set |
+| `fix-reproduce` | HIGH | `claude-opus` | `codex-a` (worker-skill-unsupported). Runs live reproduction and production observation |
+| `fix-scout` | HIGH | `claude-opus`, `codex-a` | — |
+| `impl-review` | HIGH | `claude-opus`, `codex-a` | Auto excludes the implementation worker when a peer is eligible |
+| `implementation` | HIGH | `claude-opus`, `codex-a` | — |
+| `incorporate` | HIGH | `claude-opus`, `codex-a` | — |
+| `proposal-lite` | HIGH | `claude-opus`, `codex-a` | — |
+| `qa` | THROUGHPUT | `claude-sonnet` | `codex-b` (reviewed-host-required). Auto prefers a worker outside the tested tree’s contributor set |
+| `qa-fix` | THROUGHPUT | `claude-sonnet` | `codex-b` (reviewed-host-required) |
+| `qa-fix-author` | THROUGHPUT | `claude-sonnet`, `codex-b` | — |
+| `qa-retry` | THROUGHPUT | `claude-sonnet` | `codex-b` (reviewed-host-required). Auto prefers a worker outside the tested tree’s contributor set |
+| `review` | HIGH | `claude-opus`, `codex-a` | Auto prefers the opposite proposal provider; named routes use provider order |
+| `verify` | HIGH | `claude-opus` | `codex-a` (reviewed-host-required). Always refuses the latest QA worker |
+<!-- forge-route-table:end -->
 
 ## Local Exceptions
 
@@ -67,12 +74,12 @@ local work. Never generalize this exception to fix stages.
 Keep the canonical sequence and conditional branches unchanged for both hosts:
 
 - Build: proposal, review, conditional incorporation, implementation, impl-review,
-  coding, QA, conditional qa-fix then qa-retry, verify, bridge verify-decision
+  coding-author and coding, QA, conditional qa-fix-author and qa-fix then qa-retry, verify, bridge verify-decision
   and finalize. Stop for the operator's PR instructions; never open a PR.
 - Fix: both `forge-fix-pipeline SLUG` and `/forge fix-pipeline SLUG`
   use the same packet and HIGH routes. Optional reproduce precedes investigation;
   re-tier and budget checks precede planning; review may authorize one revision.
-  Code precedes QA. Stop for operator verification and PR.
+  fix-code-author and its fix-code integration precede QA. Stop for operator verification and PR.
 - INSUFFICIENT EVIDENCE, SPEC FIDELITY REJECT, TIER-REDUCED, exhausted budget,
   missing artifacts, or STILL REPRODUCES halt. Never upgrade these to HIGH/0.
 - Allow only the canonical one automatic investigate/plan alternation and one

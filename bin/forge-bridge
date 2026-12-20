@@ -1792,7 +1792,7 @@ META={"git-state":(0,"evidence"),"baseline-ancestry":(0,"evidence"),
       "committed":(0,"evidence"),"clean-tree":(0,"evidence"),
       "report-consistent":(1,"evidence"),"tests":(1,"claim"),
       "merge-state":(2,"evidence"),"pushed":(2,"local-ref"),
-      "merge-detail":(2,"evidence"),
+      "merge-detail":(2,"evidence"), "author-series":(0,"evidence"),
       # 77b P31: defence in depth. Tier 1 / evidence provenance, like report-consistent:
       # it is a bridge-side re-read of the ledger, never anything a worker asserted. It
       # RECORDS in both modes and can REFUSE in neither until FORGE_EVIDENCE_MODE is
@@ -1840,10 +1840,28 @@ PY
 # NOTE: NO `trap … RETURN` here or in its callers — cmd_callback already installs
 # `trap _hygiene_release_all RETURN` at :3848 and a second would REPLACE it. This function
 # allocates no temp files precisely so it needs none.
+
+_ev_probe_author_series() {
+    local root="$1" slug="$2" delivery="$3" commit
+    commit="$(git -C "$root" rev-parse HEAD 2>/dev/null)" || { printf 'UNKNOWN:head'; return; }
+    local result
+    result="$(_author "$root" evidence "$slug" "$delivery" "$commit" 2>/dev/null)" || {
+        printf 'FAIL:author-series'; return; }
+    if [ "$result" = null ]; then printf 'UNKNOWN:no-author-series'
+    elif printf '%s' "$result" | python3 -c 'import json,sys; sys.exit(not bool(json.load(sys.stdin)["delta"]))'; then
+        printf 'PASS:declared-integration-delta'
+    else
+        printf 'PASS:author-tree-equal'
+    fi
+}
+
 _ev_record_callback() {
-    local root="$1" slug="$2" stage="$3" worker="$4" cbid="$5" pt="$6" sess="$7" inc="$8"
+    local root="$1" slug="$2" stage="$3" worker="$4" cbid="$5" pt="$6" sess="$7" inc="$8" delivery="${9:-}"
     _EV_T="$(_evidence_probe_timeout "$root")"
-    local gs base bh anc com clean rep tst art verdict
+    local gs base bh anc com clean rep tst art verdict author_grade="UNKNOWN:not-integrator"
+    case "$stage" in
+        coding|qa-fix|fix-code) author_grade="$(_ev_probe_author_series "$root" "$slug" "$delivery")" ;;
+    esac
     gs="$(_ev_probe_git_state "$root")"
     base="$(_evidence_baseline "$root" "$slug" "$stage" "$pt")"
     bh="${base%%|*}"
@@ -1853,10 +1871,10 @@ _ev_record_callback() {
     rep="$(_ev_probe_report_consistent "$root" "$slug" "$pt")"
     tst="$(_ev_probe_tests "$root" "$slug")"
     verdict="$(_ev_verdict "git-state=$gs" "baseline-ancestry=$anc" "committed=$com" \
-                           "clean-tree=$clean" "report-consistent=$rep" "tests=$tst")"
+                           "clean-tree=$clean" "report-consistent=$rep" "tests=$tst" "author-series=$author_grade")"
     art="$(_ev_artifact_write "$root" "$slug" "$stage" "$cbid" callback \
                "git-state=$gs" "baseline-ancestry=$anc" "committed=$com" \
-               "clean-tree=$clean" "report-consistent=$rep" "tests=$tst")"
+               "clean-tree=$clean" "report-consistent=$rep" "tests=$tst" "author-series=$author_grade")"
     _emit_event EVIDENCE "$slug" \
         "stage=$stage worker=$worker callback_id=$cbid pending_timestamp=$pt session=$sess incarnation=$inc git-state=$(_ev_grade "$gs") baseline-ancestry=$(_ev_grade "$anc") committed=$(_ev_grade "$com") clean-tree=$(_ev_grade "$clean") report-consistent=$(_ev_grade "$rep") tests=claim:$(_ev_grade "$tst") verdict=$verdict artifact=${art##*/}"
     _EV_T=""
@@ -2985,7 +3003,7 @@ if _g:
 _ra = os.environ.get("FORGE_U_RESET_AT", "")
 if _ra:
     rec["reset_at"] = _ra
-for _k in ("SESSION", "INCARNATION"):
+for _k in ("SESSION", "INCARNATION", "PANE", "DELIVERY_ID", "BOUNDARY"):
     _v = os.environ.get("FORGE_U_" + _k, "")
     if _v:
         rec[_k.lower()] = _v
@@ -3032,13 +3050,22 @@ try:
                          and prior.get("session") == rec.get("session")
                          and prior.get("incarnation") == rec.get("incarnation")))
             crossed = 1 if (_low(rec) and not (same_host and _low(prior))) else 0
-            if not (mode == "sample" and rec.get("confidence") != "high" and prior is not None and same_host):
+            boundary = os.environ.get("FORGE_U_BOUNDARY_KEY")
+            wrote = False
+            if boundary:
+                boundaries = data.setdefault("boundaries", {})
+                if boundary not in boundaries:
+                    boundaries[boundary] = rec
+                    wrote = True
+            if mode != "history" and not (mode == "sample" and rec.get("confidence") != "high" and prior is not None and same_host):
                 if slot == "orchestrator":
                     data["orchestrator"] = rec
                 else:
                     workers[wk] = rec
                     data["workers"] = workers
                 data["updated"] = rec["measured_at"]
+                wrote = True
+            if wrote:
                 tmp = path + ".tmp"
                 with open(tmp, "w") as fh:
                     yaml.safe_dump(data, fh, default_flow_style=False, sort_keys=True)
@@ -3231,7 +3258,16 @@ _observe_usage() {
     [ -f "$project_root/$(_hygiene_file)" ] && _gen="$(_hygiene_current_gen "$project_root" "$worker" 2>/dev/null)"
 
     local _ctl
-    _ctl="$(FORGE_U_FAMILY="$family" FORGE_U_STAGE="$stage" FORGE_U_AT="$measured_at" \
+    local _usage_session="" _usage_incarnation="" _usage_pane=""
+    if [ "$family" = codex ]; then
+        _usage_session="${ID_target_session:-}"
+        _usage_incarnation="${ID_target_incarnation:-}"
+        if [ -n "$_usage_session" ]; then
+            _usage_pane="$(tmux display-message -p -t "$_usage_session:$WINDOW.$worker_idx" '#{pane_id}' 2>/dev/null)" || _usage_pane=""
+        fi
+    fi
+    _ctl="$(FORGE_U_SESSION="$_usage_session" FORGE_U_INCARNATION="$_usage_incarnation" FORGE_U_PANE="$_usage_pane" \
+            FORGE_U_FAMILY="$family" FORGE_U_STAGE="$stage" FORGE_U_AT="$measured_at" \
             FORGE_U_OBSBY="$observed_by" FORGE_U_GEN="${_gen:-}" \
             _usage_upsert "$usage_file" "workers/$worker" "$mode" "$_alert" \
               "$(printf '%s\t%s\t%s\t%s\t%s\t%s' "$_p_pct" "$_p_tok" "$_p_hr" "$_p_conf" "$_p_reason" "$_p_raw")")"
@@ -3815,14 +3851,43 @@ cmd_send() {
             # completion boundary, so coverage cannot legitimately be re-established; writing
             # it as journal observation for the new generation would manufacture KEEP_OBSERVED
             # and directly weaken shipped reset semantics.
-            local _shr="" _sconf=none
+            local _shr="" _sconf=none _send_delivery="" _send_slug="" _send_kind="" _send_generation=""
             if [ -n "$_pr2" ]; then
-                local _su; _su="$(_observe_usage "$TARGET" "${FORGE_SEND_SLUG:-adhoc}" direct-send "$PANE" "$_pr2" "" sample send 2>/dev/null)"
+                read -r _send_delivery _send_slug _send_kind <<< "$(python3 "$(dirname "$(_forge_sibling_bin)")/../lib/forge_handoff.py" find-send \
+                    "$_pr2" "${ID_host_session:-}" "${ID_host_incarnation:-}" "$TARGET" "${FORGE_SEND_SLUG:-}" 2>/dev/null)"
+                local _sample_key=""
+                case "$TARGET:$_send_delivery" in
+                    codex-*:delivery-*)
+                        _send_generation="$(_hygiene_current_gen "$_pr2" "$TARGET")"
+                        [ -z "$_send_generation" ] || _sample_key="$_send_delivery/continuation/$_send_generation" ;;
+                esac
+                local _su
+                _su="$(FORGE_U_BOUNDARY_KEY="$_sample_key" FORGE_U_DELIVERY_ID="$([ -z "$_sample_key" ] || printf %s "$_send_delivery")" FORGE_U_BOUNDARY="$([ -z "$_sample_key" ] || echo continuation)" \
+                    _observe_usage "$TARGET" "${FORGE_SEND_SLUG:-adhoc}" direct-send "$PANE" "$_pr2" "" sample send 2>/dev/null)"
                 read -r _shr _sconf <<< "${_su:-unknown none}"
             fi
             case "$_shr" in ''|unknown|*[!0-9]*) _shr="" ;; esac
             local _salert; _salert="$(_context_alert_headroom "$TARGET" 2>/dev/null)" || _salert=""
             if [ -n "$_shr" ] && [ "$_sconf" = high ] && [ -n "$_salert" ] && [ "$_shr" -le "$_salert" ]; then
+                if [ -n "$_send_delivery" ] && [ "${_HANDOFF_PACKET_SENDING:-0}" != 1 ]; then
+                    if [ "$_send_kind" = blocked ]; then
+                        _emit_event LOW_CONTEXT_BLOCKED_CONTINUATION "$_send_slug" "worker=$TARGET delivery_id=$_send_delivery"
+                    else
+                        _emit_event HANDOFF_ADVISED "$_send_slug" "worker=$TARGET delivery_id=$_send_delivery"
+                        case "${FORGE_HANDOFF_MODE:-observe}" in
+                            observe) _emit_event HANDOFF_SKIPPED_OBSERVE "$_send_slug" "worker=$TARGET delivery_id=$_send_delivery" ;;
+                            enforce)
+                                _handoff_tool latch "$_pr2" "$_send_delivery" "$(_hygiene_current_gen "$_pr2" "$TARGET")" continuation
+                                _worker_unlock "$TARGET"
+                                echo "HANDOFF_REQUIRED: run forge-bridge handoff --request $_send_delivery" >&2
+                                return 1 ;;
+                            *)
+                                _worker_unlock "$TARGET"
+                                echo "FORGE_HANDOFF_MODE must be observe or enforce" >&2
+                                return 1 ;;
+                        esac
+                    fi
+                fi
                 echo "WARNING: $TARGET headroom=$_shr is at or below the alert threshold ($_salert) — sending anyway." >&2
                 echo "         A send is a CONTINUATION: the bridge never resets on send, because a reset here would destroy the very context the send exists to continue." >&2
             fi
@@ -3862,6 +3927,9 @@ cmd_send() {
             _hygiene_crash_at send-enter
             [ "$_rc" -eq 0 ] && _hygiene_write "$_pr2" delivered "$TARGET" 2>/dev/null || true   # advisory
             [ "$_rc" -eq 0 ] && _record_send "$_pr2" "$TARGET" "$MSG"
+            if [ "$_rc" -eq 0 ] && [ -n "$_send_generation" ]; then
+                _emit_event USAGE_BOUNDARY "$_send_slug" "worker=$TARGET delivery_id=$_send_delivery kind=continuation generation=$_send_generation"
+            fi
             _hygiene_crash_at delivered   # P2-1: after the delivered write (public send path)
             _worker_unlock "$TARGET"
             return $_rc
@@ -4099,6 +4167,16 @@ cmd_log() {
     local root_identity="$_FORGE_P_ROOT_IDENTITY" capability_class="$_FORGE_P_CAPABILITY_CLASS"
     local delivery_lane="$_FORGE_P_DELIVERY_LANE" prompt_sha256="$_FORGE_P_PROMPT_SHA256"
     local constraints_sha256="$_FORGE_P_CONSTRAINTS_SHA"
+    local route_log=""
+    if [ "$_inproc" = 1 ] && [ -n "${_FORGE_P_ROUTE_ID:-}" ]; then
+        printf -v route_log '\n    route:\n      selected: %s\n      reason: %s\n      decision_id: %s' "$to" "$_FORGE_P_ROUTE_REASON" "$_FORGE_P_ROUTE_ID"
+    fi
+    _FORGE_P_ROUTE_ID=""; _FORGE_P_ROUTE_REASON=""
+    local handoff_fields=""
+    if [ "$_inproc" = 1 ] && [ -n "${_HANDOFF_PARENT:-}" ]; then
+        handoff_fields=$'\n    parent_delivery: '"$_HANDOFF_PARENT"
+        [ "$stage" != handoff-packet ] || handoff_fields=$'\n    kind: handoff-packet'"$handoff_fields"
+    fi
     _with_log_lock "$pipeline_log" _append_log_stdin "$pipeline_log" << EOF || return 1
 
   - timestamp: "$ts"
@@ -4108,7 +4186,7 @@ cmd_log() {
     capability_class: $capability_class
     lane: $delivery_lane
     prompt_sha256: $prompt_sha256
-    constraints_sha256: $constraints_sha256
+    constraints_sha256: $constraints_sha256$route_log$handoff_fields
     stage: $stage
     from: $from
     to: $to
@@ -4342,6 +4420,7 @@ _hygiene_release_all() {
     local w
     for w in claude-opus codex-a codex-b claude-sonnet; do _worker_unlock "$w"; done
     _lifecycle_unlock
+    _tree_writer_unlock
     _terminal_unlock
 }
 
@@ -6067,10 +6146,10 @@ PYEOF
 }
 
 # Render a template file with includes + variable substitution.
-# Args: template_path slug stage worker worker_pane project_root
+# Args: template_path slug stage worker worker_pane project_root [dry_run]
 # Echoes rendered text on stdout. Returns 1 if template missing.
 _render_template() {
-    local tmpl_path="$1" slug="$2" stage="$3" worker="$4" worker_pane="$5" project_root="$6"
+    local tmpl_path="$1" slug="$2" stage="$3" worker="$4" worker_pane="$5" project_root="$6" render_dry_run="${7:-}"
     if [ ! -f "$tmpl_path" ]; then
         echo "ERROR: template not found: $tmpl_path" >&2
         return 1
@@ -6083,7 +6162,14 @@ _render_template() {
     oc_text=$(_render_operator_constraints "$project_root" "$slug" 2>&1); oc_rc=$?
     local worker_skill=""
     if grep -q '{worker_skill}' "$tmpl_path"; then
-        worker_skill=$(_stage_assets "$stage" "$worker") || return 2
+        # render_dry_run: a preview renders no matter what route()'s lane/provider
+        # admission check would say — the same "never refuses" guarantee --dry-run
+        # already gets from the infra-lock and legacy lane checks. The 7th arg is
+        # explicit, not ambient, so _publish_render's callers (which never pass it)
+        # are untouched.
+        local -a _ra_dryflag=()
+        [ "$render_dry_run" = true ] && _ra_dryflag=(--dry-run)
+        worker_skill=$(_stage_assets "$stage" "$worker" ${_ra_dryflag[@]+"${_ra_dryflag[@]}"}) || return 2
     fi
     python3 - "$tmpl_path" "$FORGE_PROMPTS_DIR" "$slug" "$stage" "$worker" \
         "$worker_pane" "$project_root" "$preamble" "$oc_rc" "$oc_text" "$worker_skill" <<'PYEOF'
@@ -6101,10 +6187,28 @@ INCLUDE_RE = re.compile(r'<<<INCLUDE\s+(\S+)\s*>>>')
 def resolve_include(name):
     if not re.fullmatch(r'[A-Za-z0-9_-]+', name):
         raise SystemExit('ERROR: unsafe include name: ' + name)
-    if name in ('_preamble', '_operator_constraints', '_qa_completion') and os.path.lexists(os.path.join(prompts_dir, name + '.txt')):
+    if name in ('_preamble', '_operator_constraints', '_qa_completion', '_handoff', '_handoff_resume') and os.path.lexists(os.path.join(prompts_dir, name + '.txt')):
         raise SystemExit('ERROR: shadowed synthetic include: ' + name)
     if name == '_preamble':
         return preamble
+    if name == '_handoff':
+        if worker_pane == '0':
+            return ''
+        return """Read the delivery ID from your dispatch. Declare the ordered
+work units with `forge-bridge handoff --units DELIVERY UNIT...` before work.
+Run `handoff --start DELIVERY UNIT` and then `handoff --checkpoint DELIVERY UNIT
+EVIDENCE_PATH` around each unit. Check `.dev/forge-tmp/handoff-request.DELIVERY.json`
+at each boundary. When it requires transfer, write `.dev/proposals/{slug}/handoff/DELIVERY.yml`
+with schema `forge-handoff/1`, delivery, stage, worker, ledger path and hash,
+completed units, open findings, evidence paths and hashes, and next unit. Keep
+notes within 40 lines. Report HANDOFF in the callback before starting another unit."""
+    if name == '_handoff_resume':
+        source = os.environ.get('FORGE_HANDOFF_RENDER_SOURCE', '')
+        if not re.fullmatch(r'delivery-[0-9a-f]{32}', source):
+            raise SystemExit('invalid handoff render source')
+        return ('Resume from .dev/proposals/{slug}/handoff/' + source +
+                '.yml. Check referenced evidence before continuing at the next unit. '
+                'Pass --delivery-id with your own dispatch ID on the terminal callback.')
     if name == '_ask_escalation' and worker_pane == '0':
         return ('If blocked, return the specific question to the host. Keep the local pending '
                 'and infra lock while the host obtains the answer; do not emit a worker callback.')
@@ -6144,7 +6248,53 @@ If blocked:
         raise SystemExit('ERROR: nested include unsupported: ' + name)
     return included
 
+# The integration include replaces just its own line. Commands to recreate the
+# author's changes are conditional; reports, callbacks and validation are shared.
+marker = '<<<INCLUDE _integrate>>>\n'
+if marker in text:
+    if os.path.lexists(os.path.join(prompts_dir, '_integrate.txt')):
+        raise SystemExit('ERROR: shadowed synthetic include: _integrate')
+    series_path = os.path.join(project_root, '.dev', 'proposals', slug, 'author-series.yml')
+    author_work = os.path.join(project_root, '.dev', 'forge-author')
+    active_series = False
+    if os.path.isfile(series_path) and os.path.isdir(author_work):
+        import json
+        with open(series_path) as f:
+            active_series = json.load(f).get('status') in ('ready', 'partial')
+    landing = '''Integrate the already-authored series in .dev/proposals/{slug}/author-series.yml.
+Use the stage skill for scope, validation and reporting. Follow the landing steps below
+for tree changes and commits.
+Keep the existing infra lock through validation and terminal callback. If resuming after an
+interrupted commit, verify the protected result and landed tree before running apply. Only
+continue with the landing if there is no completed commit and the original base still holds.
+Apply with
+forge-bridge author-landing apply --slug {slug} --delivery <current delivery id>.
+In-place authoring already populated the tree. The helper verifies it without application.
+If author-series.yml has serial=true, run author-landing with --group <next_group> and
+commit only that group's literal file list. Pane 0 schedules the next author after the
+current group's authorized commit has landed.
+Run the full validation. Read the literal path list and tree from the series. Use exactly one
+forge-git-request commit with the broker's expected HEAD, these paths, and trailers
+Forge-Authored-By, Forge-Author-Delivery, Forge-Author-Tree and Forge-Author-Groups.
+Use group 1..N for a single landing. If the plan explicitly requires separate landings, use
+--group N and land only the group's paths with Forge-Author-Groups: N; schedule each later
+group as its own delivery. Never stage a patch. On interrupted commit, check the existing
+protected result and tree before attempting any commit. On first validation failure leave
+authorship to the author, run author-landing restore, write author-rejection.md and send
+ERROR AUTHOR_REJECTED. In-place data stays in place. Only after a rejected revision may
+integration edit the tree. Record those edits in Forge-Integration-Delta and in the report.
+Write the ordinary stage report with author, integrator, trees, delta and contributor set.
+Conclude via the ordinary forge-bridge callback for this stage.
+'''
+    text = text.replace(marker, landing if active_series else '', 1)
+    collapsed_only = r'^<<<BEGIN_COLLAPSED>>>\n(.*?)^<<<END_COLLAPSED>>>\n'
+    text = re.sub(collapsed_only, '' if active_series else r'\1', text, flags=re.M | re.S)
+
+
 # Resolve includes (single pass; nested includes are not supported by design).
+if os.environ.get('FORGE_HANDOFF_RENDER_SOURCE'):
+    text += '\n\n<<<INCLUDE _handoff_resume>>>\n'
+
 def expand(m):
     return resolve_include(m.group(1))
 text = INCLUDE_RE.sub(expand, text)
@@ -6306,14 +6456,256 @@ _stale_binary_guard() {
     return 0
 }
 
+
+_author() {
+    local root="$1"; shift
+    python3 "$(dirname "$(_forge_sibling_bin)")/../lib/forge_author.py" "$root" "$@"
+}
+
+# Global ordering: worker lock, root tree mutex, then existing lifecycle lock.
+_tree_writer_lock() {
+    local root="$1" lock="$1/.dev/forge-tmp/author-writers.lock"
+    [ ! -L "$root/.dev" ] && [ ! -L "$root/.dev/forge-tmp" ] && [ ! -L "$lock" ] || return 1
+    mkdir -p "$root/.dev/forge-tmp" || return
+    exec 6>>"$lock" || return
+    python3 - <<'PYLOCK' || { exec 6>&-; echo TREE_BUSY >&2; return 1; }
+import fcntl, time
+end = time.monotonic() + 5
+while True:
+    try:
+        fcntl.flock(6, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        break
+    except BlockingIOError:
+        if time.monotonic() >= end:
+            raise SystemExit(1)
+        time.sleep(0.05)
+PYLOCK
+}
+
+_tree_writer_unlock() { { exec 6>&-; } 2>/dev/null || true; }
+
+_author_gate() {
+    local root="$1" slug="$2" stage="$3" capability="$4" active="[]"
+    case "$stage" in
+        coding-author|qa-fix-author|fix-code-author)
+            active="$(printf '%s
+' '{"action":"open-commit-deliveries"}' |
+                "$FORGE_BROKER_BIN" control --root "$root" --json)" || return
+            ;;
+    esac
+    _author "$root" gate "$ID_target_session" "$ID_target_incarnation" "$slug" "$stage" "$capability" \
+        "$(dirname "$(_forge_sibling_bin)")/../config/codex-forge-runtime.json" "$active"
+}
+
+_author_host_finish() (
+    local root="$1" slug="$2" stage="$3" delivery="$4" worker="$5" status="$6" cb="$7"
+    _tree_writer_lock "$root" || return
+    case "$stage:$status" in
+        coding-author:DONE|qa-fix-author:DONE|fix-code-author:DONE|coding-author:ERROR|qa-fix-author:ERROR|fix-code-author:ERROR)
+            _author "$root" materialize "$slug" "$stage" "$delivery" "$status"
+            ;;
+        coding:DONE|qa-fix:DONE|fix-code:DONE)
+            local commit
+            commit="$(_author_commit "$root" "$delivery")" || return
+            _author "$root" finish "$slug" "$stage" "$delivery" "$worker" "$status" "$commit" ""
+            ;;
+        coding:ERROR|qa-fix:ERROR|fix-code:ERROR)
+            _author "$root" finish "$slug" "$stage" "$delivery" "$worker" "$status" "" "$(cat "$cb")"
+            ;;
+    esac
+)
+
+_author_commit() {
+    local root="$1" delivery="$2" response operation
+    [[ "$delivery" =~ ^delivery-[0-9a-f]{32}$ ]] || return 1
+    response="$(printf '{"action":"delivery-result","delivery_id":"%s"}
+' "$delivery" |
+        "$FORGE_BROKER_BIN" control --root "$root" --json)" || return
+    operation="$(printf '%s' "$response" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["status"]=="ok" and d["operation_count"]==1; print(d["operation_ids"][0])')" || return
+    [[ "$operation" =~ ^op-[0-9a-f]{32}$ ]] || return 1
+    printf '{"action":"query-result","operation_id":"%s"}
+' "$operation" |
+        "$FORGE_BROKER_BIN" control --root "$root" --json |
+        python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["status"]=="ok" and d["delivery_id"]==sys.argv[1]; print(d["detail"]["commit"])' "$delivery"
+}
+
+cmd_author_state() {
+    local slug="" stage="" root
+    while [ "$#" -ge 2 ]; do
+        case "$1" in --slug) slug="$2" ;; --stage) stage="$2" ;; *) return 2 ;; esac
+        shift 2
+    done
+    [ "$#" -eq 0 ] && [ -n "$slug" ] && [ -n "$stage" ] || return 2
+    root="$(_resolve_project_root "")" || return 1
+    [ -n "$root" ] || return 1
+    _author "$root" state "$slug" "$stage"
+}
+
+cmd_author_checkpoint() {
+    [ "$#" -eq 2 ] && [ "$1" = --group ] && [[ "$2" =~ ^[1-9][0-9]*$ ]] || {
+        echo "Usage: forge-bridge author-checkpoint --group N" >&2; return 2; }
+    local root
+    root="$(_resolve_project_root "")" || return 1
+    [ -n "$root" ] || return 1
+    _author "$root" checkpoint "$2"
+}
+
+cmd_author_landing() (
+    local action="${1:-}" delivery="" slug="" group=all root
+    shift
+    case "$action" in apply|restore) ;; *) return 2 ;; esac
+    while [ "$#" -ge 2 ]; do
+        case "$1" in
+            --delivery) delivery="$2" ;; --slug) slug="$2" ;; --group) group="$2" ;; *) return 2 ;;
+        esac
+        shift 2
+    done
+    [ "$#" -eq 0 ] && [ -n "$slug" ] && [ -n "$delivery" ] || return 2
+    root="$(_resolve_project_root "")" || return 1
+    [ -n "$root" ] || return 1
+    require_identity "author-landing" host-pane || return 1
+    [ -n "$ID_host_pane" ] || return 1
+    local actor
+    actor="$(_initiative_caller)"
+    case "$actor" in claude-opus|claude-sonnet) ;; *) return 1 ;; esac
+    _tree_writer_lock "$root" || return
+    _author "$root" landing-worker "$slug" "$delivery" "$action" "$group"         "$actor" "$ID_host_session" "$ID_host_incarnation"
+)
+
+cmd_author_abort() (
+    [ "$#" -eq 2 ] && [ "$1" = --slug ] || return 2
+    local root
+    root="$(_resolve_project_root "")" || return 1
+    [ -n "$root" ] || return 1
+    require_identity "author-abort" host-pane || return 1
+    [ -n "$ID_host_pane" ] && [ "$(tmux display-message -p -t "$ID_host_pane" '#{pane_index}')" = "$ORCH_IDX" ] || return 1
+    _orchestrator_admission || return 1
+    _tree_writer_lock "$root" || return
+    local active
+    active="$(printf '%s
+' '{"action":"open-commit-deliveries"}' |
+        "$FORGE_BROKER_BIN" control --root "$root" --json)" || return
+    _author "$root" abort "$2" "$ID_target_session" "$ID_target_incarnation" "$active"
+)
+
 # dispatch — render a stage prompt, write it, log, send.
 #   forge-bridge dispatch --slug <s> --stage <s> --worker <w>
 #                          [--clear] [--dry-run]
 # --clear: send /clear to the worker pane before the dispatch (Hard Rule 20).
 # --dry-run: print rendered prompt to stdout; do NOT write/log/send.
+_route_dispatch_decide() {
+    local root="$1" slug="$2" stage="$3" worker="$4"
+    shift 4
+    local flags=() rows row
+    if [ "$supersede" = true ]; then
+        rows="$(python3 - "$root/.dev/proposals/$slug/forge-log.yml" "$ID_target_session" "$ID_target_incarnation" <<'PYROUTE'
+from pathlib import Path
+import sys
+import yaml
+path, session, incarnation = sys.argv[1:]
+try:
+    entries = (yaml.safe_load(Path(path).read_text()) or {}).get("entries", [])
+except FileNotFoundError:
+    entries = []
+for row in entries:
+    if row.get("response") is not None:
+        continue
+    owner = str(row.get("session") or "")
+    epoch = str(row.get("incarnation") or "")
+    if ((incarnation and owner == session and epoch == incarnation)
+            or (not incarnation and not epoch and owner in ("", session))):
+        print(row.get("delivery_id") or row.get("timestamp") or "")
+PYROUTE
+)" || return 2
+        while IFS= read -r row; do
+            [ -z "$row" ] || flags+=(--superseding "$row")
+        done <<< "$rows"
+    fi
+    "$FORGE_FORGE_BIN" route --decide --session "$SESSION" --root "$root" \
+        --slug "$slug" --stage "$stage" --worker "$worker" ${flags[@]+"${flags[@]}"} "$@"
+}
+
+_route_dispatch_fields() {
+    python3 -c 'import json,sys; d=json.load(sys.stdin); print(" ".join(str(d.get(k) or "-") for k in sys.argv[1:]))' "$@"
+}
+
+_route_publish() {
+    printf '%s\n' "$3" | python3 -c '
+import json, os, re, sys, tempfile
+from pathlib import Path
+root, slug = sys.argv[1:]
+record = json.load(sys.stdin)
+decision = record["decision_id"]
+if not re.fullmatch(r"[A-Za-z0-9_-]+", decision):
+    raise SystemExit("invalid route decision id")
+directory = Path(root) / ".dev" / "forge-routing" / slug
+directory.mkdir(parents=True, exist_ok=True)
+fd, name = tempfile.mkstemp(prefix=".route-", dir=directory)
+try:
+    with os.fdopen(fd, "w") as handle:
+        json.dump(record, handle, sort_keys=True)
+        handle.write("\n")
+    os.replace(name, directory / (decision + ".json"))
+finally:
+    Path(name).unlink(missing_ok=True)
+' "$1" "$2"
+}
+
+_handoff_dispatch_replay() {
+    local root="$1" slug="$2" stage="$3" worker="$4" source="$5" decision="$6"
+    local row found_rc=0 pane broker_row=""
+    [[ "$slug" =~ ^[A-Za-z0-9_-][A-Za-z0-9._-]*$ && "$source" =~ ^delivery-[0-9a-f]{32}$ && "$decision" =~ ^[0-9a-f]{32}$ ]] || return 2
+    pane="$(pane_index "$worker")"
+    _hygiene_worker_ok "$worker" || return 2
+    require_identity handoff host-pane claude && _orchestrator_admission || return 2
+    broker_row="$(printf '{"action":"active-delivery","session":"%s","pane":"%s"}\n' "$ID_target_session" "$pane" | "$FORGE_BROKER_BIN" control --root "$(ownership_root "$root")" --json 2>/dev/null)" || true
+    row="$(FORGE_HANDOFF_ACTIVE="$broker_row" python3 - "$root" "$slug" "$stage" "$worker" "$source" "$decision" "$ID_target_session" "$ID_target_incarnation" "$(_hygiene_file)" <<'PYREPLAY'
+from pathlib import Path
+import json, os, sys, yaml
+root, slug, stage, worker, source, decision, session, epoch, journal = sys.argv[1:]
+path = Path(root) / '.dev/proposals' / slug / 'forge-log.yml'
+def read(path):
+    try:
+        return yaml.safe_load(path.read_text()) or {}
+    except FileNotFoundError:
+        return {}
+    except (OSError, yaml.YAMLError) as error:
+        raise SystemExit(2) from error
+try:
+    active = json.loads(os.environ.get('FORGE_HANDOFF_ACTIVE') or '{}')
+except ValueError:
+    active = {}
+rows = [r for r in read(path).get('entries', []) if r.get('parent_delivery') == source
+        and r.get('stage') == stage and r.get('session') == session
+        and str(r.get('incarnation')) == epoch]
+if not rows:
+    sys.exit(2 if active.get('decision_id') == decision else 1)
+if len(rows) != 1:
+    sys.exit(2)
+row = rows[0]
+if row.get('to') != worker or (row.get('route') or {}).get('decision_id') != decision:
+    sys.exit(2)
+response = str(row.get('response') or '')
+state = read(Path(root) / journal).get('workers', {}).get(worker, {}).get('delivery') or {}
+if not response.startswith(('FORGE_DONE', 'FORGE_ERROR')):
+    if (active.get('delivery_id') != row.get('delivery_id') or active.get('decision_id') != decision
+            or state.get('pending_timestamp') != row.get('timestamp')
+            or state.get('state') not in {'delivered', 'callback-confirmed'}):
+        sys.exit(2)
+print(row['delivery_id'])
+PYREPLAY
+)" || found_rc=$?
+    case "$found_rc" in
+        0) echo "HANDOFF_SUCCESSOR_ALREADY_DISPATCHED delivery_id=$row"; return 0 ;;
+        1) return 1 ;;
+        *) echo "HANDOFF_DISPATCH_UNCERTAIN: corroborate the existing delivery before retrying" >&2; return 2 ;;
+    esac
+}
+
 cmd_dispatch() {
     local slug="" stage="" worker="" do_clear=false dry_run=false supersede=false allow_blocked=""
     local source_prompt="" requested_worker="" route_reason="direct" github_repo="" pr_number=""
+    local routing_args=() handoff_from="" expected_handoff_worker="" handoff_decision_id=""
     while [ $# -gt 0 ]; do
         case "$1" in
             --slug)      slug="$2";   shift 2 ;;
@@ -6326,6 +6718,11 @@ cmd_dispatch() {
                              allow_blocked="$2"; shift 2 ;;
             --source-prompt) source_prompt="$2"; shift 2 ;;
             --requested-worker) requested_worker="$2"; shift 2 ;;
+            --assigned-worker|--pipeline|--size) routing_args+=("$1" "$2"); shift 2 ;;
+            --author-wait-expired) routing_args+=("$1"); shift ;;
+            --handoff-from) handoff_from="$2"; routing_args+=("$1" "$2"); shift 2 ;;
+            --expected-handoff-worker) expected_handoff_worker="$2"; shift 2 ;;
+            --handoff-decision-id) handoff_decision_id="$2"; shift 2 ;;
             --route-reason) route_reason="$2"; shift 2 ;;
             --github-repo) github_repo="$2"; shift 2 ;;
             --pr-number) pr_number="$2"; shift 2 ;;
@@ -6338,9 +6735,96 @@ cmd_dispatch() {
         return 1
     fi
 
+    if [ "$stage" = coding-fix ]; then
+        echo "ROUTE_STAGE_RETIRED: coding-fix" >&2
+        return 2
+    fi
+
     # Identity gate at the TOP of the body (session-pin invariant): the pending
     # guard and --supersede below filter by ID_target_session/ID_host_incarnation,
     # so the gate MUST populate them first — a late gate leaves the filters inert.
+    local original_stage="$stage" original_worker="$worker" routing_record="" route_support=no
+    local routing_id="" routing_policy_sha="" routing_reason=""
+    local routing_mode="${FORGE_ROUTING_MODE:-observe}" route_toolkit route_root route_rc=0
+    case "$routing_mode" in observe|enforce) ;; *) echo "ERROR: FORGE_ROUTING_MODE must be observe|enforce" >&2; return 2 ;; esac
+    route_toolkit="$(dirname "$(_forge_sibling_bin)")/.."
+    if [ -r "$route_toolkit/config/forge-routing.json" ] && [ -r "$route_toolkit/lib/forge_routing.py" ]; then
+        python3 - "$route_toolkit/config/forge-routing.json" "$stage" <<'PYROUTE'
+import json, sys
+with open(sys.argv[1]) as f:
+    policy = json.load(f)
+sys.exit(0 if sys.argv[2] in policy["stages"] or sys.argv[2] == "proposal" else 3)
+PYROUTE
+        route_rc=$?
+        case "$route_rc" in 0) route_support=yes;; 3) ;; *) route_support=missing;; esac
+    else
+        route_support=missing
+    fi
+    if [ "$route_support" = missing ]; then
+        if [ "$routing_mode" = enforce ] || [ "$worker" = auto ]; then
+            echo "ROUTING_POLICY_MISSING: dispatch refused" >&2
+            return 2
+        fi
+        echo "ROUTING_POLICY_MISSING: using legacy admission in observe mode" >&2
+    fi
+    if [ -n "$handoff_decision_id" ]; then
+        _forge_identity
+        SESSION="$ID_target_session"
+        route_root="$(_resolve_project_root "")" || return 2
+        local handoff_replay_rc=0
+        _handoff_dispatch_replay "$route_root" "$slug" "$stage" "$expected_handoff_worker" "$handoff_from" "$handoff_decision_id" || handoff_replay_rc=$?
+        case "$handoff_replay_rc" in 0) return 0 ;; 1) ;; *) return "$handoff_replay_rc" ;; esac
+    fi
+    if [ "$route_support" = yes ]; then
+        [ "$worker" = auto ] || original_worker="$(canonical_pane_name "$worker")"
+        _forge_identity
+        SESSION="$ID_target_session"
+        route_root="$(_resolve_project_root "")" || return 2
+        route_rc=0
+        routing_record="$(_route_dispatch_decide "$route_root" "$slug" "$stage" "$original_worker" ${routing_args[@]+"${routing_args[@]}"})" || route_rc=$?
+        if [ "$route_rc" -ne 0 ] && [ "$original_worker" != auto ] && [ -z "$handoff_from" ]; then
+            # C10: a named (explicit/assigned) dispatch keeps its pre-routing behaviour —
+            # Hard Rule 22 (tier) and Hard Rule 23 (infra-lock) below run FIRST, against the
+            # named worker, exactly as they did before this routing layer existed. The
+            # routing layer has no enforcement authority over a named worker: neither a
+            # clean refusal (rc 3) nor a hard failure of the decision call itself (e.g. rc 1
+            # when $FORGE_FORGE_BIN is unresolvable) has a legacy precedent to override those
+            # gates, so both are dropped here and left entirely to them. "auto" and handoff
+            # dispatches have no such precedent to preserve, so they keep refusing
+            # immediately, as today.
+            route_support=no
+        elif [ "$route_rc" -ne 0 ]; then
+            if [ "$original_worker" != auto ] && [ "$route_rc" -eq 3 ]; then
+                local refusal
+                refusal="$(_route_dispatch_fields reason <<< "$routing_record")" || return 2
+                case "$refusal" in
+                    reviewed-host-required)
+                        echo "LANE_REQUIRED: $stage / $original_worker requires a reviewed host ($refusal)" >&2
+                        return 4 ;;
+                    worker-absent)
+                        echo "REFUSED worker-absent $original_worker" >&2
+                        return 2 ;;
+                    latest-qa-worker)
+                        printf '%s\n' "$routing_record" >&2
+                        return 2 ;;
+                esac
+            fi
+            printf '%s\n' "$routing_record" >&2
+            return "$route_rc"
+        else
+            local chosen
+            chosen="$(_route_dispatch_fields selected dispatch_stage <<< "$routing_record")" || return 2
+            read -r worker stage <<< "$chosen"
+            [ "$stage" != - ] || stage="$original_stage"
+            if [ -n "$expected_handoff_worker" ] && [ "$expected_handoff_worker" != "$worker" ]; then
+                echo "ROUTE_WAIT: handoff peer changed" >&2
+                return 3
+            fi
+        fi
+    elif [ "$worker" = auto ]; then
+        echo "ERROR: --worker auto requires a staged routing policy" >&2
+        return 2
+    fi
     local worker_canonical worker_pane
     worker_canonical=$(canonical_pane_name "$worker")
     worker_pane=$(pane_index "$worker")
@@ -6382,7 +6866,12 @@ cmd_dispatch() {
                 *)
                     _emit_event ERROR "$slug" "stage=$stage reason=tier-violation tier=high worker=$worker_canonical"
                     echo "ERROR: stage '$stage' is HIGH-reasoning tier (Hard Rule 22): --worker must be claude-opus or codex-a, got '$worker_canonical'. High-thought stages never route to a throughput pane (claude-sonnet/codex-b)." >&2
-                    return 1
+                    if [ "$route_support" = yes ]; then
+                        _emit_event ROUTE_DISAGREE "$slug" "stage=$stage worker=$worker_canonical reason=legacy-tier"
+                        [ "$routing_mode" = observe ] || return 2
+                    else
+                        return 1
+                    fi
                     ;;
             esac
             ;;
@@ -6392,7 +6881,12 @@ cmd_dispatch() {
                 *)
                     _emit_event ERROR "$slug" "stage=$stage reason=tier-violation tier=throughput worker=$worker_canonical"
                     echo "ERROR: stage '$stage' is THROUGHPUT tier (Hard Rule 22): --worker must be claude-sonnet or codex-b, got '$worker_canonical'." >&2
-                    return 1
+                    if [ "$route_support" = yes ]; then
+                        _emit_event ROUTE_DISAGREE "$slug" "stage=$stage worker=$worker_canonical reason=legacy-tier"
+                        [ "$routing_mode" = observe ] || return 2
+                    else
+                        return 1
+                    fi
                     ;;
             esac
             ;;
@@ -6562,6 +7056,17 @@ cmd_dispatch() {
         fi
     fi
 
+    local FORGE_ROUTE_ASSET_MODE=explicit
+    if [ "$original_worker" = auto ] || [ -n "$handoff_from" ]; then
+        FORGE_ROUTE_ASSET_MODE=auto
+    fi
+    export FORGE_ROUTE_ASSET_MODE
+    if [ "$route_support" = yes ] && [ -f "$FORGE_PROMPTS_DIR/$stage.txt" ] &&
+       [ -f "$route_toolkit/prompts/$stage.txt" ] &&
+       ! cmp -s "$FORGE_PROMPTS_DIR/$stage.txt" "$route_toolkit/prompts/$stage.txt"; then
+        echo "ASSET_DRIFT: $stage prompt differs from toolkit source" >&2
+        [ "$dry_run" = true ] || _emit_event ASSET_DRIFT "$slug" "stage=$stage worker=$worker_canonical"
+    fi
     # Candidate routes are checked before reset, supersede, pending or send.
     if [ "${FORGE_ASSETS_REQUIRED:-0}" = 1 ]; then
         # An ad-hoc stage has no template or worker skill to verify: raw --source-prompt
@@ -6569,11 +7074,13 @@ cmd_dispatch() {
         if [ -z "$source_prompt" ] || [ "$(_stage_contract "$stage")" != source-prompt ]; then
             _stage_assets "$stage" "$worker_canonical" >/dev/null || return 2
         fi
-        local route_check
-        route_check="$("$FORGE_FORGE_BIN" route --session "$SESSION" --root "$project_root" --slug "$slug" --stage "$stage" --worker "$worker_canonical")" || {
-            printf '%s\n' "$route_check" >&2
-            return 2
-        }
+        if [ "$route_support" != yes ]; then
+            local route_check
+            route_check="$("$FORGE_FORGE_BIN" route --session "$SESSION" --root "$project_root" --slug "$slug" --stage "$stage" --worker "$worker_canonical")" || {
+                printf '%s\n' "$route_check" >&2
+                return 2
+            }
+        fi
     fi
     local tmpl_path="$FORGE_PROMPTS_DIR/$stage.txt"
     local rendered
@@ -6589,12 +7096,12 @@ sys.stdout.buffer.write(data)
 PY
 )" || { _emit_event ERROR "$slug" "stage=$stage reason=source-prompt-invalid"; return 1; }
     else
-        rendered=$(_render_template "$tmpl_path" "$slug" "$stage" "$worker_canonical" "$worker_pane" "$project_root") || {
+        rendered=$(FORGE_HANDOFF_RENDER_SOURCE="$handoff_from" _render_template "$tmpl_path" "$slug" "$stage" "$worker_canonical" "$worker_pane" "$project_root" "$dry_run") || {
             _emit_event ERROR "$slug" "stage=$stage reason=template-render-failed"
             return 1
         }
     fi
-    if [ "$stage" = review ] && [ "${FORGE_ASSETS_REQUIRED:-0}" != 1 ]; then
+    if [ "$stage" = review ] && [ "$route_support" != yes ] && [ "${FORGE_ASSETS_REQUIRED:-0}" != 1 ]; then
         # A raw or custom template still obeys provider admission. Actual template
         # rendering checks the installed provider asset whenever it uses the skill.
         _stage_assets "$stage" "$worker_canonical" --admission-only >/dev/null || return 2
@@ -6830,6 +7337,75 @@ PYEOF
     # (and lifecycle) lock via the RETURN trap, so no fd 10-13 can leak on an error path.
     trap _hygiene_release_all RETURN
     _worker_lock "$worker_canonical" || { _emit_event ERROR "$slug" "stage=$stage reason=worker-lock-busy worker=$worker_canonical"; return 1; }
+    if [ "$route_support" = yes ]; then
+        local refreshed refreshed_worker refreshed_stage refreshed_fields refresh_rc=0 routing_default
+        refreshed="$(_route_dispatch_decide "$project_root" "$slug" "$original_stage" "$original_worker" ${routing_args[@]+"${routing_args[@]}"})" || refresh_rc=$?
+        if [ "$refresh_rc" -ne 0 ]; then
+            printf '%s\n' "$refreshed" >&2
+            return "$refresh_rc"
+        fi
+        refreshed_fields="$(_route_dispatch_fields selected dispatch_stage decision_id policy_sha256 default_would_be reason <<< "$refreshed")" || return 2
+        read -r refreshed_worker refreshed_stage routing_id routing_policy_sha routing_default routing_reason <<< "$refreshed_fields"
+        [ "$refreshed_stage" != - ] || refreshed_stage="$original_stage"
+        if [ -n "$expected_handoff_worker" ] && [ "$expected_handoff_worker" != "$refreshed_worker" ]; then
+            echo "ROUTE_WAIT: handoff peer changed" >&2
+            return 3
+        fi
+        if [ "$refreshed_worker" != "$worker_canonical" ] || [ "$refreshed_stage" != "$stage" ]; then
+            _worker_unlock "$worker_canonical"
+            if [ "${_FORGE_ROUTE_RETRY:-0}" = 1 ]; then
+                echo "ROUTE_WAIT: contender became unavailable" >&2
+                return 3
+            fi
+            local retry=(--slug "$slug" --stage "$original_stage" --worker "$original_worker")
+            [ "$supersede" != true ] || retry+=(--supersede)
+            [ "$do_clear" != true ] || retry+=(--clear)
+            [ -z "$allow_blocked" ] || retry+=(--allow-blocked "$allow_blocked")
+            [ -z "$source_prompt" ] || retry+=(--source-prompt "$source_prompt")
+            [ -z "$requested_worker" ] || retry+=(--requested-worker "$requested_worker")
+            [ "$route_reason" = direct ] || retry+=(--route-reason "$route_reason")
+            _FORGE_ROUTE_RETRY=1 cmd_dispatch "${retry[@]}" ${routing_args[@]+"${routing_args[@]}"}
+            return $?
+        fi
+        routing_record="$refreshed"
+        if [ -n "$handoff_decision_id" ]; then
+            routing_record="$(python3 -c '
+import json, re, sys
+record = json.load(sys.stdin)
+decision = sys.argv[1]
+if not re.fullmatch(r"[0-9a-f]{32}", decision) or record.get("mode") != "handoff":
+    raise SystemExit("invalid handoff decision id")
+record["decision_id"] = decision
+record["replay"]["history"]["decision_id"] = decision
+print(json.dumps(record, sort_keys=True))
+' "$handoff_decision_id" <<< "$refreshed")" || return 2
+            routing_id="$handoff_decision_id"
+        fi
+        if [ "$original_worker" = auto ]; then
+            echo "SELECTED worker=$worker_canonical decision=$routing_id" >&2
+        elif [ "$routing_default" != - ] && [ "$routing_default" != "$worker_canonical" ]; then
+            _emit_event ROUTE_OVERRIDE "$slug" "stage=$stage worker=$worker_canonical default=$routing_default decision_id=$routing_id"
+        fi
+    fi
+    local author_gate_rc=0 author_gate
+    local needs_writer_lock=0
+    case "$stage:$_cap_class" in
+        coding-author:*|qa-fix-author:*|fix-code-author:*|*:commit|*:live-qa) needs_writer_lock=1 ;;
+    esac
+    if [ "$needs_writer_lock" = 1 ] || [ -d "$project_root/.dev/forge-tmp/tree-claim" ]; then
+        _tree_writer_lock "$project_root" || return 1
+    fi
+    if [ -d "$project_root/.dev/forge-tmp/tree-claim" ] || [[ "$stage" = *-author ]]; then
+        author_gate="$(_author_gate "$project_root" "$slug" "$stage" "$_cap_class" 2>&1)" || author_gate_rc=$?
+    fi
+    if [ "$author_gate_rc" != 0 ]; then
+        printf '%s
+' "$author_gate" >&2
+        case "$author_gate" in
+            *TREE_CLAIM_STALE*) "$FORGE_FORGE_BIN" ask --session-scope                 "How should Forge recover the stale author tree claim for $slug?" >&2 || true ;;
+        esac
+        return 1
+    fi
     _snapshot_qa_findings "$stage" "$slug" "$project_root" || { _worker_unlock "$worker_canonical"; return 2; }
     if [ "$_dmode" = enforce ]; then
         # P0-2: awaiting-verify-decision is a send-blocking terminal state (new work would
@@ -6883,6 +7459,7 @@ PYEOF
     # PARSE ONCE, DECIDE, WRITE ONCE: the divergence flag is only known after the override,
     # and a write-then-patch sequence would be a read-modify-write racing a concurrent writer.
     local _live_hr="" _live_conf=none _source=journal _divergent=0 _pkind=""
+    local _usage_dispatch="" _usage_generation=""
     if [ -n "$_acm_gate_cap" ] && [ -s "$_acm_gate_cap" ]; then
         local _lpct _ltok _lrs _lraw
         IFS=$'\t' read -r _lpct _ltok _live_hr _live_conf _lrs _lraw <<< "$(_usage_parse_capture "$_acm_gate_cap" "$_fam")"
@@ -6901,6 +7478,10 @@ PYEOF
         # divergence fields (S5.4) ride the SAME write as the reading they describe.
         local _galert; _galert="$(_context_alert_headroom "$worker_canonical" 2>/dev/null)" || _galert=-1
         case "$_galert" in ''|*[!0-9]*) _galert=-1 ;; esac
+        if [ "$_fam" = codex ]; then
+            _usage_dispatch="$(printf '%s\t%s\t%s\t%s\t%s\t%s' "$_lpct" "$_ltok" "${_live_hr:-unknown}" "$_live_conf" "$_lrs" "$_lraw")"
+            _usage_generation="$(_hygiene_current_gen "$project_root" "$worker_canonical")"
+        fi
         FORGE_U_FAMILY="$_fam" FORGE_U_STAGE="$stage" FORGE_U_AT="$(timestamp)" \
         FORGE_U_OBSBY=dispatch FORGE_U_GEN="$(_hygiene_current_gen "$project_root" "$worker_canonical")" \
         FORGE_U_DIVERGENT="$_divergent" FORGE_U_DIVERGENT_HEADROOM="${_live_hr:-}" \
@@ -7137,9 +7718,15 @@ PYEOF
     physical_code_root="$(ownership_root "$project_root")"; root_id="$(root_identity "$project_root")"
     prompt_sha="$(printf '%s' "$rendered" | shasum -a 256 | awk '{print $1}')"
     printf '%s' "$rendered" > "$prompt_file"
-    DELIVERY_INTENT="$(python3 - "$slug" "$stage" "$worker_canonical" "${requested_worker:-$worker_canonical}" "$route_reason" "$ID_target_session" "$worker_pane" "$prompt_file" "$prompt_sha" "$github_repo" "$pr_number" <<'PY'
+    local broker_requested="${requested_worker:-$worker_canonical}" broker_reason="$route_reason"
+    if [ -n "$routing_id" ]; then
+        broker_requested="$original_worker"
+        broker_reason="$routing_reason"
+        _route_publish "$project_root" "$slug" "$routing_record" || return 2
+    fi
+    DELIVERY_INTENT="$(python3 - "$slug" "$stage" "$worker_canonical" "$broker_requested" "$broker_reason" "$ID_target_session" "$worker_pane" "$prompt_file" "$prompt_sha" "$github_repo" "$pr_number" "$routing_id" "$routing_policy_sha" <<'PY'
 import json,sys
-k=('slug','stage','worker','requested_worker','route_reason','session','pane','prompt_file','prompt_sha256','github_repo','pr_number')
+k=('slug','stage','worker','requested_worker','route_reason','session','pane','prompt_file','prompt_sha256','github_repo','pr_number','decision_id','policy_sha256')
 d=dict(zip(k,sys.argv[1:])); d['action']='register-delivery'
 d={k:v for k,v in d.items() if v!=''}
 print(json.dumps(d,separators=(',',':')))
@@ -7233,6 +7820,14 @@ except Exception: print("no broker reply")' 2>/dev/null) — nothing was sent." 
     fi
     delivery_id="$(printf '%s' "$DELIVERY_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["delivery_id"])')"
     delivery_inc="$(printf '%s' "$DELIVERY_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["session_incarnation"])')"
+    case "$stage" in
+        coding-author|qa-fix-author|fix-code-author)
+            _author "$project_root" prepare "$ID_target_session" "$delivery_inc" "$slug" "$stage"                 "$worker_canonical" "$delivery_id" || return 1 ;;
+        coding|qa-fix|fix-code)
+            if [ -d "$project_root/.dev/forge-tmp/tree-claim" ]; then
+                _author "$project_root" attach "$slug" "$delivery_id" "$worker_canonical" || return 1
+            fi ;;
+    esac
     local ref_msg="Read and follow instructions in .dev/forge-tmp/${worker_canonical}-${stage}-${slug}.txt [delivery_id:$delivery_id]"
     # P1-4: pre-send bookkeeping is FAIL-CLOSED — the pending log, the generation, and the
     # attempting delivery must all persist BEFORE any keystroke; any failure aborts and
@@ -7245,10 +7840,21 @@ except Exception: print("no broker reply")' 2>/dev/null) — nothing was sent." 
     _FORGE_P_DELIVERY_ID="$delivery_id"; _FORGE_P_PHYSICAL_CODE_ROOT="$physical_code_root"
     _FORGE_P_ROOT_IDENTITY="$root_id"; _FORGE_P_CAPABILITY_CLASS="$capability_class"
     _FORGE_P_DELIVERY_LANE="$lane"; _FORGE_P_PROMPT_SHA256="$prompt_sha"
+    _FORGE_P_ROUTE_ID="$routing_id"; _FORGE_P_ROUTE_REASON="$routing_reason"
     _FORGE_LOG_INPROC=1
-    cmd_log --slug "$slug" --stage "$stage" --from claude --to "$worker_canonical" --prompt "$ref_msg" >/dev/null || {
+    _HANDOFF_PARENT="$handoff_from" cmd_log --slug "$slug" --stage "$stage" --from claude --to "$worker_canonical" --prompt "$ref_msg" >/dev/null || {
         _emit_event ERROR "$slug" "stage=$stage reason=pending-log-failed worker=$worker_canonical"
         _worker_unlock "$worker_canonical"; return 1; }
+    if [ -n "$routing_id" ]; then
+        _emit_event ROUTE_DECISION "$slug" "stage=$stage worker=$worker_canonical decision_id=$routing_id"
+    fi
+    if [ -n "$_usage_dispatch" ]; then
+        FORGE_U_BOUNDARY_KEY="$delivery_id/dispatch" FORGE_U_BOUNDARY=dispatch FORGE_U_DELIVERY_ID="$delivery_id" \
+            FORGE_U_FAMILY=codex FORGE_U_STAGE="$stage" FORGE_U_AT="$(timestamp)" FORGE_U_OBSBY=dispatch \
+            FORGE_U_SESSION="$ID_target_session" FORGE_U_INCARNATION="$delivery_inc" \
+            FORGE_U_GEN="$_usage_generation" FORGE_U_PANE="$(tmux display-message -p -t "$ID_target_session:$WINDOW.$worker_pane" '#{pane_id}' 2>/dev/null)" \
+            _usage_upsert "$project_root/$(_usage_file)" "workers/$worker_canonical" history -1 "$_usage_dispatch" >/dev/null 2>&1 || true
+    fi
     _hygiene_crash_at pending   # P2-11: crash here leaves an open pending with no activity
     local _pend_ts
     _pend_ts="$(_callback_pending_select_exact "$guard_log" "$stage" "$worker_canonical" "$ID_target_session" "$ID_target_incarnation" 2>/dev/null)"
@@ -7299,7 +7905,7 @@ except Exception: print("no broker reply")' 2>/dev/null) — nothing was sent." 
 # --worker auto-resolves from TMUX_PANE if omitted.
 cmd_callback() {
     require_identity "callback" host-degrade || return 1
-    local slug="" stage="" status="" message="" worker="" quiet=false origin=""
+    local slug="" stage="" status="" message="" worker="" quiet=false origin="" callback_delivery_id=""
     while [ $# -gt 0 ]; do
         case "$1" in
             --slug)    slug="$2";    shift 2 ;;
@@ -7308,6 +7914,7 @@ cmd_callback() {
             --message) message="$2"; shift 2 ;;
             --worker)  worker="$2";  shift 2 ;;
             --origin)  origin="$2";  shift 2 ;;
+            --delivery-id) callback_delivery_id="$2"; shift 2 ;;
             --quiet)   quiet=true;   shift ;;
             *)         shift ;;
         esac
@@ -7330,10 +7937,10 @@ cmd_callback() {
         return 1
     fi
     case "$status" in
-        DONE|BLOCKED|ERROR) ;;
+        DONE|BLOCKED|ERROR|HANDOFF) ;;
         *)
             _emit_event ERROR "$slug" "stage=$stage reason=invalid-status status=$status"
-            echo "ERROR: --status must be DONE, BLOCKED, or ERROR; got '$status'" >&2
+            echo "ERROR: --status must be DONE, BLOCKED, ERROR, or HANDOFF; got '$status'" >&2
             return 1
             ;;
     esac
@@ -7430,7 +8037,13 @@ cmd_callback() {
     local selected_pending_timestamp
     selected_pending_timestamp="$(_callback_pending_select_exact "$pipeline_log" "$stage" "$worker_canonical" "$cb_session" "$cb_incarnation")" || {
         case "$status" in
-            DONE|ERROR) _emit_event ERROR "$slug" "stage=$stage worker=$worker_canonical reason=terminal-close-failed status=$status" ;;
+            DONE|ERROR)
+                if _handoff_tool late "$project_root" "$slug" "$stage" "$worker_canonical" "$cb_session" "$cb_incarnation" 2>/dev/null; then
+                    _emit_event LATE_DONE_AFTER_HANDOFF "$slug" "stage=$stage worker=$worker_canonical"
+                else
+                    _emit_event ERROR "$slug" "stage=$stage worker=$worker_canonical reason=terminal-close-failed status=$status"
+                fi ;;
+
         esac
         return 1
     }
@@ -7444,17 +8057,37 @@ cmd_callback() {
     # Resolve the protected delivery hint from the exact pending entry before
     # constructing the callback document. Blank means a pre-broker delivery.
     local pending_delivery_id active_json active_delivery_id delivery_capability terminal_intent terminal_state
-    pending_delivery_id="$(python3 - "$pipeline_log" "$selected_pending_timestamp" <<'PY'
+    pending_delivery_id="$(python3 - "$pipeline_log" "$selected_pending_timestamp" "$stage" <<'PY'
 import sys,yaml
 try: entries=(yaml.safe_load(open(sys.argv[1])) or {}).get('entries') or []
 except Exception: entries=[]
 for entry in entries:
-    if str(entry.get('timestamp') or '') == sys.argv[2]:
+    if str(entry.get('timestamp') or '') == sys.argv[2] and entry.get('stage') == sys.argv[3]:
         print(entry.get('delivery_id') or '')
         break
 PY
 )"
 
+    if [ -n "$callback_delivery_id" ] && [ "$callback_delivery_id" != "$pending_delivery_id" ]; then
+        _emit_event LATE_DONE_AFTER_HANDOFF "$slug" "stage=$stage worker=$worker_canonical delivery_id=$callback_delivery_id"
+        echo "CALLBACK_DELIVERY_MISMATCH: callback delivery does not own the open row" >&2
+        return 1
+    fi
+    if [ -z "$callback_delivery_id" ] && [ -n "$pending_delivery_id" ] && [ "$stage" != handoff-packet ] && [ "$status" != BLOCKED ]; then
+        local handoff_row handoff_parent
+        handoff_row="$(_handoff_tool row "$project_root" "$pending_delivery_id" 2>/dev/null)" || handoff_row=""
+        handoff_parent="$(printf '%s\n' "$handoff_row" | cut -f 7)"
+        if [ -n "$handoff_parent" ] && [ "$handoff_parent" != - ]; then
+            echo "CALLBACK_DELIVERY_REQUIRED: give the successor delivery with --delivery-id" >&2
+            return 1
+        fi
+    fi
+    local cb_usage_generation="" cb_usage_event=""
+    case "$worker_canonical:$pending_delivery_id" in
+        codex-*:delivery-*)
+            cb_usage_generation="$(_hygiene_current_gen "$project_root" "$worker_canonical")"
+            cb_usage_event=" delivery_id=$pending_delivery_id" ;;
+    esac
     local cb_body
     cb_body=$(cat <<EOF
 slug: $slug
@@ -7474,9 +8107,10 @@ prompt_sha256: ${FORGE_PROMPT_SHA256:-}
 message: $(yaml_escape "$message")
 EOF
 )
+    [ -z "$cb_usage_generation" ] || cb_body="$cb_body"$'\n'"usage_generation: $cb_usage_generation"
     # Existing pre-broker deliveries remain closable during rollout. New
     # delivery-bound work must still reconcile against protected broker state.
-    if [ -n "$pending_delivery_id" ]; then
+    if [ -n "$pending_delivery_id" ] && [ "$stage" != handoff-packet ]; then
         active_json="$(printf '{"action":"active-delivery","session":"%s","pane":"%s"}\n' "$cb_session" "$(pane_index "$worker_canonical")" |
             "$FORGE_BROKER_BIN" control --root "$project_root")" || return 1
         active_delivery_id="$(printf '%s' "$active_json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["delivery_id"])')"
@@ -7601,6 +8235,9 @@ EOF
     esac
     local selected_under_lock
     selected_under_lock="$(_callback_pending_select_exact "$pipeline_log" "$stage" "$worker_canonical" "$cb_session" "$cb_incarnation")" || {
+        if [ "$status" = DONE ] && _handoff_tool late "$project_root" "$slug" "$stage" "$worker_canonical" "$cb_session" "$cb_incarnation" 2>/dev/null; then
+            _emit_event LATE_DONE_AFTER_HANDOFF "$slug" "stage=$stage worker=$worker_canonical delivery_id=$pending_delivery_id"
+        fi
         _lifecycle_unlock
         echo "REFUSED: callback pending identity changed before lock; no callback was published." >&2
         return 1
@@ -7610,6 +8247,49 @@ EOF
         echo "REFUSED: callback selected pending timestamp changed before lock; no callback was published." >&2
         return 1
     fi
+    local abandon_handoff=0
+    if [ "$status" = HANDOFF ]; then
+        local source="$pending_delivery_id" info
+        if [ "$stage" = handoff-packet ]; then
+            local pkt_slug pkt_stage pkt_worker pkt_session pkt_inc pkt_stamp pkt_response
+            info="$(_handoff_source "$project_root" "$pending_delivery_id")" || return 1
+            IFS=$'\t' read -r pkt_slug pkt_stage pkt_worker pkt_session pkt_inc pkt_stamp source pkt_response <<< "$info"
+        fi
+        if _handoff_packet_ready "$project_root" "$slug" "$source" "$stage" "$worker_canonical"; then
+            if [ "$stage" = handoff-packet ]; then
+                _patch_response_by_ts "$slug" "$selected_pending_timestamp" HANDOFF_PACKET_READY || return 1
+            fi
+            _lifecycle_unlock
+            _emit_event HANDOFF_READY "$slug" "stage=$stage worker=$worker_canonical delivery_id=$source"
+            printf 'CALLBACK HANDOFF stage=%s slug=%s delivery=%s\n' "$stage" "$slug" "$source"
+            return 0
+        fi
+        status=BLOCKED
+        legacy="FORGE_BLOCKED: $stage — handoff-invalid"
+        cb_body="$(printf '%s\n' "$cb_body" | sed '/^status:/s/.*/status: BLOCKED/; /^message:/s/.*/message: handoff-invalid/')"
+    elif [ "$status" = DONE ] && [ -n "$pending_delivery_id" ] \
+            && [ -f "$project_root/.dev/forge-tmp/handoff-request.$pending_delivery_id.json" ]; then
+        if _handoff_tool journal "$project_root" "$pending_delivery_id" packet-ready >/dev/null 2>&1 ||
+           _handoff_tool journal "$project_root" "$pending_delivery_id" packet-turn >/dev/null 2>&1; then
+            abandon_handoff=1
+        fi
+        if ! _handoff_tool done "$project_root" "$pending_delivery_id" >/dev/null 2>&1; then
+            if [ "$abandon_handoff" = 1 ]; then
+                _emit_event HANDOFF_IN_PROGRESS "$slug" "stage=$stage worker=$worker_canonical delivery_id=$pending_delivery_id"
+                echo "HANDOFF_IN_PROGRESS: source DONE refused while work remains" >&2
+            else
+                _emit_event HANDOFF_REQUEST_IGNORED "$slug" "stage=$stage worker=$worker_canonical delivery_id=$pending_delivery_id"
+                echo "HANDOFF_REQUIRED: complete the active unit and submit the handoff packet" >&2
+            fi
+            _lifecycle_unlock
+            return 1
+        fi
+        _emit_event LOW_CONTEXT_NO_REMAINING_UNIT "$slug" "stage=$stage worker=$worker_canonical delivery_id=$pending_delivery_id"
+    fi
+    case "$stage:$status" in
+        coding-author:DONE|qa-fix-author:DONE|fix-code-author:DONE)
+            _author "$project_root" validate "$slug" "$stage" "$pending_delivery_id" || return 1 ;;
+    esac
     case "$status" in
         DONE|ERROR)
             # R4-2 (terminal path — used by EVERY stage, highest blast radius):
@@ -7637,6 +8317,13 @@ EOF
                 _emit_event ERROR "$slug" "stage=$stage worker=$worker_canonical reason=callback-publish-failed status=$status"
                 echo "ERROR: callback $status: pending closed but callback publish failed for slug=$slug stage=$stage." >&2
                 return 1
+            fi
+            if [ "$abandon_handoff" = 1 ]; then
+                if _handoff_tool journal "$project_root" "$pending_delivery_id" abandoned source-done; then
+                    _emit_event HANDOFF_ABANDONED "$slug" "stage=$stage worker=$worker_canonical delivery_id=$pending_delivery_id reason=source-done"
+                else
+                    _emit_event ERROR "$slug" "stage=$stage reason=handoff-journal-write-failed delivery_id=$pending_delivery_id"
+                fi
             fi
             ;;
         BLOCKED)
@@ -7706,7 +8393,7 @@ PY
 
     local cb_msg_len
     cb_msg_len=$(printf '%s' "$message" | wc -c | tr -d ' ')
-    _emit_event CALLBACK "$slug" "stage=$stage worker=$worker_canonical status=$status message_len=$cb_msg_len callback_file=$cb_file"
+    _emit_event CALLBACK "$slug" "stage=$stage worker=$worker_canonical status=$status message_len=$cb_msg_len callback_file=$cb_file${cb_usage_event}"
 
     # Read-only, family-aware per-task usage observation. Under the worker lock (Step 5)
     # when held: record KNOWN coverage only if the target worker's usage record canonical
@@ -7717,7 +8404,10 @@ PY
     # >/dev/null is LOAD-BEARING (R9): _observe_usage gained a `<headroom> <confidence>`
     # stdout contract in S3.2, and cmd_callback's stdout ends with the CALLBACK line that
     # cmd_wait and the orchestrator parse. Do not remove this redirect.
-    _observe_usage "$worker_canonical" "$slug" "$stage" "$worker_idx" "$project_root" >/dev/null || true
+    case "$worker_canonical" in
+        codex-*) _observe_usage "$worker_canonical" "$slug" "$stage" "$worker_idx" "$project_root" "" sample callback >/dev/null || true ;;
+        *) _observe_usage "$worker_canonical" "$slug" "$stage" "$worker_idx" "$project_root" >/dev/null || true ;;
+    esac
     if [ "$_cb_worker_locked" = 1 ]; then
         local _h_after; _h_after="$(_usage_record_hash "$_uf" "$worker_canonical")"
         local _hr _conf; read -r _hr _conf < <(_usage_record_headroom "$_uf" "$worker_canonical")
@@ -7741,7 +8431,7 @@ PY
     # (it is not a completion claim) and ERROR makes no work claim at all.
     if [ "$status" = DONE ]; then
         ( _ev_record_callback "$project_root" "$slug" "$stage" "$worker_canonical" \
-              "$cb_id" "$selected_pending_timestamp" "$cb_session" "$cb_incarnation" ) >/dev/null 2>&1 || true
+              "$cb_id" "$selected_pending_timestamp" "$cb_session" "$cb_incarnation" "$pending_delivery_id" ) >/dev/null 2>&1 || true
     fi
 
     _render_status_file
@@ -7780,7 +8470,7 @@ if sess and inc: spec.append(('exact', os.path.join(d, '%s.%s.%s.callback' % (ba
 if sess: spec.append(('session-only', os.path.join(d, '%s.%s.callback' % (base,sess))))
 spec.append(('unqualified', os.path.join(d, base+'.callback')))
 # CALLBACK_SCHEMA_LOCKSTEP bridge-scanner known
-known={'slug','stage','status','worker','session','incarnation','origin','callback_id','timestamp','selected_pending_timestamp','message','parked_at','parked_reason','uncommitted','delivery_id','physical_code_root','root_identity','prompt_sha256'}
+known={'slug','stage','status','worker','session','incarnation','origin','callback_id','timestamp','selected_pending_timestamp','message','parked_at','parked_reason','uncommitted','delivery_id','physical_code_root','root_identity','prompt_sha256','usage_generation'}
 # CALLBACK_SCHEMA_LOCKSTEP bridge-scanner required
 required={'slug','stage','status','worker','callback_id','timestamp','message'}
 plausible=[]; invalid=[]
@@ -7984,8 +8674,238 @@ _acm_sample_tick() {   # <project_root> <slug> <stage> <worker> <idx>
     [ -n "$_g" ] && [ "$_n" = "$_g" ] && return 0
     _hygiene_write "$pr" notify-low-context "$wk" "generation=${_g:-0}" 2>/dev/null || true
     _emit_event WORKER_LOW_CONTEXT "$slug" "stage=$stage worker=$wk headroom=$_hr threshold=$_al generation=${_g:-0}"
+    if [ "${FORGE_HANDOFF_INSTAGE:-on}" = on ]; then
+        local delivery
+        delivery="$(_handoff_tool pending "$pr" "$slug" "$stage" "$wk" "${ID_target_session:-}" "${ID_target_incarnation:-}" 2>/dev/null)" || delivery=""
+        if [ -n "$delivery" ] && _handoff_tool instage "$pr" "$stage" 2>/dev/null; then
+            _handoff_tool latch "$pr" "$delivery" "${_g:-0}" sample || true
+        fi
+    fi
     return 0
 }
+
+# Serialize wait measurement against send/dispatch. A generation mismatch
+# is coverage history only and may not replace the current reading.
+_usage_wait_boundary() { (
+    local pr="$1" slug="$2" stage="$3" worker="$4" file="$5" delivery="$6"
+    case "$worker:$delivery" in codex-*:delivery-*) ;; *) return 0 ;; esac
+    local expected current idx key
+    expected="$(sed -n 's/^usage_generation: //p' "$file")"
+    _worker_lock "$worker" 2>/dev/null || return 0
+    key="$delivery/terminal"
+    if python3 "$(dirname "$(_forge_sibling_bin)")/../lib/forge_handoff.py" usage-has "$pr/$(_usage_file)" "$key"; then
+        return 0
+    fi
+    current="$(_hygiene_current_gen "$pr" "$worker")"
+    idx="$(pane_index "$worker")"
+    if [ -n "$expected" ] && [ "$current" = "$expected" ]; then
+        FORGE_U_BOUNDARY_KEY="$key" FORGE_U_BOUNDARY=terminal FORGE_U_DELIVERY_ID="$delivery" \
+            _observe_usage "$worker" "$slug" "$stage" "$idx" "$pr" "" record pane0-wait >/dev/null 2>&1
+    else
+        FORGE_U_BOUNDARY_KEY="$key" FORGE_U_BOUNDARY=terminal FORGE_U_DELIVERY_ID="$delivery" \
+            FORGE_U_FAMILY=codex FORGE_U_STAGE="$stage" FORGE_U_AT="$(timestamp)" \
+            FORGE_U_SESSION="${ID_target_session:-}" FORGE_U_INCARNATION="${ID_target_incarnation:-}" \
+            FORGE_U_GEN="$current" FORGE_U_PANE="$idx" FORGE_U_OBSBY=pane0-wait \
+            _usage_upsert "$pr/$(_usage_file)" "workers/$worker" history -1 \
+                "$(printf 'null\tnull\tunknown\tnone\tstale-generation\tnull')" >/dev/null 2>&1
+    fi
+); }
+
+# Handoff actions which mutate broker or lifecycle state run in pane 0. Worker
+# progress is advisory until the packet and pending row are validated.
+_handoff_tool() {
+    python3 "$(dirname "$(_forge_sibling_bin)")/../lib/forge_handoff.py" "$@"
+}
+
+_handoff_ledger_hash() {
+    _render_operator_constraints "$1" "$2" | sed -n 's/.*ledger_hash: \([0-9a-f]\{16\}\).*/\1/p' | head -1
+}
+
+_handoff_source() {
+    _handoff_tool row "$1" "$2"
+}
+
+_handoff_packet_ready() {
+    local pr="$1" slug="$2" source="$3" status="$4" worker="$5"
+    local info src_slug src_stage src_worker session incarnation stamp parent response
+    info="$(_handoff_source "$pr" "$source")" || return 1
+    IFS=$'\t' read -r src_slug src_stage src_worker session incarnation stamp parent response <<< "$info"
+    [ "$src_slug" = "$slug" ] && [ "$src_worker" = "$worker" ] && [ "$response" = "-" ] || return 1
+    _handoff_tool safe-packet "$pr" "$source" "$status" || return 1
+    local ledger; ledger="$(_handoff_ledger_hash "$pr" "$slug")"
+    [ -n "$ledger" ] && _handoff_tool validate "$pr" "$source" "$ledger" >/dev/null || return 1
+    _handoff_tool journal "$pr" "$source" packet-ready "$status" >/dev/null
+}
+
+# Resolve the packet turn by its own dispatch log identity. A successful
+# terminal preparation leaves source pending for the journaled execute step.
+cmd_handoff() { (
+    local flag="${1:-}" delivery="${2:-}" pr
+    [ -n "$delivery" ] || { echo "Usage: handoff --units|--start|--checkpoint|--request|--execute|--resume DELIVERY" >&2; return 2; }
+    shift 2
+    pr="$(_resolve_project_root "")" || return 1
+    case "$flag" in
+        --units|--start|--checkpoint)
+            _handoff_tool "${flag#--}" "$pr" "$delivery" "$@"
+            return $? ;;
+        --request|--execute|--resume) [ "$#" -eq 0 ] || return 2 ;;
+        *) return 2 ;;
+    esac
+    require_identity handoff host-pane claude || return 1
+    _require_root_cwd handoff && _orchestrator_admission || return 1
+
+    local info slug stage worker session incarnation stamp parent response
+    info="$(_handoff_source "$pr" "$delivery")" || return 1
+    IFS=$'\t' read -r slug stage worker session incarnation stamp parent response <<< "$info"
+    [ "$session" = "$ID_target_session" ] && [ "$incarnation" = "$ID_target_incarnation" ] || return 1
+    _handoff_tool is-pipeline "$pr" "$stage" || return 1
+    local ledger; ledger="$(_handoff_ledger_hash "$pr" "$slug")"
+    [ -n "$ledger" ] || return 1
+
+    if [ "$flag" = --request ]; then
+        _handoff_tool safe-packet "$pr" "$delivery" handoff-packet || return 1
+        local packet_turn packet_timeout="${FORGE_HANDOFF_PACKET_WAIT_S:-600}"
+        [[ "$packet_timeout" = *[!0-9]* ]] && return 2
+        _lifecycle_lock "$slug" "$stage" || return 1
+        info="$(_handoff_source "$pr" "$delivery")" || return 1
+        IFS=$'\t' read -r slug stage worker session incarnation stamp parent response <<< "$info"
+        [ "$response" = "-" ] || return 1
+        if _handoff_tool journal "$pr" "$delivery" packet-ready >/dev/null; then return 0; fi
+        if ! packet_turn="$(_handoff_tool journal "$pr" "$delivery" packet-turn 2>/dev/null)"; then
+            packet_turn="$(python3 -c 'import uuid; print("delivery-" + uuid.uuid4().hex)')"
+            [ -n "$packet_turn" ] || return 1
+            _handoff_tool journal "$pr" "$delivery" packet-turn "$packet_turn" || return 1
+            local packet_instruction="Write only the handoff packet for $delivery to .dev/proposals/$slug/handoff/$delivery.yml. Do not continue the source stage. Run forge-bridge callback --slug $slug --stage handoff-packet --worker $worker --status HANDOFF."
+            _FORGE_P_DELIVERY_ID="$packet_turn" _HANDOFF_PARENT="$delivery" _FORGE_LOG_INPROC=1 \
+                cmd_log --slug "$slug" --stage handoff-packet --from claude --to "$worker" --prompt "$packet_instruction" || return 1
+            _lifecycle_unlock
+            _HANDOFF_PACKET_SENDING=1
+            cmd_send --force "$worker" "$packet_instruction" || return 1
+            _HANDOFF_PACKET_SENDING=0
+        else
+            _lifecycle_unlock
+        fi
+        local deadline=$(( $(date +%s) + packet_timeout ))
+        until _handoff_tool journal "$pr" "$delivery" packet-ready >/dev/null 2>&1; do
+            [ "$(date +%s)" -lt "$deadline" ] || break
+            sleep 1
+        done
+        if _handoff_tool journal "$pr" "$delivery" packet-ready >/dev/null 2>&1; then return 0; fi
+        _lifecycle_lock "$slug" handoff-packet || return 1
+        if _handoff_tool journal "$pr" "$delivery" packet-ready >/dev/null 2>&1; then return 0; fi
+        local pkt_slug pkt_stage pkt_worker pkt_session pkt_inc pkt_stamp pkt_parent pkt_response
+        info="$(_handoff_source "$pr" "$packet_turn")" || return 1
+        IFS=$'\t' read -r pkt_slug pkt_stage pkt_worker pkt_session pkt_inc pkt_stamp pkt_parent pkt_response <<< "$info"
+        if [ "$pkt_response" = "-" ]; then
+            _patch_response_by_ts "$slug" "$pkt_stamp" HANDOFF_PACKET_TIMEOUT || return 1
+        fi
+        _handoff_tool reconstruct "$pr" "$delivery" "$ledger" || return 1
+        _handoff_tool journal "$pr" "$delivery" packet-ready reconstructed
+        return $?
+    fi
+
+    local ready
+    ready="$(_handoff_tool journal "$pr" "$delivery" packet-ready 2>/dev/null)" || {
+        echo "HANDOFF_REQUIRED: obtain a safe-boundary packet first" >&2
+        return 1
+    }
+    local validation packet digest
+    local -a recovery=()
+    [ "$ready" != reconstructed ] || recovery=(reconstructed)
+    validation="$(_handoff_tool validate "$pr" "$delivery" "$ledger" "${recovery[@]}")" || return 1
+    IFS=$'\t' read -r packet digest <<< "$validation"
+    _handoff_tool journal "$pr" "$delivery" packet-validated "$packet" "$digest" || return 1
+
+    local decision selected decision_id reason route_output
+    if ! decision="$(_handoff_tool journal "$pr" "$delivery" decided 2>/dev/null)"; then
+        local peer_wait="${FORGE_HANDOFF_PEER_WAIT_S:-900}"
+        [[ "$peer_wait" = *[!0-9]* ]] && return 2
+        local until=$(( $(date +%s) + peer_wait ))
+        while :; do
+            route_output="$("$FORGE_FORGE_BIN" route --decide --session "$session" --root "$pr" --slug "$slug" --stage "$stage" --worker auto --handoff-from "$delivery")" || true
+            decision="$(printf '%s\n' "$route_output" | python3 -c 'import json,sys
+data = json.load(sys.stdin)
+print(data.get("selected") or "-", data.get("decision_id") or "-", data.get("reason") or "-", sep="\t")')" || return 1
+            IFS=$'\t' read -r selected decision_id reason <<< "$decision"
+            case "$reason" in
+                handoff-wait:*)
+                    _emit_event HANDOFF_WAIT "$slug" "stage=$stage reason=$reason delivery_id=$delivery"
+                    if [ "$(date +%s)" -ge "$until" ]; then
+                        "$FORGE_FORGE_BIN" ask --slug "$slug" --stage "$stage" --worker "$worker" "The same-tier handoff peer remained busy. When can the peer resume the delivery?"
+                        return 1
+                    fi
+                    sleep 1 ;;
+                handoff:*|handoff-self:*) [ "$selected" != "-" ] && [ "$decision_id" != "-" ] || return 1; break ;;
+                *) return 1 ;;
+            esac
+        done
+        _handoff_tool journal "$pr" "$delivery" decided "$selected" "$decision_id" "$reason" || return 1
+    else
+        IFS=$'\t' read -r selected decision_id reason <<< "$decision"
+    fi
+
+    _lifecycle_lock "$slug" "$stage" || return 1
+    info="$(_handoff_source "$pr" "$delivery")" || return 1
+    IFS=$'\t' read -r slug stage worker session incarnation stamp parent response <<< "$info"
+    case "$response" in -|HANDED_OFF) ;; *) return 1 ;; esac
+    validation="$(_handoff_tool validate "$pr" "$delivery" "$ledger" "${recovery[@]}")" || return 1
+    [ "$validation" = "$packet"$'\t'"$digest" ] || return 1
+    local intent
+    intent="$(python3 - "$delivery" "$packet" "$digest" "$decision_id" "$incarnation" <<'HANDOFF_INTENT_PY'
+import json, sys
+d, p, h, decision, inc = sys.argv[1:]
+print(json.dumps({"action": "write-handoff-intent", "delivery_id": d, "packet_path": p,
+              "packet_sha256": h, "decision_id": decision, "session_incarnation": inc}))
+HANDOFF_INTENT_PY
+    )" || return 1
+    local intent_result
+    intent_result="$(printf '%s\n' "$intent" | "$FORGE_BROKER_BIN" control --root "$pr" --json)" || {
+        if [[ "$intent_result" = *DELIVERY_EXPIRED* ]]; then
+            _emit_event HANDOFF_EXPIRED "$slug" "stage=$stage delivery_id=$delivery"
+        fi
+        return 1
+    }
+    _handoff_tool journal "$pr" "$delivery" intent-written "$decision_id" || return 1
+    if [ "$response" = "-" ]; then
+    _patch_response_by_ts "$slug" "$stamp" HANDED_OFF || return 1
+    fi
+    _handoff_tool journal "$pr" "$delivery" row-closed "$stamp" || return 1
+    local result
+    result="$(printf '{"action":"handoff-delivery","delivery_id":"%s"}\n' "$delivery" |
+        "$FORGE_BROKER_BIN" control --root "$pr" --json)" || {
+        if [[ "$result" = *DELIVERY_EXPIRED* ]]; then
+            _emit_event HANDOFF_EXPIRED "$slug" "stage=$stage delivery_id=$delivery"
+        fi
+        return 1
+    }
+    _handoff_tool journal "$pr" "$delivery" broker-terminal handed-off || return 1
+    local lock_holder=not-required
+    local capability
+    capability="$(_stage_capability_class "$stage" "$pr")" || return 1
+    case "$capability" in
+        commit|live-qa)
+            _infra_lock_owned_by_me "$slug" "$stage" "$pr" >/dev/null || return 1
+            lock_holder="$session" ;;
+    esac
+    _handoff_tool journal "$pr" "$delivery" lock-kept "$lock_holder" || return 1
+    _lifecycle_unlock
+
+    case "$stage" in
+        coding-author|qa-fix-author|fix-code-author)
+            if ! _handoff_tool journal "$pr" "$delivery" author-materialized >/dev/null 2>&1; then
+                _tree_writer_lock "$pr" || return 1
+                _author "$pr" materialize "$slug" "$stage" "$delivery" HANDOFF || return 1
+                _handoff_tool journal "$pr" "$delivery" author-materialized "$delivery" || return 1
+                _tree_writer_unlock
+            fi ;;
+    esac
+    # Dispatch revalidates the recorded worker and source under its dispatch lock
+    # and corroborates successful existing sends on journal replay.
+    cmd_dispatch --slug "$slug" --stage "$stage" --worker auto --handoff-from "$delivery" --expected-handoff-worker "$selected" --handoff-decision-id "$decision_id" || return 1
+    _handoff_tool journal "$pr" "$delivery" successor-dispatched "$selected" "$decision_id" || return 1
+    _emit_event HANDED_OFF "$slug" "stage=$stage worker=$worker successor=$selected reason=$reason delivery_id=$delivery"
+); }
+
 
 # wait — block until a callback file appears for <slug>/<stage>, or until
 # stall-check classifies the worker as STALLED/PROMPTING/DEAD.
@@ -8103,10 +9023,13 @@ cmd_wait() {
             # the delivery, render a digest, write the status file, or end this wait.
             if [ "$cb_superseded" -eq 0 ]; then
                 if grep -Eq '^delivery_id: [^[:space:]]' "$cb_file"; then
-                    local wait_delivery wait_status wait_terminal wait_sha wait_intent wait_reply wait_code wait_rc=0
+                    local wait_delivery="" wait_status="" wait_terminal wait_sha wait_intent wait_reply wait_code wait_rc=0
                     wait_delivery="$(sed -n 's/^delivery_id:[[:space:]]*//p' "$cb_file" | head -1)"
                     wait_status="$(sed -n 's/^status:[[:space:]]*//p' "$cb_file" | head -1)"
                     case "$wait_status" in DONE) wait_terminal=completed ;; ERROR) wait_terminal=failed ;; *) wait_terminal="" ;; esac
+                    case "$wait_status" in
+                        DONE|ERROR|BLOCKED) _usage_wait_boundary "$project_root" "$slug" "$stage" "$worker_canonical" "$cb_file" "$wait_delivery" || true ;;
+                    esac
                     if [ -n "$wait_terminal" ]; then
                         wait_sha="$(shasum -a 256 "$cb_file" | awk '{print $1}')"
                         wait_intent="$(python3 - "$wait_delivery" "$wait_terminal" "$cb_file" "$wait_sha" <<'PY'
@@ -8124,6 +9047,18 @@ PY
                         fi
                     fi
                 fi
+                [ -n "$wait_status" ] || wait_status=""
+                case "$stage:$wait_status" in
+                    coding-author:DONE|qa-fix-author:DONE|fix-code-author:DONE|coding-author:ERROR|qa-fix-author:ERROR|fix-code-author:ERROR|coding:DONE|qa-fix:DONE|fix-code:DONE|coding:ERROR|qa-fix:ERROR|fix-code:ERROR)
+                        [ -z "$wait_delivery" ] || [ "$wait_rc" -eq 0 ] || {
+                            printf 'STATUS: BLOCKED\nDETAIL: AUTHOR_BROKER_PENDING\n'
+                            return 1
+                        }
+                        [ -z "$wait_delivery" ] || _author_host_finish "$project_root" "$slug" "$stage"                             "$wait_delivery" "$worker_canonical" "$wait_status" "$cb_file" || {
+                            printf 'STATUS: BLOCKED\nSTAGE: %s\nSLUG: %s\nWORKER: %s\nDETAIL: AUTHOR_ACTION_REFUSED\n'                                 "$stage" "$slug" "$worker_canonical"
+                            return 1
+                        } ;;
+                esac
                 _wait_emit_callback "$cb_file" "$slug" "$stage" "$worker_canonical" \
                     "$digest_template" "$project_root"
                 local digest_rc=$?
@@ -8132,6 +9067,12 @@ PY
             fi
         fi
 
+        local handoff_source
+        handoff_source="$(_handoff_tool pending "$project_root" "$slug" "$stage" "$worker_canonical" "$wait_session" "${ID_host_incarnation:-}" 2>/dev/null)" || handoff_source=""
+        if [ -n "$handoff_source" ] && _handoff_tool journal "$project_root" "$handoff_source" packet-ready >/dev/null 2>&1; then
+            printf 'STATUS: HANDOFF\nSTAGE: %s\nSLUG: %s\nWORKER: %s\nDELIVERY: %s\n' "$stage" "$slug" "$worker_canonical" "$handoff_source"
+            return 0
+        fi
         local permission_json="" worker_idx protected_delivery=""
         worker_idx="$(pane_index "$worker_canonical")"
         protected_delivery="$(printf '{"action":"active-delivery","session":"%s","pane":"%s"}\n' "$wait_session" "$worker_idx" |
@@ -9181,7 +10122,7 @@ for cid in sorted(set(graded) - ledger_ids):
         print("constraint-check: NOTE: ignored non-id token '%s' on a verdict line" % cid)
 
 by_id = {str(r.get("id") or "").strip(): r for r in rows if isinstance(r, dict)}
-EXECUTORS = {"coding", "coding-fix", "fix-code", "qa-fix"}
+EXECUTORS = {"coding", "fix-code", "qa-fix", "coding-author", "qa-fix-author", "fix-code-author"}
 for cid, (verdict, line) in sorted(graded.items()):
     r = by_id.get(cid) or {}
     # --- check 4: a user-visible PASS must name entry paths AND an observed result ----
@@ -9917,7 +10858,7 @@ try: import yaml
 except Exception: yaml=None
 root=os.path.realpath(sys.argv[1]); dev=os.path.join(root,'.dev')
 # CALLBACK_SCHEMA_LOCKSTEP bridge-audit known
-known={'slug','stage','status','worker','session','incarnation','origin','callback_id','timestamp','selected_pending_timestamp','message','parked_at','parked_reason','uncommitted','delivery_id','physical_code_root','root_identity','prompt_sha256'}
+known={'slug','stage','status','worker','session','incarnation','origin','callback_id','timestamp','selected_pending_timestamp','message','parked_at','parked_reason','uncommitted','delivery_id','physical_code_root','root_identity','prompt_sha256','usage_generation'}
 # CALLBACK_SCHEMA_LOCKSTEP bridge-audit required
 required={'slug','stage','status','worker','callback_id','timestamp','message'}
 live={}
@@ -10934,11 +11875,13 @@ cmd_emit() {
 # reader of `updated:` is the --json passthrough, where it is informational provenance only.
 cmd_usage() {
     require_identity "usage" host-session || return 1
-    local filter="" refresh=0 as_json=0
+    local filter="" refresh=0 as_json=0 coverage=0 since=""
     while [ $# -gt 0 ]; do
         case "$1" in
             --refresh) refresh=1; shift ;;
             --json)    as_json=1; shift ;;
+            --coverage) coverage=1; shift ;;
+            --since) since="$2"; shift 2 ;;
             --*)       shift ;;
             *)         [ -z "$filter" ] && filter="$1"; shift ;;
         esac
@@ -10956,6 +11899,10 @@ cmd_usage() {
         return 0
     fi
     local usage_file="$project_root/$(_usage_file)"
+    if [ "$coverage" = 1 ]; then
+        python3 "$(dirname "$(_forge_sibling_bin)")/../lib/forge_handoff.py" coverage "$project_root" "$usage_file" "$sess_token" "$since"
+        return $?
+    fi
     local _uw
     if [ "$refresh" = 1 ]; then
         # S10: live-measure the four workers and the orchestrator (pane 0). Panes with an OPEN PENDING are
@@ -12637,6 +13584,8 @@ _FORGE_P_CONSTRAINTS_SHA=""
 # refuse LEGITIMATE dispatches; set-ness cannot substitute either, because the six
 # above are initialised empty right here. A dedicated marker decouples the two.
 _FORGE_LOG_INPROC=""
+_HANDOFF_PACKET_SENDING=0
+_HANDOFF_PARENT=""
 # Side-effect-free capability marker for the local web control center (§4). FIRST — before
 # the routing parse and before any identity or state work: a probe must never create a log
 # dir, take a lock, resolve a session or emit an event. Matched on argv[1] only, so the
@@ -12775,6 +13724,10 @@ case "${1:-help}" in
     status)          shift; cmd_status "$@" ;;
     dispatch)        shift; cmd_dispatch "$@" ;;
     callback)        shift; cmd_callback "$@" ;;
+    author-state)    shift; cmd_author_state "$@" ;;
+    author-checkpoint) shift; cmd_author_checkpoint "$@" ;;
+    author-landing)  shift; cmd_author_landing "$@" ;;
+    author-abort)    shift; cmd_author_abort "$@" ;;
     callback-consume) shift
                       for _cca in "$@"; do
                           case "$_cca" in
@@ -12791,6 +13744,7 @@ case "${1:-help}" in
     supersede-dead)  shift; cmd_supersede_dead "$@" ;;
     infra-lock)      shift; cmd_infra_lock "$@" ;;
     wait)            shift; cmd_wait "$@" ;;
+    handoff)         shift; cmd_handoff "$@" ;;
     digest)          shift; cmd_digest "$@" ;;
     local-render)    shift; cmd_local_render "$@" ;;
     emit)            shift; cmd_emit "$@" ;;

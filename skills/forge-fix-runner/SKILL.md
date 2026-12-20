@@ -116,7 +116,7 @@ schema in step 3), so it is **agent-agnostic** — run it either way:
 - **Dispatched (e.g. to Codex):** pick a scout slug `<svc>-scout-<date>`; write the
   actionable issues (numbers, coded IDs, full bodies from `gh issue view`) to
   `.dev/proposals/<scout-slug>/scout-input.md`; then
-  `~/bin/forge-bridge dispatch --slug <scout-slug> --stage fix-scout --worker codex-a`.
+  `~/bin/forge-bridge dispatch --slug <scout-slug> --stage fix-scout --worker auto`.
   The worker writes `.dev/proposals/<scout-slug>/routing-plan.md`.
 
 Either way the scout reads each issue body + the implicated code and produces **groups**,
@@ -419,47 +419,51 @@ For each bucket, by tier:
 
 **quick** — bounded change; the coder stage is **DISPATCHED to a worker pane**:
 
-> **Quick tier is not orchestrator-local, and it never was.** It dispatches
-> `fix-code` to a worker pane exactly as the full tier does; what makes it
-> "quick" is the number of worker stages (one), never where they run. Nothing in
-> this tier executes in the runner's own pane. The retired wording "inside forge
-> via a single pane" read as orchestrator-local execution, disqualified the quick
-> tier on that basis, and directly caused the documented misroute on #34. Do not
-> reintroduce it.
+Quick fixes have one worker authoring stage. When the route splits, a second
+worker lands the edit through the broker. A collapsed route authors and commits
+in a single `fix-code` delivery.
 
 1. Write `.dev/proposals/<slug>/problem-statement.md` (verbatim covered-issue bodies +
    the scout hypothesis labeled *non-authoritative* + `required_tests` + the per-issue
    verification targets).
 2. Write a **minimal** `.dev/proposals/<slug>/fix-plan.md` (the scout's bounded plan —
    this is the frozen plan the mechanical coder consumes; "quick" still has a plan).
-3. Ask `forge codex-lane --root "$PROJECT_ROOT" --stage fix-code --worker codex-a`
-   for the protected lane decision. In the default `contain` rollout, dispatch
-   the coder stage to `claude-opus` (the reviewed-host lane). Use `codex-a` only
-   when the result explicitly says `lane=codex`; never bypass `LANE_REQUIRED`.
+3. Preview `forge route --decide --root "$PROJECT_ROOT" --slug <slug> --stage fix-code-author --worker auto --pipeline fix-quick`.
+   If the pinned eligible Codex A is busy, wait for at most `FORGE_QUICK_AUTHOR_WAIT_S`
+   (default 600 seconds), then pass `--author-wait-expired` for the recorded fallback.
+   A missing or restricted Codex A takes the plain coding route immediately.
 
-   **`fix-code` is an infra stage (Hard Rule 23) — wrap the dispatch in Shape A.**
-   Its capability class is `commit`, so the bridge REFUSES the dispatch outright
-   (`INFRA_LOCK_REQUIRED`, exit 5) unless this session already holds the lock for
-   this exact `(slug, stage)`. This is not optional:
+   Dispatch `fix-code-author` with `--worker auto --pipeline fix-quick`. Wait on the
+   reported worker and digest `author-report.md`. A workspace author needs no infra
+   lock. For a collapsed route, acquire the `fix-code` lock first and repeat the
+   author request with the same pipeline and timeout flags. Wait and digest the
+   actual `fix-code` stage without dispatching a second landing.
+
+   After a completed author delivery, acquire the `fix-code` lock and dispatch
+   `forge-bridge dispatch --slug <slug> --stage fix-code --worker auto`. Wait on the
+   reported worker and digest `fix-coder-report.md`. Release on DONE or ERROR and
+   keep the lock through PROMPTING, STALLED, TIMEOUT, DEAD, and BLOCKED. On failed
+   dispatch, release the lock held by this session and surface the failure. Verify
+   the protected exact-path commit evidence before continuing.
+
+   **`fix-code` is an infra stage (Hard Rule 23) — the acquire/dispatch/release
+   cycle above is Shape A.** Its capability class is `commit`, so the bridge
+   REFUSES the dispatch outright (`INFRA_LOCK_REQUIRED`, exit 5) unless this
+   session already holds the lock for this exact `(slug, stage)`:
 
    ```bash
    ~/bin/forge-bridge infra-lock acquire --slug <slug> --stage fix-code
-   ~/bin/forge-bridge dispatch --slug <slug> --stage fix-code --worker <W>
+   ~/bin/forge-bridge dispatch --slug <slug> --stage fix-code --worker auto
    #   dispatch FAILS -> infra-lock release --slug <slug> --stage fix-code ; surface ; STOP
    # wait loop: DONE|ERROR -> release. HOLD through PROMPTING/STALLED/TIMEOUT/DEAD/BLOCKED.
    ~/bin/forge-bridge infra-lock release --slug <slug> --stage fix-code
    ```
 
-   Under fan-out a `WAIT reason=held-by-live-session` here is **expected** — a
-   sibling session is on the shared stack. Wait it out. A `TIMEOUT` is a conflict
-   with work being done, so surface it (see **Surfacing**). Never
-   `release --force` another session's lock.
+   `--worker auto` resolves only to the reviewed-host lane or the pinned Codex A
+   seat per the route decision in step 3; it must never bypass `LANE_REQUIRED` —
+   the bridge's dispatch guard enforces that independently of this prose, and a
+   `WAIT reason=held-by-live-session` here under fan-out is expected, not an error.
 
-   Full tier inherits the same protection through the orchestrator, which locks
-   `fix-code` / `fix-qa` / `fix-qa-retry` per Hard Rule 23.
-
-   The selected worker writes `fix-coder-report.md` + test evidence on branch
-   `fix/<slug>` and requests its exact-path commit through the broker.
 4. **Escalation backstop:** if the worker reports it needs more than the planned files,
    can't form the minimal plan, or the cause is uncertain, it stops without fixing —
    remove `in-progress`, re-route the group to **full**, note why in the artifact and

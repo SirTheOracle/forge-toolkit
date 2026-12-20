@@ -176,6 +176,7 @@ class Templates(Base):
                          ["proposal", "review", "incorporate", "implementation", "impl-review", "coding", "qa",
                           "verify", "pr"])
         self.assertEqual(fi.template_for_stage("coding-fix"), ("build", 6))
+        self.assertFalse((ROOT / "prompts/coding-fix.txt").exists())
         self.assertEqual(fi.template_for_stage("fix-reproduce"), ("fix", 0))
         self.assertEqual(fi.template_for_stage("fix-scout"), (None, None))   # registered, needs nothing
 

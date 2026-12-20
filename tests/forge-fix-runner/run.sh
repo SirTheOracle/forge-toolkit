@@ -139,7 +139,7 @@ PY
 # and --check-drift reports green again.
 #
 # THREE DIRECTIONS, and deliberately NOT a fourth against
-# config/codex-forge-runtime.json: `proposal`, `proposal-lite`, `coding-fix` and
+# config/codex-forge-runtime.json: `proposal` and
 # `qa-live-retry` are in STAGE_SKILL and absent from stage_capabilities, so a fourth
 # direction would fail immediately on PRE-EXISTING, UNDIAGNOSED state.
 python3 - "$ROOT" <<'PY' && ok "T-SKILL-INVENTORY every stage's skill ships, and the declared inventory is complete in both directions" || bad "T-SKILL-INVENTORY (see above)"
@@ -148,6 +148,9 @@ root = pathlib.Path(sys.argv[1])
 errs = []
 
 watch = (root / "bin/forge-watch").read_text()
+if any((root / base / 'coding-fix.txt').exists() for base in ('prompts', 'digests')):
+    errs.append('coding-fix remains installed as a stage')
+
 m = re.search(r'^STAGE_SKILL = \{(.*?)^\}', watch, re.S | re.M)
 if not m:
     errs.append("bin/forge-watch: STAGE_SKILL map not found")

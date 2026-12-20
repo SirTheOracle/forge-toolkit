@@ -19,7 +19,10 @@
 #   forge asks [list [--session S] [--json]|show ID|close ID --note TEXT [--owner-turn CID|--dispatch DID]|dismiss ID --reason TEXT|reconcile] [--root PATH]
 #   forge doctor [--mode claude-only|claude+codex]
 #   forge preflight [--root PATH] [--allow-api-billing]
-#   forge route --stage STAGE [--root PATH --slug SLUG] [--worker WORKER]
+#   forge route --stage STAGE [--decide] [--session S --root PATH --slug SLUG] [--worker WORKER]
+#   forge route --table
+#   forge route replay --log FILE --events FILE [--root PATH]
+#   forge route calibrate --report [--root PATH]
 #   forge register <root> [--force]
 #   forge worktree ensure --session S [--from DIR] [--print-path]
 #                  [--allow-dirty-base] [--dry-run]
@@ -4102,6 +4105,10 @@ cmd_route() {
     local toolkit session="" workers worker
     local -a args=()
     toolkit="$(_toolkit_root)"
+    case "${1:-}" in
+        --table) shift; python3 "$toolkit/lib/forge_assets.py" table "$@"; return ;;
+        replay|calibrate) python3 "$toolkit/lib/forge_assets.py" "$@"; return ;;
+    esac
     while [ $# -gt 0 ]; do
         case "$1" in
             --session) [ $# -ge 2 ] && [ -n "$2" ] || die "route: --session requires a value"; session="$2"; shift 2 ;;
@@ -4117,7 +4124,10 @@ cmd_route() {
     for worker in claude-opus claude-sonnet codex-a codex-b; do
         case ",$workers," in *",$worker,"*) ;; *) args+=(--absent "$worker") ;; esac
     done
-    python3 "$toolkit/lib/forge_assets.py" select ${args[@]+"${args[@]}"}
+    if [ -n "$session" ]; then
+        args+=(--session "$session")
+    fi
+    FORGE_TMUX_BIN="$FORGE_TMUX_BIN" python3 "$toolkit/lib/forge_assets.py" select ${args[@]+"${args[@]}"}
 }
 
 cmd_seat_absent() {

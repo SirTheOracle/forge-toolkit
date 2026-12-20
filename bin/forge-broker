@@ -559,6 +559,8 @@ def process(root_raw: str, request_path: Path, *, trusted_host: bool = False) ->
             return result
         delivery = active_delivery(protected, str(req.get("delivery_id")))
         validate_request(req, delivery, root, root_id)
+        if (protected / "handoffs" / f"{delivery['delivery_id']}.json").is_file():
+            raise Refusal("HANDOFF_IN_PROGRESS", delivery["delivery_id"])
         if req.get("operation") == "commit":
             detail = commit(root, git_dir, protected, transactions, req, delivery)
         elif req.get("operation") == "publish-pr-review":
@@ -568,6 +570,8 @@ def process(root_raw: str, request_path: Path, *, trusted_host: bool = False) ->
         result = {"schema": RESULT_SCHEMA, "operation_id": opid, "status": "ok",
                   "delivery_id": req["delivery_id"], "finished_at": utc(), "detail": detail}
     except Refusal as exc:
+        if exc.code == "HANDOFF_IN_PROGRESS":
+            raise  # A refusal to start an operation is not a source result.
         result = {"schema": RESULT_SCHEMA, "operation_id": opid, "status": "error",
                   "delivery_id": req.get("delivery_id"), "finished_at": utc(),
                   "code": exc.code, "detail": exc.detail}
@@ -793,6 +797,10 @@ def derive_lane(stage: str, worker: str, rollout: str) -> tuple[str, str]:
     allowed = (cfg["contain_codex_capabilities"] if rollout in {"audit", "contain", "broker-shadow"}
                else cfg["enforce_codex_capabilities"] if rollout == "enforce"
                else cfg["publish_codex_capabilities"])
+    if cap in cfg.get("always_reviewed_host_capabilities", ()):
+        return cap, "reviewed-host"
+    if cap not in cfg["contain_codex_capabilities"] and not cfg["codex"].get("private_codex_home_default"):
+        return cap, "reviewed-host"
     return cap, ("codex" if cap in allowed else "reviewed-host")
 
 
@@ -850,10 +858,84 @@ def inspect_live_codex(root: Path, protected: Path, request: dict) -> dict:
     return manifest
 
 
+def read_protected_module(toolkit: Path, name: str):
+    path = toolkit / "lib" / (name + ".py")
+    if not path.is_file() or path.resolve() != path:
+        raise Refusal("ROUTING_POLICY_MISSING", path.name)
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise Refusal("ROUTING_POLICY_MISSING", path.name)
+    # Protected packages are read-only. Loading source directly avoids a bytecode write.
+    module = importlib.util.module_from_spec(spec)
+    exec(compile(path.read_bytes(), str(path), "exec"), module.__dict__)
+    return module
+
+
+def broker_routing_roster(session: str, workers: tuple[str, ...]) -> tuple[str, ...]:
+    # This is the existing forge_panes.roster observation on the broker's bound
+    # tmux server. A request can neither substitute a roster nor select a socket.
+    target = session if re.fullmatch(r"\$[0-9]+", session) else "=" + session
+    try:
+        result = subprocess.run(tmux_argv("show-environment", "-t", target, "FORGE_WORKERS"),
+                                text=True, capture_output=True, timeout=4,
+                                env={"PATH": "/usr/bin:/bin:/opt/homebrew/bin"})
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise Refusal("ROSTER_INVALID", session) from exc
+    value = result.stdout.rstrip("\n")
+    if ((result.returncode == 0 and value == "-FORGE_WORKERS")
+            or (result.returncode == 1 and not value
+                and result.stderr.strip() == "unknown variable: FORGE_WORKERS")):
+        return workers
+    if result.returncode == 0 and value.startswith("FORGE_WORKERS="):
+        roster = tuple(value.removeprefix("FORGE_WORKERS=").split(","))
+        if set(roster) <= set(workers) and len(set(roster)) == len(roster):
+            return roster
+    raise Refusal("ROSTER_INVALID", session)
+
+
+ROUTING_REFUSALS = {
+    "reasoning-tier": "ROUTE_TIER_DENIED", "worker-skill-unsupported": "PROVIDER_UNSUPPORTED",
+    "provider-order": "PROVIDER_ORDER_DENIED", "reviewed-host-required": "LANE_REQUIRED",
+    "latest-qa-worker": "LATEST_QA_WORKER",
+}
+
+
+def broker_routing_admission(root: Path, session: str, stage: str, worker: str,
+                             slug: str, rollout: str, automatic: bool):
+    toolkit = Path(__file__).resolve().parent.parent
+    policy_path = toolkit / "config/forge-routing.json"
+    if not policy_path.exists():
+        return  # Registration against a pre-routing package remains usable.
+    policy = load_json(policy_path)
+    if stage not in policy["stages"]:
+        return
+    logic = read_protected_module(toolkit, "forge_routing")
+    assets = load_json(toolkit / "config/orchestrator-assets.json")
+    history = {}
+    if stage == "verify":
+        try:
+            history["latest_qa"] = read_protected_module(toolkit, "forge_assets").latest_qa(root, slug)
+        except (OSError, ValueError) as exc:
+            raise Refusal("QA_HISTORY_INVALID", str(exc)) from exc
+    workers = tuple(candidate for tier in policy["tiers"].values() for candidate in tier)
+    roster = broker_routing_roster(session, workers)
+    if worker not in workers:
+        raise Refusal("ROUTE_TIER_DENIED", f"{stage}:{worker}")
+    if worker not in roster:
+        raise Refusal("WORKER_ABSENT", f"{stage}:{worker}")
+    restricted, _ = logic.structural(
+        stage, policy=policy, runtime=runtime_policy(), assets=assets, rollout=rollout,
+        roster=roster, mode="auto" if automatic else "explicit", history=history)
+    if worker in restricted:
+        reason = restricted[worker]
+        raise Refusal(ROUTING_REFUSALS[reason], f"{stage}:{worker}:{reason}")
+
+
 def register_delivery(root: Path, git_dir: Path, common: Path, root_id: str,
                       protected: Path, request: dict, mode: str) -> dict:
     allowed = {"slug", "stage", "worker", "requested_worker", "route_reason",
-               "session", "pane", "prompt_file", "prompt_sha256", "github_repo", "pr_number"}
+               "session", "pane", "prompt_file", "prompt_sha256", "github_repo", "pr_number",
+               "decision_id", "policy_sha256"}
     supplied = set(request) - {"action", "control_token"}
     if supplied - allowed:
         raise Refusal("CONTROL_FIELDS_DENIED", ",".join(sorted(supplied - allowed)))
@@ -886,6 +968,8 @@ def register_delivery(root: Path, git_dir: Path, common: Path, root_id: str,
     if pane_root != root:
         raise Refusal("PANE_ROOT_MISMATCH", str(pane_root))
     stage, worker = str(request.get("stage", "")), str(request.get("worker", ""))
+    broker_routing_admission(root, session, stage, worker, str(request.get("slug", "")), mode,
+                             request.get("requested_worker") == "auto")
     capability, lane = derive_lane(stage, worker, mode)
     if worker.startswith("codex") and lane != "codex":
         raise Refusal("LANE_REQUIRED", f"{stage}:{capability}:reviewed-host")
@@ -914,6 +998,7 @@ def register_delivery(root: Path, git_dir: Path, common: Path, root_id: str,
                 "session_incarnation": incarnation, "pane_index": int(pane), "worker": worker,
                 "requested_worker": str(request.get("requested_worker", worker)),
                 "route_reason": str(request.get("route_reason", "direct")),
+                **{key: str(request[key]) for key in ("decision_id", "policy_sha256") if key in request},
                 "physical_code_root": str(root), "git_dir": str(git_dir), "git_common_dir": str(common),
                 "root_identity": root_id, "stage": stage, "capability_class": capability,
                 "lane": lane, "prompt_sha256": prompt_digest, "expected_head": head,
@@ -1158,6 +1243,93 @@ def reconcile_delivery(root: Path, git_dir: Path, common: Path, root_id: str,
     return result
 
 
+def handoff_packet_bytes(root: Path, slug: str, delivery_id: str, raw_path: object) -> bytes:
+    if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9._-]*", slug):
+        raise Refusal("HANDOFF_PACKET_INVALID", slug)
+    components = (".dev", "proposals", slug, "handoff")
+    name = f"{delivery_id}.yml"
+    if raw_path != str(root.joinpath(*components, name)):
+        raise Refusal("HANDOFF_PACKET_INVALID", delivery_id)
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for component in components:
+            child = os.open(component, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        child = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+        os.close(fd)
+        fd = child
+        meta = os.fstat(fd)
+        if not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1 or meta.st_size > LIFECYCLE_MAX_BYTES:
+            raise Refusal("HANDOFF_PACKET_INVALID", delivery_id)
+        with os.fdopen(os.dup(fd), "rb") as packet:
+            data = packet.read(LIFECYCLE_MAX_BYTES + 1)
+    except OSError as exc:
+        raise Refusal("HANDOFF_PACKET_INVALID", delivery_id) from exc
+    finally:
+        os.close(fd)
+    if len(data) > LIFECYCLE_MAX_BYTES:
+        raise Refusal("HANDOFF_PACKET_INVALID", delivery_id)
+    return data
+
+
+def handoff_control(root: Path, root_id: str, protected: Path, request: dict) -> dict:
+    write_intent = request["action"] == "write-handoff-intent"
+    fields = {"packet_path", "packet_sha256", "decision_id", "session_incarnation"}
+    allowed = {"action", "delivery_id"} | (fields if write_intent else set())
+    if set(request) != allowed:
+        raise Refusal("CONTROL_FIELDS_DENIED", "handoff control fields")
+    delivery_id = str(request["delivery_id"])
+    if not re.fullmatch(r"delivery-[0-9a-f]{32}", delivery_id):
+        raise Refusal("DELIVERY_ID_INVALID", delivery_id)
+    delivery = load_json(protected / "deliveries" / f"{delivery_id}.json")
+    if delivery.get("physical_code_root") != str(root) or delivery.get("root_identity") != root_id:
+        raise Refusal("LIFECYCLE_ROOT_MISMATCH", delivery_id)
+    state = delivery.get("state")
+    if state not in {"open", "handed-off"}:
+        raise Refusal("DELIVERY_CLOSED", delivery_id)
+    intent_path = protected / "handoffs" / f"{delivery_id}.json"
+    if state == "open":
+        active_delivery(protected, delivery_id)
+        active = protected / "active" / f"{delivery['session']}.p{delivery['pane_index']}.json"
+        if not active.exists() or load_json(active).get("delivery_id") != delivery_id:
+            raise Refusal("LIFECYCLE_NOT_ACTIVE_OWNER", delivery_id)
+        try:
+            delivery_results(protected, delivery_id)
+        except Refusal as exc:
+            if exc.code != "DELIVERY_RESULT_CARDINALITY":
+                raise
+        else:
+            raise Refusal("HANDOFF_RESULT_EXISTS", delivery_id)
+    stored = load_json(intent_path) if intent_path.is_file() else None
+    if write_intent:
+        intent = dict({key: request[key] for key in fields}, delivery_id=delivery_id)
+        if stored is not None and stored != intent:
+            raise Refusal("HANDOFF_INTENT_MISMATCH", delivery_id)
+    elif stored is None:
+        raise Refusal("HANDOFF_INTENT_MISSING", delivery_id)
+    else:
+        intent = stored
+    if (intent.get("delivery_id") != delivery_id
+            or intent.get("session_incarnation") != delivery.get("session_incarnation")
+            or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", str(intent.get("decision_id", "")))):
+        raise Refusal("HANDOFF_INTENT_INVALID", delivery_id)
+    digest = str(intent.get("packet_sha256", ""))
+    if not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise Refusal("HANDOFF_INTENT_INVALID", delivery_id)
+    if state == "open":
+        packet = handoff_packet_bytes(root, str(delivery.get("slug", "")), delivery_id, intent.get("packet_path"))
+        if not secrets.compare_digest(sha(packet), digest):
+            raise Refusal("HANDOFF_PACKET_CHANGED", delivery_id)
+    elif stored is None:
+        raise Refusal("HANDOFF_INTENT_MISSING", delivery_id)
+    if write_intent:
+        if stored is None:
+            atomic_json(intent_path, intent)
+        return intent
+    return transition_delivery(root, protected, delivery, "handed-off")
+
+
 def handle_control(root: Path, git_dir: Path, common: Path, root_id: str,
                    protected: Path, request: dict, mode: str, token: str) -> dict:
     global STOP
@@ -1193,6 +1365,12 @@ def handle_control(root: Path, git_dir: Path, common: Path, root_id: str,
         if STARTUP_RUNTIME is not None:
             verify_runtime_files(STARTUP_RUNTIME)
         return register_delivery(root, git_dir, common, root_id, protected, request, mode)
+    if action == "open-commit-deliveries":
+        if set(request) != {"action"}:
+            raise Refusal("CONTROL_FIELDS_DENIED", "open-commit-deliveries takes no caller identity")
+        deliveries = (load_json(path) for path in sorted((protected / "active").glob("*.json")))
+        return [row["delivery_id"] for row in deliveries
+                if row.get("state") == "open" and row.get("capability_class") == "commit"]
     if action == "attest-launch":
         return inspect_live_codex(root, protected, request)
     if action == "reap-delivery":
@@ -1225,6 +1403,8 @@ def handle_control(root: Path, git_dir: Path, common: Path, root_id: str,
                      "operator_command": str(request.get("operator_command", "forge codex-broker reap")),
                      "at": utc()})
         return result
+    if action in {"write-handoff-intent", "handoff-delivery"}:
+        return handoff_control(root, root_id, protected, request)
     if action == "terminalize-delivery":
         # Permissive by design for operator reap, supersede, and cancellation.
         # Do not unify with strict worker-evidenced reconcile-delivery.

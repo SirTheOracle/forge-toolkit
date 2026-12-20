@@ -620,7 +620,9 @@ def _evaluate(step: dict, later_attempted: bool, rows: list[_Row], attempts: lis
         elif step.get("done_markers"):
             held = terminal.stage in (step.get("stages") or []) and terminal.done \
                 and _marker(_message(terminal.response or ""), step["done_markers"])
-        elif step.get("rework"):
+        elif terminal.stage in {"coding-author", "qa-fix-author", "fix-code-author"}:
+            held = False
+        elif step.get("rework") and step["id"] not in {"coding", "fix"}:
             # Plan-conflict resolution (impl-B §Plan conflicts 1): the terminal attempt may be any
             # member of the group (qa-retry, impl-revise), as the real-log test requires.
             held = (terminal.done and later_attempted) or confirmed_ok

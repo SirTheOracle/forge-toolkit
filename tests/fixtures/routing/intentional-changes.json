@@ -1,0 +1,22 @@
+{
+  "empty-workload": {
+    "fix-investigate-solo/full": ["selected", "codex-a"],
+    "fix-plan-review/codex-a-only": ["selected", "codex-a"],
+    "fix-plan-review/full": ["selected", "codex-a"],
+    "fix-plan-solo/full": ["selected", "codex-a"],
+    "fix-scout/full": ["selected", "codex-a"],
+    "impl-review/full": ["selected", "codex-a"],
+    "incorporate/full": ["selected", "codex-a"],
+    "proposal-lite/claude-only": ["selected", "claude-opus"],
+    "proposal-lite/codex-a-only": ["selected", "codex-a"],
+    "proposal-lite/codex-b-only": ["wait", null],
+    "proposal-lite/full": ["selected", "codex-a"]
+  },
+  "new-stages": ["coding-author", "qa-fix-author", "fix-code-author"],
+  "retired": ["coding-fix"],
+  "named-admission-changes": [
+    "fix-plan/codex-a", "fix-investigate/codex-a",
+    "fix-plan-revise/codex-a", "fix-reproduce/codex-a"
+  ],
+  "automatic-review": "Choose the opposite proposal provider when a peer survives."
+}
