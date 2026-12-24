@@ -124,18 +124,33 @@ describe("Question tray", () => {
 });
 
 describe("Delivery outcome", () => {
-  it("folds a duplicate confirmed delivery with its technical record intact", () => {
-    render(pane(makeDetail("a"), undefined, { outcome: {
-      action: "message", requestId: "rid", receipt: makeReceipt({ duplicate: true, stdout: "dispatch record" }),
+  it("folds routine dispatch stderr into a footer and shows the full technical record on one click", () => {
+    const stderr = "dispatch_id=cc-20261222T181207Z-8daf44 mode=pointer";
+    const summaryText = "Delivered to pane 0 (cleanup=not-applicable).";
+    const { container } = render(pane(makeDetail("a"), undefined, { outcome: {
+      action: "message", requestId: "rid", receipt: makeReceipt({
+        stdout: "dispatch record", stderr, summary: summaryText,
+        components: { ...makeReceipt().components, cleanup: "not-applicable" },
+      }),
     } }));
     const summary = screen.getByText("Message delivered");
+    expect(summary.closest(".composer-dock")).toBeInTheDocument();
     expect(summary).toBeVisible();
-    expect(summary).toHaveTextContent("duplicate request");
-    expect(screen.getByText("Delivered to pane 0.")).not.toBeVisible();
+    expect(container.querySelector(".composer-dock > .dock-outcome")).toBeNull();
+    expect(screen.getByText(summaryText)).not.toBeVisible();
     fireEvent.click(summary);
-    expect(screen.getByText("Delivered to pane 0.")).toBeVisible();
-    fireEvent.click(screen.getByText("Technical record"));
+    expect(screen.getByText(summaryText)).toBeVisible();
+    expect(screen.getByText("Technical record")).toBeVisible();
     expect(screen.getByText("dispatch record")).toBeVisible();
+    expect(screen.getByText(stderr)).toBeVisible();
+  });
+
+  it("keeps a duplicate confirmed delivery on the full card", () => {
+    render(pane(makeDetail("a"), undefined, { outcome: {
+      action: "message", requestId: "rid", receipt: makeReceipt({ duplicate: true }),
+    } }));
+    expect(screen.queryByText("Message delivered")).toBeNull();
+    expect(screen.getByRole("heading", { name: /Message: delivered.*duplicate request/ })).toBeVisible();
   });
 
   it.each([

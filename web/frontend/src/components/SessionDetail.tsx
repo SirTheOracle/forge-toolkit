@@ -339,10 +339,8 @@ export default function SessionDetail(props: Props) {
           onDismissNotice={reply.dismiss} inputRef={input} workerTrayVisible={!open}
           delivery={compactLabel && outcome?.receipt && (
             <details className="delivery-outcome" key={outcome.requestId}>
-              <summary><Icon name="circle-check" />{compactLabel}
-                {outcome.receipt.duplicate && <span> · duplicate request</span>}
-              </summary>
-              <div className="dock-outcome"><Receipt receipt={outcome.receipt} /></div>
+              <summary><Icon name="circle-check" />{compactLabel}</summary>
+              <div className="dock-outcome"><Receipt receipt={outcome.receipt} showTechnical /></div>
             </details>
           )} />
       </footer>
