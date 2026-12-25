@@ -416,6 +416,51 @@ svg.lucide.fi-project-icon { color: var(--project, var(--muted)); }
 .interim > summary::before { content: "› "; }
 .interim[open] > summary::before { content: "⌄ "; }
 .interim-body { margin-top: 8px; color: var(--text); font-size: var(--fs-14); line-height: 1.5; overflow-wrap: anywhere; }
+.message-orchestrator .message-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0 6px; }
+.message-orchestrator .message-head .speaker { font-size: var(--fs-13); }
+.message-orchestrator .message-meta::before { content: none; }
+.message-info { display: inline-flex; align-items: center; vertical-align: middle;
+  margin-inline-start: 2px; padding: 0; border: 0; background: none; color: var(--muted); }
+.message-info svg.lucide { width: 13px; height: 13px; }
+.message-info-note { display: block; flex-basis: 100%; margin-top: 2px; color: var(--muted); }
+
+.work-log { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.work-log-live-head { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: var(--fs-13); }
+.work-log-live-head strong { color: var(--text); font-weight: 620; }
+.work-log-pulse { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--accent);
+  animation: work-log-pulse 1.8s ease-out infinite; }
+@keyframes work-log-pulse {
+  from { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 40%, transparent); }
+  70%, to { box-shadow: 0 0 0 7px transparent; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .work-log-pulse { animation: none; }
+}
+.work-log-preview, .work-log-timeline { list-style: none; margin: 0; padding: 0; }
+.work-log-preview { display: flex; flex-direction: column; gap: 8px; margin-inline-start: 3px;
+  border-inline-start: 2px solid var(--accentLine); padding-inline-start: 15px;
+  color: var(--muted); font-size: var(--fs-13); line-height: 1.45; }
+.work-log-preview > li:last-child { color: var(--text); font-size: var(--fs-15); line-height: 1.55; }
+.work-log-show-all { align-self: flex-start; margin-inline-start: 20px; min-height: 32px; padding: 6px 0;
+  border: 0; background: none; color: var(--accent); font-size: var(--fs-13); }
+.work-log-toggle { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 40px;
+  padding: 8px 12px; border: 1px solid var(--line); border-radius: var(--r-8); background: var(--railBg);
+  color: var(--muted); font-size: var(--fs-13); text-align: start; }
+.work-log-toggle > span { flex: 1; min-width: 0; }
+.work-log-toggle strong { color: var(--text); font-weight: 600; }
+.work-log-check { color: var(--green); }
+.work-log-toggle[aria-expanded="true"] .work-log-chevron { transform: rotate(180deg); }
+.work-log-toggle + .work-log-timeline { margin-top: 4px; }
+.work-log-timeline > li { display: grid; grid-template-columns: 40px 14px minmax(0, 1fr); gap: 0 8px;
+  font-size: var(--fs-13); line-height: 1.45; }
+.work-log-timeline .message-time { padding-block: 3px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.work-log-track { display: flex; flex-direction: column; align-items: center; }
+.work-log-track::before { content: ""; width: 7px; height: 7px; margin-top: 8px; border-radius: 50%;
+  flex: none; background: var(--accentLine); }
+.work-log-track::after { content: ""; flex: 1; width: 1px; background: var(--line); }
+.work-log-timeline > li:last-child .work-log-track::after { display: none; }
+.work-log-step { padding: 3px 0 9px; color: var(--text); }
+.conversation .work-log .rich-heading { font-size: inherit; }
 .conversation-freshness { margin: -4px 0 0; color: var(--muted); font-size: var(--fs-12); }
 .open-meta { margin: 0; font-size: var(--fs-12); font-weight: 600; color: var(--warn); }
 .open-items { display: flex; flex-direction: column; gap: 16px; }

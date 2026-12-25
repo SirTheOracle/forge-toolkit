@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactElement } from "react";
@@ -667,7 +667,16 @@ describe("TranscriptPanel", () => {
     expect(await screen.findByText(/Clipped to 64 KiB/)).toBeInTheDocument();
     expect(screen.getByText(/Only a short snippet/)).toBeInTheDocument();
     expect(screen.getByText(/Message text unavailable/)).toBeInTheDocument();
-    expect(screen.getByText(/Could not be paired/)).toBeInTheDocument();
+    const note = "Could not be paired with a specific message; shown where it was recorded.";
+    const info = screen.getByRole("button", { name: note });
+    expect(info).toHaveAttribute("title", note);
+    expect(info).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByText(note)).not.toBeVisible();
+    info.focus();
+    expect(info).toHaveFocus();
+    fireEvent.click(info);
+    expect(info).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText(note)).toBeVisible();
   });
 
   it("loads earlier pages, keeps order, and resets on cursor_invalid", async () => {
@@ -726,35 +735,200 @@ describe("Live activity and interim messages", () => {
     }
   });
 
-  it("uses one transcript row per collapsed interim and expands to the full text", async () => {
-    vi.mocked(api.getTranscript).mockResolvedValue(pageOf([
-      msg("i", "orchestrator", "First line\n\nFull second paragraph", { kind: "interim", turn_state: "working" }),
-      msg("f", "orchestrator", "Final result"),
-    ]));
-    wrap(<TranscriptPanel detail={detail()} />);
-    const summary = await screen.findByText("First line", { selector: "summary" });
-    const details = summary.closest("details")!;
-    expect(details).not.toHaveAttribute("open");
-    expect(screen.getAllByRole("listitem")).toHaveLength(2);
-    expect(details.querySelector(".bubble")).toBeNull();
-    expect(screen.getByText("Final result").closest(".bubble")).not.toBeNull();
-    fireEvent.click(summary);
-    expect(details).toHaveAttribute("open");
-    expect(screen.getByText("Full second paragraph")).toBeVisible();
+  const stamp = (minute: number) => `2026-09-14T10:${String(minute).padStart(2, "0")}:00Z`;
+  const step = (n: number, over: Partial<TranscriptMessage> = {}) => msg(
+    `step-${String(n).padStart(2, "0")}`, "orchestrator", `Update ${n}\n\nFull body for update ${n}`,
+    { kind: "interim", occurred_at: stamp(n - 1), ...over },
+  );
+
+  it.each([1, 3, 11])("groups %i consecutive steps above the reply", async (count) => {
+    const steps = Array.from({ length: count }, (_, n) => step(n + 1));
+    const reply = msg("z", "orchestrator", "Final result", { occurred_at: stamp(14) });
+    vi.mocked(api.getTranscript).mockResolvedValue(pageOf([...steps.reverse(), reply]));
+    const { container } = wrap(<TranscriptPanel detail={detail({ generated_at: stamp(15) })} />);
+    const label = `Worked for 14 min · ${count} ${count === 1 ? "step" : "steps"}`;
+    const disclosure = await screen.findByRole("button", { name: label });
+    const [log, answer] = container.querySelectorAll(".transcript-list > li");
+    expect(container.querySelectorAll(".transcript-list > li")).toHaveLength(2);
+    expect(log).toHaveAttribute("data-thread-anchor");
+    expect(answer).toHaveTextContent("Final result");
+    expect(disclosure).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("Full body for update 1")).toBeNull();
+    fireEvent.click(disclosure);
+    expect(disclosure).toHaveAttribute("aria-expanded", "true");
+    const timeline = document.getElementById(disclosure.getAttribute("aria-controls")!)!;
+    expect(within(timeline).getAllByRole("listitem")).toHaveLength(count);
+    expect(within(timeline).getAllByRole("listitem")[0]).toHaveTextContent("Full body for update 1");
+    expect(within(timeline).getAllByRole("listitem")[count - 1]).toHaveTextContent(`Full body for update ${count}`);
+    expect(timeline.querySelector("time")).toHaveAttribute("title", stamp(0));
+    fireEvent.click(disclosure);
+    expect(disclosure).toHaveAttribute("aria-expanded", "false");
+    expect(timeline).not.toBeVisible();
   });
 
-  it("keeps an opened preview row open when the persisted item replaces it", async () => {
-    const preview = msg("t:c:m:k", "orchestrator", "Preview body", { kind: "interim", turn_state: "working" });
-    vi.mocked(api.getTranscript).mockResolvedValueOnce(pageOf([preview]));
+  it("keeps owner and sender rows in order and groups only orchestrator interims", async () => {
+    vi.mocked(api.getTranscript).mockResolvedValue(pageOf([
+      step(1),
+      msg("owner", "owner", "Owner interruption", { sort_key: "step-01a", delivery: "accepted" }),
+      step(2),
+      msg("sender", "sender", "Sender interim", { sort_key: "step-02a", kind: "interim" }),
+    ]));
+    const { container } = wrap(<TranscriptPanel detail={detail()} />);
+    await screen.findByText("Owner interruption");
+    const rows = Array.from(container.querySelectorAll(".transcript-list > li"));
+    expect(rows.map((row) => row.classList[0])).toEqual(["work-log", "message", "work-log", "message"]);
+    expect(rows[3]!.querySelector("details.interim summary")).toHaveTextContent("Sender interim");
+    fireEvent.click(within(rows[0] as HTMLElement).getByRole("button"));
+    expect(within(rows[2] as HTMLElement).getByRole("button")).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("keeps a matched question on its grouped row while the log is collapsed", async () => {
+    const question: AwaitingOwner = { ...terminal(), kind: "message", question: "Which branch should I use?" };
+    vi.mocked(api.getTranscript).mockResolvedValue(pageOf([
+      step(1, { text: "Preparing the follow-up. Which branch should I use?" }),
+    ]));
+    const { container } = wrap(<TranscriptPanel detail={detail({ orchestrator: orch({ awaiting_owner: [question] }) })} />);
+    const disclosure = await screen.findByRole("button", { name: "Worked for 0s · 1 step" });
+    expect(disclosure).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByText("Orchestrator is asking").closest(".work-log")).toHaveClass("asking");
+    expect(container.querySelector(".open-item.asking")).toBeNull();
+  });
+
+  it("keeps a known finished tail collapsed during a later hook-observed turn", async () => {
+    vi.mocked(api.getTranscript).mockResolvedValue(pageOf([step(1)]));
+    const active = orch({
+      state: "working", live: { ...orch().summary.live, kind: "model", observed_by: "hook" },
+    });
+    const { container } = wrap(<TranscriptPanel detail={detail({ orchestrator: active })} />);
+    expect(await screen.findByRole("button", { name: "Worked for 0s · 1 step" })).toBeVisible();
+    expect(container.querySelector(".thinking-row")).toBeVisible();
+    expect(screen.queryByText("Orchestrator is working")).toBeNull();
+  });
+
+  it("does not use a different turn's adjacent reply as the duration endpoint", async () => {
+    vi.mocked(api.getTranscript).mockResolvedValue(pageOf([
+      step(1, { turn_id: "first-turn" }),
+      step(2, { turn_id: "first-turn" }),
+      msg("z", "orchestrator", "Different turn", { turn_id: "second-turn", occurred_at: stamp(14) }),
+    ]));
+    wrap(<TranscriptPanel detail={detail()} />);
+    expect(await screen.findByRole("button", { name: "Worked for 1 min · 2 steps" })).toBeVisible();
+  });
+
+  it.each(["idle", "unknown"] as const)("closes a cached working tail on newer records-backed %s without refetching", async (state) => {
+    const original = step(1, { turn_state: "working" });
+    vi.mocked(api.getTranscript).mockResolvedValueOnce(pageOf([original]));
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const ui = render(<QueryClientProvider client={client}><TranscriptPanel detail={detail()} /></QueryClientProvider>);
-    fireEvent.click(await screen.findByText("Preview body", { selector: "summary" }));
-    expect(screen.getByText("Preview body", { selector: "summary" }).closest("details")).toHaveAttribute("open");
-    vi.mocked(api.getTranscript).mockResolvedValueOnce(pageOf([{ ...preview, text: "Persisted body" }], { transcript_revision: "r2" }));
-    ui.rerender(<QueryClientProvider client={client}><TranscriptPanel detail={detail({ orchestrator: orch({}, { transcript_revision: "r2" }) })} /></QueryClientProvider>);
-    expect(await screen.findByText("Persisted body", { selector: "summary" })).toBeVisible();
-    expect(screen.getByText("Persisted body", { selector: "summary" }).closest("details")).toHaveAttribute("open");
-    expect(screen.getAllByRole("listitem")).toHaveLength(1);
+    const panel = (view: OrchestratorView) => (
+      <QueryClientProvider client={client}>
+        <TranscriptPanel detail={detail({ orchestrator: view })} now={stamp(10)} />
+      </QueryClientProvider>
+    );
+    const idle = orch();
+    const ui = render(panel(idle));
+    expect(await screen.findByText("Orchestrator is working")).toBeVisible();
+    ui.rerender(panel(orch({ state, evidence: state === "idle" ? "exact" : "none",
+      live: { ...idle.summary.live, state, observed_at: stamp(5) } })));
+    expect(screen.getByRole("button", { name: "Worked for 0s · 1 step" })).toBeVisible();
+    expect(api.getTranscript).toHaveBeenCalledTimes(1);
+
+    const active = { state: "working" as const, live: { ...idle.summary.live, state: "working" as const,
+      kind: "model" as const, observed_by: "hook" as const } };
+    ui.rerender(panel(orch(active)));
+    expect(screen.queryByText("Orchestrator is working")).toBeNull();
+    vi.mocked(api.getTranscript).mockResolvedValueOnce(pageOf([original, step(2, { turn_state: "working" })]));
+    ui.rerender(panel(orch(active, { transcript_revision: "r2" })));
+    expect(await screen.findByText("Orchestrator is working")).toBeVisible();
+  });
+
+  it("merges an earlier page across the work-log boundary", async () => {
+    vi.mocked(api.getTranscript).mockImplementation(async (_key, cursor) => cursor
+      ? pageOf([step(1), step(2)])
+      : pageOf([step(2), step(3)], { has_older: true, older_cursor: "earlier" }));
+    const { container } = wrap(<TranscriptPanel detail={detail()} />);
+    await screen.findByRole("button", { name: "Worked for 1 min · 2 steps" });
+    fireEvent.click(screen.getByRole("button", { name: "Show earlier messages" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Worked for 2 min · 3 steps" }));
+    expect(container.querySelectorAll(".transcript-list > .work-log")).toHaveLength(1);
+    expect(screen.getAllByText("Update 2")).toHaveLength(1);
+  });
+
+  it.each(["working step", "thinking", "working row"])("uses %s evidence for a live tail and shows the last three full updates", async (evidence) => {
+    vi.mocked(api.getTranscript).mockResolvedValue(pageOf(Array.from({ length: 11 }, (_, n) =>
+      step(n + 1, { turn_state: evidence === "working step" ? "working" : null }))));
+    const live = evidence === "working step" ? orch() : orch({
+      state: "working",
+      live: { ...orch().summary.live, state: "working", kind: evidence === "thinking" ? "model" : "tool", observed_by: "hook" },
+    });
+    const { container } = wrap(<TranscriptPanel detail={detail({ orchestrator: live, generated_at: stamp(10) })} now={stamp(14)} />);
+    const heading = await screen.findByText("Orchestrator is working");
+    expect(heading.parentElement).toHaveTextContent("Orchestrator is working · 14 min · 11 steps");
+    expect(container.querySelector(".working-row, .thinking-row")).toBeNull();
+    const preview = container.querySelector<HTMLElement>(".work-log-preview")!;
+    expect(within(preview).getAllByRole("listitem")).toHaveLength(3);
+    expect(screen.queryByText("Update 8")).toBeNull();
+    expect(screen.getByText("Full body for update 11")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Show all 11 steps" }));
+    expect(screen.getByRole("button", { name: "Show latest steps" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("Full body for update 1")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Show latest steps" }));
+    expect(screen.queryByText("Update 1")).toBeNull();
+  });
+
+  it.each([
+    [{ occurred_at: null }, {}],
+    [{ time_uncertain: true }, {}],
+    [{}, { time_uncertain: true }],
+    [{}, { occurred_at: "invalid" }],
+    [{}, { occurred_at: "2026-09-13T10:00:00Z" }],
+  ])("omits duration for unavailable, uncertain or reversed times (%o, %o)", async (first, final) => {
+    vi.mocked(api.getTranscript).mockResolvedValue(pageOf([
+      step(1, first), msg("z", "orchestrator", "Final result", { occurred_at: stamp(14), ...final }),
+    ]));
+    wrap(<TranscriptPanel detail={detail({ generated_at: stamp(16) })} />);
+    expect(await screen.findByRole("button", { name: "1 step" })).toBeVisible();
+    expect(screen.queryByText(/Worked for/)).toBeNull();
+  });
+
+  it("uses local clock dates and retains owner metadata and approximate timestamps", async () => {
+    const local = new Date(2026, 8, 13, 9, 42);
+    const at = local.toISOString();
+    const now = new Date(2026, 8, 14, 9, 56).toISOString();
+    vi.mocked(api.getTranscript).mockResolvedValue(pageOf([
+      msg("a", "owner", "Owner text", { occurred_at: at, time_uncertain: true,
+        delivery: "accepted", identity: "limited", turn_state: "incomplete" }),
+      msg("b", "orchestrator", "Reply", { occurred_at: now }),
+    ]));
+    wrap(<TranscriptPanel detail={detail({ generated_at: now })} />);
+    const clock = await screen.findByTitle(at);
+    expect(clock).toHaveTextContent(`9:42 · ${local.toLocaleDateString(undefined, { month: "short", day: "numeric" })} (approximate)`);
+    expect(clock.parentElement).toHaveTextContent("received by the orchestrator · limited identity evidence · turn did not complete cleanly");
+    expect(screen.getByTitle(now)).toHaveTextContent(/^9:56$/);
+  });
+
+  it("retains an open log on polls and same-ID replacement, then collapses when the reply arrives", async () => {
+    const steps = Array.from({ length: 4 }, (_, n) => step(n + 1, { turn_state: "working" }));
+    vi.mocked(api.getTranscript).mockResolvedValueOnce(pageOf(steps));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const ui = render(<QueryClientProvider client={client}><TranscriptPanel detail={detail()} now={stamp(11)} /></QueryClientProvider>);
+    fireEvent.click(await screen.findByRole("button", { name: "Show all 4 steps" }));
+    const rerender = (revision: string) => ui.rerender(<QueryClientProvider client={client}>
+      <TranscriptPanel detail={detail({ orchestrator: orch({}, { transcript_revision: revision }) })} now={stamp(12)} />
+    </QueryClientProvider>);
+    rerender("r1");
+    expect(screen.getByRole("button", { name: "Show latest steps" })).toHaveAttribute("aria-expanded", "true");
+    vi.mocked(api.getTranscript).mockResolvedValueOnce(pageOf([{ ...steps[0]!, text: "Persisted body" }, ...steps.slice(1)], { transcript_revision: "r2" }));
+    rerender("r2");
+    expect(await screen.findByText("Persisted body")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Show latest steps" })).toHaveAttribute("aria-expanded", "true");
+    vi.mocked(api.getTranscript).mockResolvedValueOnce(pageOf([...steps,
+      msg("z", "orchestrator", "Final reply", { occurred_at: stamp(14) })], { transcript_revision: "r3" }));
+    rerender("r3");
+    const collapsed = await screen.findByRole("button", { name: "Worked for 14 min · 4 steps" });
+    expect(collapsed).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(collapsed);
+    rerender("r3");
+    expect(collapsed).toHaveAttribute("aria-expanded", "true");
   });
 
   it("shows exactly one as-of line during an open turn and none after completion", async () => {

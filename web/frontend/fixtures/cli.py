@@ -114,7 +114,7 @@ def ps_rows(state):
                 rows.append((shell + 3, shell + 2, 'S', 'sleep 999'))
     return ['%d %d %s 0:00.00 %s %s' % (pid, ppid, start, stat, cmd) for pid, ppid, stat, cmd in rows]
 
-def turn_write(s, cid, *, origin, tstate, dispatch_ids=(), owner=None, assistant=None, started=None):
+def turn_write(s, cid, *, origin, tstate, dispatch_ids=(), owner=None, assistant=None, started=None, interim=None):
     dev = Path(s['root'])/'.dev'; now = precise()
     rec = {'schema': 'cc-orchestrator-turn/1', 'kind': 'orchestrator-turn', 'capture_id': cid,
            'turn_id': None, 'pane_index': 0, **ident(s), 'started_at': started or now,
@@ -132,6 +132,8 @@ def turn_write(s, cid, *, origin, tstate, dispatch_ids=(), owner=None, assistant
             (Path(s['root'])/rel).parent.mkdir(parents=True, exist_ok=True)
             (Path(s['root'])/rel).write_text(text)
             rec.update({f'{side}_payload': rel, f'{side}_text_state': 'full', f'{side}_bytes': len(text.encode())})
+    if interim:
+        rec['interim'] = interim
     if assistant is not None and assistant.rstrip().endswith('?'):
         rec.update(looks_like_question=True, question_snippet=assistant[-200:])
     write(dev/'attention'/'turns'/f'turn.{cid}.json', rec)
@@ -440,7 +442,8 @@ if args[:1] == ['dispatch']:
     if value('--expected-session-id')!=s['id'] or value('--expected-incarnation')!=str(s['created']):
         print('identity changed',file=sys.stderr);raise SystemExit(1)
     time.sleep(0.2)
-    text=args[-1];did='cc-'+uuid.uuid4().hex[:10];dev=Path(s['root'])/'.dev'
+    text=args[-1];did='cc-'+datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')+'-'+uuid.uuid4().hex[:6];dev=Path(s['root'])/'.dev'
+    print(f'dispatch_id={did} mode=inline', file=sys.stderr)
     at=precise();drel=f'.dev/attention/payloads/display.{did}.txt'
     (Path(s['root'])/drel).write_text(text)
     write(dev/'attention'/f'dispatch-{did}.json',{'schema':'cc-dispatch/1','event':'dispatch','session':chosen,'root':s['root'],'dispatch_id':did,'dispatched_at':stamp(),'instruction_snippet':text,'sender':'seat',
@@ -500,7 +503,7 @@ if args[:1] in (['turn-start'], ['turn-complete'], ['perm'], ['event'], ['tool-s
         owner=None
         if rec.get('owner_payload'): owner=(Path(s['root'])/rec['owner_payload']).read_text()
         turn_write(s, cur['capture_id'], origin=rec['origin'], tstate='complete', dispatch_ids=rec['dispatch_ids'],
-                   owner=owner, assistant=value('--text', 'done'), started=rec['started_at'])
+                   owner=owner, assistant=value('--text', 'done'), started=rec['started_at'], interim=rec.get('interim'))
     elif args[0] == 'tool-start':
         live_write(s, event='pretooluse', tools=[{'id': 'fixture-tool', 'tool': 'Bash',
           'summary': value('--summary', 'pytest -q'), 'started_at': precise()}])

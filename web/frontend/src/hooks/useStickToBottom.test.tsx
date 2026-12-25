@@ -32,6 +32,54 @@ describe("useStickToBottom (plan §3.4 item 4)", () => {
     expect(geo.top).toBe(800);
   });
 
+  it("anchors on the same work log when earlier steps change its React key", () => {
+    const { el, geo, ref } = box(1000);
+    el.getBoundingClientRect = () => DOMRect.fromRect({ y: 0, height: geo.client });
+    const original = document.createElement("li");
+    original.dataset.threadAnchor = "";
+    original.dataset.workLogSteps = "m5 m6";
+    original.getBoundingClientRect = () => DOMRect.fromRect({ y: 140 - geo.top, height: 280 });
+    el.append(original);
+    const view = mount(ref, { first: "m5", last: "m9" });
+    geo.top = 170;
+    el.dispatchEvent(new Event("scroll"));
+
+    const merged = document.createElement("li");
+    merged.dataset.threadAnchor = "";
+    merged.dataset.workLogSteps = "m1 m5 m6";
+    merged.getBoundingClientRect = () => DOMRect.fromRect({ y: 180 - geo.top, height: 280 });
+    original.replaceWith(merged);
+    geo.height = 1200;
+    view.rerender({ first: "m1", last: "m9" });
+    expect(geo.top).toBe(210);
+    expect(merged.getBoundingClientRect().top).toBe(-30);
+  });
+
+  it("keeps the reading position on an explicit disclosure and uses the new 80 px distance", () => {
+    let resize = () => {};
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(callback: () => void) { resize = callback; }
+      observe() {}
+      disconnect() {}
+    });
+    try {
+      const { el, geo, ref } = box(1000);
+      const view = mount(ref, { first: "m1", last: "m9" });
+      geo.top = 800;
+      el.dispatchEvent(new Event("scroll"));
+      geo.height = 1200;
+      view.result.current();
+      resize();
+      expect(geo.top).toBe(800);
+      geo.height = 1300;
+      view.rerender({ first: "m1", last: "m10" });
+      expect(geo.top).toBe(800);
+      view.unmount();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("does not follow a new message when the owner has scrolled more than 80px up", () => {
     const { el, geo, ref } = box(1000);
     const view = mount(ref, { first: "m1", last: "m9" });

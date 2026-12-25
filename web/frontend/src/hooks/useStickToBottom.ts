@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from "react";
+import { useCallback, useLayoutEffect, useRef } from "react";
 import type { RefObject } from "react";
 import { shouldFollow } from "../session";
 
@@ -24,8 +24,16 @@ function readingAnchor(el: HTMLElement): Anchor | null {
 }
 
 function restoreAnchor(el: HTMLElement, anchor: Anchor | null): boolean {
-  if (!anchor || !el.contains(anchor.row)) return false;
-  const offset = anchor.row.getBoundingClientRect().top - el.getBoundingClientRect().top;
+  if (!anchor) return false;
+  let row: HTMLElement | null = anchor.row;
+  if (!el.contains(row)) {
+    // Prepending earlier steps can change the first message ID (the group's React key).
+    // Restore against the merged group if it still contains that former first step.
+    const firstStep = row.dataset.workLogSteps?.split(" ", 1)[0];
+    row = firstStep ? el.querySelector<HTMLElement>(`[data-work-log-steps~="${firstStep}"]`) : null;
+  }
+  if (!row) return false;
+  const offset = row.getBoundingClientRect().top - el.getBoundingClientRect().top;
   el.scrollTop += offset - anchor.offset;
   return true;
 }
@@ -104,5 +112,17 @@ export function useStickToBottom(ref: RefObject<HTMLElement | null>, firstId: st
       el.removeEventListener("scroll", onScroll);
       observer?.disconnect();
     };
+  }, [ref, hidden]);
+
+  // A disclosure is local reading activity. Accept its new geometry before the observer can
+  // treat it as incoming content, leaving the reading position where the browser held it.
+  return useCallback(() => {
+    const el = ref.current;
+    if (!el || hidden || getComputedStyle(el).overflowY === "visible") return;
+    const next = geometry(el);
+    measure.current = next;
+    lastTop.current = el.scrollTop;
+    anchor.current = readingAnchor(el);
+    follow.current = shouldFollow(next.height, el.scrollTop, next.viewportHeight);
   }, [ref, hidden]);
 }

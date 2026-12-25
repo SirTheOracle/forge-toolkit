@@ -1,4 +1,4 @@
-import { Fragment, useId, useMemo, useRef, useState, useEffect } from "react";
+import { Fragment, useId, useLayoutEffect, useMemo, useRef, useState, useEffect } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiProblem, getTranscript } from "../api";
 import type {
@@ -11,9 +11,8 @@ import RichText from "./RichText";
 import { sessionLinks } from "../links";
 import type { RichLinks } from "../links";
 import { findAskingMessage, isPaneZeroDialog, workerNotices } from "../session";
-import { activitySignals, announcement, STATE_LABEL, THINKING_LABEL } from "../activity";
+import { activitySignals, announcement, elapsed, STATE_LABEL, THINKING_LABEL } from "../activity";
 import type { ActivityPart, ActivityState } from "../activity";
-import { relativeAge } from "../text";
 import { useStickToBottom } from "../hooks/useStickToBottom";
 
 const STATE_ICON: Record<ActivityState, IconName> = {
@@ -246,26 +245,74 @@ const DELIVERY_LABEL: Record<string, string> = {
   failed: "delivery failed",
 };
 
+function MessageTime({ m, now }: { m: TranscriptMessage; now: string }) {
+  const time = m.occurred_at ? new Date(m.occurred_at) : null;
+  const clock = new Date(now);
+  const approximate = m.time_uncertain ? " (approximate)" : "";
+  if (!time || !Number.isFinite(time.valueOf())) {
+    return <span className="message-time" title={m.occurred_at ?? undefined}>time unknown{approximate}</span>;
+  }
+  const otherDay = time.toDateString() !== clock.toDateString();
+  return (
+    <time className="message-time" dateTime={time.toISOString()} title={m.occurred_at ?? undefined}>
+      {`${time.getHours() % 12 || 12}:${String(time.getMinutes()).padStart(2, "0")}`}
+      {otherDay && <> · {time.toLocaleDateString(undefined, { month: "short", day: "numeric" })}</>}
+      {approximate}
+    </time>
+  );
+}
+
+function MessageProvenance({ m }: { m: TranscriptMessage }) {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  const note = m.association === "unresolved"
+    ? "Could not be paired with a specific message; shown where it was recorded."
+    : m.association === "legacy" && m.role === "orchestrator"
+      ? "Reconstructed from a legacy reply record."
+      : null;
+  if (!note) return null;
+  return (
+    <>
+      <button type="button" className="message-info" aria-label={note} title={note}
+        aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>
+        <Icon name="info" />
+      </button>
+      <span className="message-info-note" id={id} hidden={!open}>{note}</span>
+    </>
+  );
+}
+
+function MessageTextState({ state }: { state: TranscriptMessage["text_state"] }) {
+  return (
+    <>
+      {state === "truncated" && <p className="provenance">Clipped to 64 KiB; the remainder was not retained.</p>}
+      {state === "snippet" && <p className="provenance">Only a short snippet was recorded.</p>}
+      {state === "unavailable" && <p className="stale">Message text unavailable.</p>}
+      {state === "unknown" && <p className="provenance">Truncation unknown (legacy record).</p>}
+    </>
+  );
+}
+
 function MessageItem({ m, now, asking, links }: {
   m: TranscriptMessage; now: string; asking: boolean; links?: RichLinks;
 }) {
   // C4: links are for the orchestrator's responses only — never the owner's or another
   // sender's text.
   const textLinks = m.role === "orchestrator" ? links : undefined;
-  const age = relativeAge(m.occurred_at, now);
   const firstLine = m.text.split(/\r?\n/, 1)[0] || "Intermediate update";
   return (
     <li data-thread-anchor="" className={`message message-${m.role}${asking ? " asking" : ""}${m.kind === "interim" ? " message-interim" : ""}`}>
       <div className="message-head">
         <span className={asking ? "speaker open-meta" : "speaker"}>{asking ? "Orchestrator is asking" : speaker(m)}</span>
         {" "}
-        <span className="message-meta" title={m.occurred_at ?? undefined}>
-          {age ?? "time unknown"}{m.time_uncertain ? " (approximate)" : ""}
+        <span className="message-meta">
+          <MessageTime m={m} now={now} />
           {m.delivery ? ` · ${DELIVERY_LABEL[m.delivery]}` : ""}
           {m.identity === "limited" ? " · limited identity evidence" : ""}
           {m.turn_state === "working" ? " · in progress" : ""}
           {m.turn_state === "incomplete" && m.role === "owner" ? " · turn did not complete cleanly" : ""}
         </span>
+        <MessageProvenance m={m} />
       </div>
       {m.text && m.kind === "interim" ? (
         <details className="interim">
@@ -273,17 +320,117 @@ function MessageItem({ m, now, asking, links }: {
           <div className="interim-body"><RichText text={m.text} links={textLinks} /></div>
         </details>
       ) : m.text ? <div className={`bubble bubble-${m.role}`}><RichText text={m.text} links={textLinks} /></div> : null}
-      {m.text_state === "truncated" && <p className="provenance">Clipped to 64 KiB; the remainder was not retained.</p>}
-      {m.text_state === "snippet" && <p className="provenance">Only a short snippet was recorded.</p>}
-      {m.text_state === "unavailable" && <p className="stale">Message text unavailable.</p>}
-      {m.text_state === "unknown" && <p className="provenance">Truncation unknown (legacy record).</p>}
-      {m.association === "unresolved" && (
-        <p className="provenance">Could not be paired with a specific message; shown where it was recorded.</p>
-      )}
-      {m.association === "legacy" && m.role === "orchestrator" && (
-        <p className="provenance">Reconstructed from a legacy reply record.</p>
-      )}
+      <MessageTextState state={m.text_state} />
     </li>
+  );
+}
+
+type WorkLog = { steps: TranscriptMessage[] };
+type TranscriptItem = TranscriptMessage | WorkLog;
+
+function groupInterims(messages: TranscriptMessage[]): TranscriptItem[] {
+  const items: TranscriptItem[] = [];
+  for (const message of messages) {
+    const previous = items[items.length - 1];
+    if (message.role === "orchestrator" && message.kind === "interim") {
+      if (previous && "steps" in previous) previous.steps.push(message);
+      else items.push({ steps: [message] });
+    } else {
+      items.push(message);
+    }
+  }
+  return items;
+}
+
+function workLogDuration(first: TranscriptMessage, end: string | null): string | null {
+  if (first.time_uncertain || !end) return null;
+  const duration = elapsed(first.occurred_at, end);
+  return duration?.replace(/(\d+)m\b/, "$1 min") ?? null;
+}
+
+function WorkLogItem({ steps, next, live, now, links, askingIds, keepReadingPosition }: WorkLog & {
+  next?: TranscriptItem; live: boolean; now: string; links: RichLinks;
+  askingIds: ReadonlySet<string>; keepReadingPosition: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const previousMode = useRef(live);
+  const disclosureChanged = useRef(false);
+  const timelineId = useId();
+  // A reply starts the finished state collapsed. Polls within a state keep the disclosure open.
+  useLayoutEffect(() => {
+    if (previousMode.current && !live) setOpen(false);
+    previousMode.current = live;
+  }, [live]);
+  useLayoutEffect(() => {
+    if (!disclosureChanged.current) return;
+    disclosureChanged.current = false;
+    keepReadingPosition();
+  }, [open, keepReadingPosition]);
+  const toggle = () => {
+    disclosureChanged.current = true;
+    setOpen(!open);
+  };
+
+  const first = steps[0]!;
+  const last = steps[steps.length - 1]!;
+  // Unpaired replies carry no turn ID. Adjacency is the available evidence in that case.
+  const reply = next && !("steps" in next) && next.role === "orchestrator"
+    && (!last.turn_id || !next.turn_id || last.turn_id === next.turn_id) ? next : last;
+  const duration = workLogDuration(first, live ? now : reply.time_uncertain ? null : reply.occurred_at);
+  const count = `${steps.length} ${steps.length === 1 ? "step" : "steps"}`;
+  const asking = steps.some((step) => askingIds.has(step.message_id));
+
+  return (
+    <li data-thread-anchor="" data-work-log-steps={steps.map((step) => encodeURIComponent(step.message_id)).join(" ")}
+      className={`work-log${asking ? " asking" : ""}`}>
+      {asking && <strong className="open-meta">Orchestrator is asking</strong>}
+      {live ? (
+        <>
+          <div className="work-log-live-head">
+            <span className="work-log-pulse" aria-hidden="true" />
+            <span><strong>Orchestrator is working</strong>{duration && ` · ${duration}`} · {count}</span>
+          </div>
+          {!open && (
+            <ol className="work-log-preview" role="list">
+              {steps.slice(-3).map((step) => (
+                <li key={step.message_id}><WorkLogStepBody step={step} links={links} /></li>
+              ))}
+            </ol>
+          )}
+          {steps.length > 3 && (
+            <button type="button" className="work-log-show-all" aria-expanded={open} aria-controls={timelineId} onClick={toggle}>
+              {open ? "Show latest steps" : `Show all ${count}`}
+            </button>
+          )}
+        </>
+      ) : (
+        <button type="button" className="work-log-toggle" aria-expanded={open} aria-controls={timelineId} onClick={toggle}>
+          <Icon name="check" className="work-log-check" />
+          <span>{duration ? <><strong>Worked for {duration}</strong> · {count}</> : count}</span>
+          <Icon name="chevron-down" className="work-log-chevron" />
+        </button>
+      )}
+      <ol id={timelineId} className="work-log-timeline" role="list" hidden={!open}>
+        {open && steps.map((step) => (
+          <li key={step.message_id}>
+            <MessageTime m={step} now={now} />
+            <span className="work-log-track" aria-hidden="true" />
+            <div className="work-log-step">
+              <WorkLogStepBody step={step} links={links} />
+            </div>
+          </li>
+        ))}
+      </ol>
+    </li>
+  );
+}
+
+function WorkLogStepBody({ step, links }: { step: TranscriptMessage; links: RichLinks }) {
+  return (
+    <>
+      {step.text && <RichText text={step.text} links={links} />}
+      <MessageTextState state={step.text_state} />
+    </>
   );
 }
 
@@ -362,9 +509,28 @@ export function TranscriptPanel({ detail, hidden = false, onAnswer, busy, outcom
   // landed. It counts as a new last item so an owner at the bottom is kept at the bottom when it
   // appears.
   const signals = activitySignals(detail, [], now ?? null);
-  const lastId = messages[messages.length - 1]?.message_id;
-  const liveRowKey = signals.thinking ? "thinking" : signals.workingRow ? "working" : null;
-  useStickToBottom(scroller, messages[0]?.message_id,
+  const items = groupInterims(messages);
+  const last = messages[messages.length - 1];
+  const lastIsInterim = last?.role === "orchestrator" && last.kind === "interim";
+  const activity = view?.summary.live;
+  // A bodyless close can leave the transcript revision (and cached step state) intact. The
+  // collector then reports current records as Idle, or Unknown without a reason in a new session.
+  const closedByActivity = lastIsInterim && !last.time_uncertain && view?.collection === "ok"
+    && activity?.observed_by === "records" && activity.conversation === "current"
+    && ((activity.state === "idle" && view.summary.evidence === "exact")
+      || (activity.state === "unknown" && activity.unknown_reason === null))
+    && Date.parse(activity.observed_at ?? "") > Date.parse(last.occurred_at ?? "");
+  const closedTailId = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (closedByActivity && last) closedTailId.current = last.message_id;
+  }, [closedByActivity, last]);
+  const liveLog = lastIsInterim && !closedByActivity && closedTailId.current !== last.message_id
+    && (last.turn_state === "working" || (last.turn_state === null && (signals.workingRow || signals.thinking)));
+  const clock = now ?? detail.generated_at;
+  const liveRowKey = liveLog ? "work-log" : signals.thinking ? "thinking" : signals.workingRow ? "working" : null;
+  const lastId = last?.message_id;
+  // Use the last step's ID so a growing group still follows new content within 80 px.
+  const keepReadingPosition = useStickToBottom(scroller, messages[0]?.message_id,
     liveRowKey && lastId !== undefined ? `${lastId}:${liveRowKey}` : lastId, hidden);
   // A conversational question is marked on the message that asked it (F6); else a trailing block.
   const { askingIds, matched } = useMemo(() => {
@@ -391,10 +557,15 @@ export function TranscriptPanel({ detail, hidden = false, onAnswer, busy, outcom
         {note && <p className="stale">{note}</p>}
         {messages.length === 0 && page && <p className="empty-note">No messages recorded yet.</p>}
         <ol className="transcript-list">
-          {messages.map((m) => <MessageItem key={m.message_id} m={m} now={detail.generated_at} asking={askingIds.has(m.message_id)}
-            links={links} />)}
+          {items.map((item, index) => "steps" in item ? (
+            <WorkLogItem key={item.steps[0]!.message_id} steps={item.steps} next={items[index + 1]}
+              live={Boolean(liveLog && index === items.length - 1)} now={clock} links={links}
+              askingIds={askingIds} keepReadingPosition={keepReadingPosition} />
+          ) : (
+            <MessageItem key={item.message_id} m={item} now={clock} asking={askingIds.has(item.message_id)} links={links} />
+          ))}
         </ol>
-        {signals.thinking && (
+        {!liveLog && signals.thinking && (
           <div className="thinking-row" data-thread-anchor="">
             <p className="message-head"><span className="speaker">Orchestrator</span></p>
             <p className="thinking-bubble">
@@ -403,7 +574,7 @@ export function TranscriptPanel({ detail, hidden = false, onAnswer, busy, outcom
             </p>
           </div>
         )}
-        {signals.workingRow && (
+        {!liveLog && signals.workingRow && (
           <div className="working-row" data-thread-anchor="">
             <p className="working-bubble">
               <WorkingDots />

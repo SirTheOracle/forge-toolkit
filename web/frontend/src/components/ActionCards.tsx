@@ -65,13 +65,28 @@ function receiptVerdict(receipt: OperationReceipt) {
 export function deliveryLabel(receipt: OperationReceipt): string | null {
   const { tone, label, verdict } = receiptVerdict(receipt);
   if (!["message", "answer"].includes(receipt.action) || tone !== "ok" || verdict !== "delivered"
-      || receipt.stderr || receipt.truncated_output || receipt.components.refusal_code
+      || receipt.duplicate || receipt.truncated_output || receipt.components.refusal_code
       || receipt.components.finalize === "deferred") return null;
+  // forge dispatch writes bookkeeping to stderr even on success. Keep every byte in the
+  // Technical record, and classify any line beyond these exact success diagnostics as a warning.
+  const dispatchRecord = /^dispatch_id=cc-\d{8}T\d{6}Z-[0-9a-f]{6} mode=(?:inline|pointer)$/;
+  const answerCleanup = /^forge: answer-cleanup ask=\S+ slug=\S+ stage=\S+ outcome=(consumed|noop) rc=0 capture=ok$/;
+  const stderr = receipt.stderr.trim();
+  if (stderr) {
+    const lines = stderr.split(/\r?\n/);
+    const dispatch = lines.pop()!;
+    if (!dispatchRecord.test(dispatch)) return null;
+    if (lines.length > 0) {
+      const cleanup = answerCleanup.exec(lines[0]!);
+      if (lines.length !== 1 || receipt.action !== "answer" || !cleanup
+        || cleanup[1] !== receipt.components.cleanup) return null;
+    }
+  }
   return `${label} delivered`;
 }
 
 /** The action result, server summary and technical record. */
-export function Receipt({ receipt }: { receipt: OperationReceipt }) {
+export function Receipt({ receipt, showTechnical = false }: { receipt: OperationReceipt; showTechnical?: boolean }) {
   const c = receipt.components;
   const { tone, label, verdict } = receiptVerdict(receipt);
   const hasFacts = c.delivered !== null || c.cleanup || c.lock_release_state || c.finalize
@@ -94,7 +109,7 @@ export function Receipt({ receipt }: { receipt: OperationReceipt }) {
       {receipt.truncated_output && <p className="stale">The retained technical output was clipped.</p>}
       {hasFacts && (
         // An acknowledgement's record is its result (what was cleared), so it starts open.
-        <details className="receipt-details" open={tone === "warn" || receipt.action === "ack"}>
+        <details className="receipt-details" open={showTechnical || tone === "warn" || receipt.action === "ack"}>
           <summary>Technical record</summary>
           <dl className="fact">
             {c.delivered !== null && (

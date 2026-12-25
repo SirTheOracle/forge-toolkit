@@ -27,11 +27,12 @@ const PATHS: Record<string, string[]> = {
   "clock-3": ["M12 6v6h4.5"],
   "circle-help": ["M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3", "M12 17h.01"],
   "circle-check": ["m9 12 2 2 4-4"],
+  info: ["M12 11v5", "M12 8h.01"],
   "circle-pause": ["M10 15V9", "M14 15V9"],
 };
 const FRAMED = new Set(["square", "panel-left-close", "panel-left-open", "panel-right"]);
 /** Icons drawn inside the Lucide circle (r=10). */
-const CIRCLED = new Set(["clock-3", "circle-help", "circle-check", "circle-pause"]);
+const CIRCLED = new Set(["clock-3", "circle-help", "circle-check", "circle-pause", "info"]);
 
 export type IconName = keyof typeof PATHS | "square";
 

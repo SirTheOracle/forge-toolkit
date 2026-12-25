@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import ActionCards, { AskCards, ReadOnlyAsks } from "../ActionCards";
+import ActionCards, { deliveryLabel, AskCards, ReadOnlyAsks } from "../ActionCards";
 import type { AckScope, BoardItem, OperationReceipt, SessionDetailView } from "../../types";
 
 /** Open asks render as blocks (OpenItems); the rest fold away in Details. */
@@ -183,6 +183,30 @@ describe("receipts", () => {
       ...overrides,
     };
   }
+
+  const dispatch = "dispatch_id=cc-20261222T181207Z-8daf44 mode=inline";
+  const cleanup = "forge: answer-cleanup ask=ask-1 slug=alpha stage=coding outcome=consumed rc=0 capture=ok";
+  const success = receipt({ stderr: `${cleanup}\n${dispatch}\n`,
+    components: { ...receipt({}).components, delivered: true, cleanup: "consumed" } });
+
+  it("recognizes a routine answer and its proven cleanup diagnostic", () => {
+    expect(deliveryLabel(success)).toBe("Answer delivered");
+  });
+
+  it.each([
+    { stderr: `${cleanup}\n${dispatch}\nforge: warning: delivery needs attention` },
+    { stderr: `${cleanup}\n${dispatch} unexpected bytes` },
+    { stderr: `${cleanup.replace("capture=ok", "capture=unavailable")}\n${dispatch}` },
+    { stderr: `${dispatch}\n${cleanup}` },
+    { stderr: `${cleanup}\n${cleanup}\n${dispatch}` },
+    { action: "answer-terminal", stderr: dispatch },
+    { duplicate: true },
+    { components: { ...success.components, refusal_code: "refused" } },
+    { components: { ...success.components, finalize: "deferred" as const } },
+    { components: { ...success.components, cleanup: "noop" as const } },
+  ])("keeps exceptional or non-message delivery on a full card (%o)", (over) => {
+    expect(deliveryLabel({ ...success, ...over })).toBeNull();
+  });
 
   it("shows delivered and cleanup as separate components", () => {
     show({}, receipt({
