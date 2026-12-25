@@ -110,6 +110,7 @@ describe("OrchestratorView links", () => {
       msg("1", "orchestrator", "Working in /p/a/docs\nmore", { kind: "interim", message_id: "t:1:m:1" }),
     ]));
     wrap(<TranscriptPanel detail={detail({ orchestrator: orch([question]) })} />);
+    fireEvent.click(await screen.findByRole("button", { name: /1 step$/ }));
     expect(await screen.findByRole("button", { name: "Open folder /p/a/docs in Finder" })).toBeInTheDocument();
     expect(await screen.findByRole("button", { name: "Show web/x.py in Finder" })).toBeInTheDocument();
   });
@@ -136,8 +137,8 @@ describe("OrchestratorView links", () => {
     expect(within(turn).getByText("Should I continue?").closest("table")).toBeNull();
     const prompt = container.querySelector<HTMLElement>(".open-item.asking")!;
     expect(within(prompt).getByRole("columnheader", { name: "Unmatched prompt" })).toBeInTheDocument();
-    const interim = container.querySelector<HTMLDetailsElement>("details.interim")!;
-    fireEvent.click(interim.querySelector("summary")!);
+    const interim = container.querySelector<HTMLElement>(".work-log")!;
+    fireEvent.click(within(interim).getByRole("button", { name: /1 step$/ }));
     expect(within(interim).getByRole("columnheader", { name: "Interim" })).toBeInTheDocument();
     expect(await screen.findByRole("button", { name: "Open folder /p/a/prose in Finder" })).toBeInTheDocument();
     expect(api.checkLinks).toHaveBeenCalledExactlyOnceWith("s-1", ["/p/a/prose"]);

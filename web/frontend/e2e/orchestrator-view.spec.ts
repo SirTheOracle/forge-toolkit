@@ -34,8 +34,12 @@ test("a delivered reply clears the composer and appears in the transcript with d
   const before = dispatchCalls().length;
   await page.getByLabel("message").fill("summarize the plan");
   await page.getByRole("button", { name: "Send" }).click();
-  await revealDelivery(page);
+  const delivery = page.locator(".delivery-outcome > summary");
+  await expect(delivery).toHaveText("Message delivered");
+  await expect(page.locator(".composer-dock > .dock-outcome")).toHaveCount(0);
+  await delivery.click();
   await expect(page.getByText(/Delivered to pane 0/)).toBeVisible();
+  await expect(page.getByText(/dispatch_id=cc-.* mode=inline/)).toBeVisible();
   await expect(page.getByLabel("message")).toHaveValue("", { timeout: 10_000 });
   expect(dispatchCalls().length).toBe(before + 1);
   await expect(page.locator(".transcript-list").getByText("reply: summarize the plan")).toBeVisible({ timeout: 15_000 });
@@ -85,9 +89,8 @@ test("a terminal turn reports Working, then its reply becomes the latest update"
 test("V1: a verified tool call shows an in-thread Working row that clears when the turn ends", async ({ page }) => {
   await open(page);
   fixtureCli("turn-start", "--name", "forge-e2e", "--text", "do the thing");
-  // A bare turn-start carries no hook event yet (F7): a hook event (here, an interim) is what
-  // actually produces the "model" / "hook" evidence Thinking needs.
-  fixtureCli("interim", "--name", "forge-e2e", "--text", "Considering");
+  // A hook event with no tool running gives Thinking evidence without creating a work log.
+  fixtureCli("tool-end", "--name", "forge-e2e");
   await expect(page.locator(".thinking-row")).toBeVisible({ timeout: 15_000 });
   await expect(page.locator(".working-row")).toHaveCount(0);
   // A verified tool call (hook-observed, not the model turn itself) replaces the Thinking row with
@@ -172,23 +175,66 @@ test("Pause is in the header, Stop on the selected row, and Details holds the di
   await expect(page.getByRole("heading", { name: "Stage facts" })).toBeVisible();
 });
 
-test("activity is one live line and interims are one expandable line each", async ({ page }) => {
-  removeAsk("alpha");
-  await open(page);
-  fixtureCli("turn-start", "--name", "forge-e2e", "--text", "work request");
-  fixtureCli("tool-start", "--name", "forge-e2e", "--summary", "pytest -q");
-  await expect(banner(page)).toContainText("Running a command: pytest -q", { timeout: 5000 });
-  const before = await page.locator(".transcript-list > li").count();
-  fixtureCli("interim", "--name", "forge-e2e", "--key", "one", "--text", "First update\n\nFull first body");
-  fixtureCli("interim", "--name", "forge-e2e", "--key", "two", "--text", "Second update\n\nFull second body");
-  await expect(page.locator("details.interim")).toHaveCount(2, { timeout: 5000 });
-  expect(await page.locator(".transcript-list > li").count()).toBe(before + 2);
-  const first = page.locator("details.interim").first();
-  await expect(first).not.toHaveAttribute("open");
-  await first.locator("summary").click();
-  await expect(first).toHaveAttribute("open", "");
-  await expect(first.getByText("Full first body")).toBeVisible();
-});
+for (const colorScheme of ["light", "dark"] as const) {
+  test(`groups progress while working and after the reply (${colorScheme})`, async ({ page }, info) => {
+    removeAsk("alpha");
+    await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+    await open(page);
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.getByLabel("message").fill("Review the verification run.");
+    await page.getByRole("button", { name: "Send" }).click();
+    await expect(page.locator(".delivery-outcome > summary")).toHaveText("Message delivered");
+    // The real projection marks harness replies unpaired without exposing notification input.
+    fixtureCli("harness-turn", "--name", "forge-e2e");
+    for (let index = 1; index <= 11; index++) {
+      fixtureCli("interim", "--name", "forge-e2e", "--key", `step-${index}`,
+        "--text", `Progress update ${index}\n\nFull body of step ${index}.`);
+    }
+    fixtureCli("tool-start", "--name", "forge-e2e", "--summary", "pytest -q");
+    const logs = page.locator(".transcript-list > .work-log");
+    const log = logs.first();
+    await expect(logs).toHaveCount(1, { timeout: 15_000 });
+    await expect(log.getByText("Orchestrator is working")).toBeVisible();
+    await expect(page.locator(".thinking-row, .working-row")).toHaveCount(0);
+    await expect(log.locator(".work-log-preview > li")).toHaveCount(3);
+    await expect(log.locator(".work-log-pulse")).toHaveCSS("animation-name", "none");
+    const showAll = log.getByRole("button", { name: "Show all 11 steps" });
+    await expect(showAll).toBeVisible({ timeout: 15_000 });
+    await expect(log.getByText("Full body of step 11.", { exact: true })).toBeVisible();
+    await page.screenshot({ path: info.outputPath("work-log-live.png") });
+
+    const conversation = page.locator(".conversation");
+    await showAll.scrollIntoViewIfNeeded();
+    const before = await conversation.evaluate((el) => ({ top: el.scrollTop, height: el.scrollHeight }));
+    await showAll.click();
+    await expect(log.getByText("Full body of step 1.", { exact: true })).toBeVisible();
+    await expect.poll(() => conversation.evaluate((el) => el.scrollHeight)).toBeGreaterThan(before.height);
+    await expect.poll(() => conversation.evaluate((el) => el.scrollTop)).toBeCloseTo(before.top, 0);
+
+    fixtureCli("turn-complete", "--name", "forge-e2e", "--text", "Verification is complete.");
+    const disclosure = log.getByRole("button", { name: /Worked for .* · 11 steps/ });
+    await expect(disclosure).toHaveAttribute("aria-expanded", "false", { timeout: 15_000 });
+    await expect(logs).toHaveCount(1);
+    const reply = page.locator(".transcript-list > li").last();
+    await expect(reply).toContainText("Verification is complete.");
+    await expect(reply.locator(".message-head time")).toHaveText(/\d{1,2}:\d{2}/);
+    const note = "Could not be paired with a specific message; shown where it was recorded.";
+    const provenance = reply.getByRole("button", { name: note });
+    await expect(provenance).toHaveAttribute("title", note);
+    await page.screenshot({ path: info.outputPath("work-log-collapsed.png") });
+    await provenance.press("Enter");
+    await expect(reply.getByText(note)).toBeVisible();
+    await provenance.press("Enter");
+    await disclosure.scrollIntoViewIfNeeded();
+    const disclosureY = (await disclosure.boundingBox())!.y;
+    await disclosure.press("Enter");
+    await expect(disclosure).toHaveAttribute("aria-expanded", "true");
+    await expect.poll(async () => (await disclosure.boundingBox())!.y).toBeCloseTo(disclosureY, 0);
+    await expect(log.locator(".work-log-timeline > li")).toHaveCount(11);
+    await expect(log.getByText("Full body of step 1.", { exact: true })).toBeVisible();
+    await page.screenshot({ path: info.outputPath("work-log-opened.png") });
+  });
+}
 
 test("F-005: a long unbroken token wraps instead of overflowing the activity banner or an interim body", async ({ page }) => {
   removeAsk("alpha");
@@ -202,11 +248,8 @@ test("F-005: a long unbroken token wraps instead of overflowing the activity ban
   await expect.poll(() => activity.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
   await expect.poll(() => banner(page).evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
   fixtureCli("interim", "--name", "forge-e2e", "--key", "wide", "--text", `${longToken}\n\nFull body ${longToken}`);
-  const interim = page.locator("details.interim").first();
-  await expect(interim).toBeVisible({ timeout: 5000 });
-  await interim.locator("summary").click();
-  const body = interim.locator(".interim-body");
-  await expect(body).toBeVisible();
+  const body = page.locator(".work-log-preview > li").first();
+  await expect(body).toBeVisible({ timeout: 5000 });
   await expect.poll(() => body.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
 });
 
@@ -227,10 +270,11 @@ test("a real transcript tail append previews then closes without a duplicate", a
   await open(page);
   fixtureCli("turn-start", "--name", "forge-e2e", "--text", "tail request");
   fixtureCli("tail-append", "--name", "forge-e2e", "--key", "tail-one", "--text", "Live tail update");
-  await expect(page.locator("details.interim summary", { hasText: "Live tail update" })).toBeVisible({ timeout: 5000 });
-  await expect(page.locator("details.interim")).toHaveCount(1);
+  await expect(page.locator(".work-log-preview").getByText("Live tail update")).toBeVisible({ timeout: 5000 });
+  await expect(page.locator(".transcript-list > .work-log")).toHaveCount(1);
   fixtureCli("turn-complete", "--name", "forge-e2e", "--text", "Final after tail");
   await expect(page.getByText("Live tail update")).toHaveCount(0, { timeout: 5000 });
+  await expect(page.locator(".transcript-list > .work-log")).toHaveCount(0);
   await expect(page.locator(".transcript-list > li", { hasText: "Final after tail" })).toHaveCount(1);
 });
 
