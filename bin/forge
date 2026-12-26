@@ -375,10 +375,84 @@ sys.exit(0)
 PY
 }
 
+# cc-thread-from-session-transcript G1. FORGE_TEST_SANDBOX unset → no-op (production unchanged).
+# Set → rc 65 unless: every root row equals its strip() and resolves inside (a missing row by its
+# nearest existing ancestor); every symlink at any depth under <root>/.dev, the bridge root's .dev
+# (dispatch/recover) and each destination dir resolves inside (inside links are descended, cycles
+# stopped by a seen-set); no in-place truncation target is hard-linked. Any error refuses (fail closed).
+_sandbox_check() {   # FORGE_SB_ROOTS=<list> _sandbox_check <verb> [destination ...]
+    [ -n "${FORGE_TEST_SANDBOX:-}" ] || return 0
+    local verb="$1"; shift
+    FORGE_SB_ROOTS="${FORGE_SB_ROOTS:-}" FORGE_SB_VERB="$verb" python3 - "$@" <<'PY' || return 65
+import os, sys, re
+verb = os.environ.get("FORGE_SB_VERB", "?")
+def refuse(why, p):
+    sys.stderr.write("forge: REFUSED %s: %s %r\n" % (verb, why, p)); sys.exit(65)
+try:
+    sb = os.environ.get("FORGE_TEST_SANDBOX", "")
+    if not sb or not os.path.isdir(sb): refuse("invalid FORGE_TEST_SANDBOX", sb)
+    sbr = os.path.realpath(sb)
+    # truncated in place: recover lock_path_for open(lp, "w") (L3622); gc_watch_logs ': >' (L2898)
+    TRUNC = re.compile(r"recover(?:\.[0-9a-f]{8})?\.lock|launchd\.(?:out|err)")
+    def check(p):
+        r = os.path.realpath(p)
+        if not (r == sbr or r.startswith(sbr + os.sep)): refuse("outside FORGE_TEST_SANDBOX", p)
+        if TRUNC.fullmatch(os.path.basename(p)) and os.path.isfile(p) and os.stat(p).st_nlink > 1:
+            refuse("hard-linked truncation target", p)
+    def nearest(p):                      # nearest existing ancestor (a missing path is judged by it)
+        while not os.path.lexists(p) and os.path.dirname(p) != p: p = os.path.dirname(p)
+        return p
+    seen = set()
+    def walk(top):                       # every link at any depth; links that passed check() are descended
+        if not os.path.lexists(top): return
+        check(top)
+        stack = [top]
+        while stack:
+            d = stack.pop()
+            r = os.path.realpath(d)
+            if r in seen or not os.path.isdir(d): continue      # seen-set ends cycles
+            seen.add(r)
+            for n in os.listdir(d):      # OSError → outer handler → fail closed
+                c = os.path.join(d, n)
+                if os.path.islink(c) or TRUNC.fullmatch(n): check(c)
+                if os.path.isdir(c): stack.append(c)
+    def bridge_root(r):                  # forge-bridge _resolve_project_root (12410-12429); never tests "/"
+        d = os.path.realpath(r)
+        while d != "/":
+            if os.path.isfile(os.path.join(d, ".claude", "forge-project.yml")): return d
+            d = os.path.dirname(d)
+        return None
+    for row in (os.environ.get("FORGE_SB_ROOTS") or "").split("\n"):   # "\n" only: keep \r etc. visible
+        if row == "": continue
+        if row != row.strip(): refuse("non-normal root row", row)      # read -r / .strip() would differ
+        check(nearest(row))              # root checked BEFORE any walk
+        if not os.path.lexists(row): continue                           # missing inside: callers skip it
+        walk(os.path.join(row, ".dev"))
+        if verb in ("dispatch", "recover"):                             # the verbs that run the bridge
+            br = bridge_root(row)
+            if br is not None:
+                check(br); walk(os.path.join(br, ".dev"))
+    for dest in sys.argv[1:]:
+        if not dest: continue
+        if dest != dest.strip(): refuse("non-normal destination", dest)
+        p = nearest(dest)
+        check(p)
+        if p == dest: walk(dest)
+except SystemExit:
+    raise
+except Exception as e:
+    refuse("check failed", type(e).__name__)
+PY
+}
+_sandbox_refuse_service() {   # launchctl is never sandboxed: refuse every launchd verb under a sandbox
+    [ -n "${FORGE_TEST_SANDBOX:-}" ] || return 0
+    printf 'forge: REFUSED %s: under FORGE_TEST_SANDBOX (launchctl is not sandboxed)\n' "$1" >&2; exit 65
+}
 # ── attention GC (mini-spec 1 retention) — forge owns deletion under .dev/ ─
 gc_root() {   # gc_root <root>
     local att="$1/.dev/attention"
     [ -d "$att" ] || return 0
+    FORGE_SB_ROOTS="$1" _sandbox_check gc || return 65
     # Task-aware 7d sweep (P17). Same reach as the old
     # `find -maxdepth 2 -name '*.json'/'*.txt' -mtime +TTL -delete`, but a record whose task
     # never reached a terminal state is EXEMPT: a dispatch-<id>.json with no response.<id>.txt
@@ -426,8 +500,8 @@ for wpp in glob.glob(os.path.join(att, "wprompt.*.json")):
         exempt.add(os.path.realpath(wpp))
 # Surviving valid owners protect exactly the payloads they declare (orchestrator view, plan
 # Step 3): a turn completed near the TTL boundary keeps both sides while its record survives.
-# Turn records themselves get NO exemption — completed, abandoned and still-"working" turns all
-# age out at the ordinary TTL (the hard abandonment age). Only the exact derived names count.
+# G2 (cc-thread-from-session-transcript): payloads/, turns/, dispatch-*.json and stop.*.json are exempt
+# by real location / prefix in the sweep (G2 block). Status records keep the TTL.
 TURN_FILE_RE = re.compile(r"^turn\.(t\d{8}T\d{12}Z-[0-9a-f]{8})\.json$")
 def keep_payload(name):
     p = os.path.join(pdir, name)
@@ -479,6 +553,17 @@ for ap in glob.glob(os.path.join(att, "ask-*.json")):
         if result.status != "CLOSED": exempt.add(os.path.realpath(ap))
     except Exception:
         exempt.add(os.path.realpath(ap))
+# cc-thread-from-session-transcript G2 (C3): conversation content and every record a reader needs to
+# show a reply (open-preview current/live, session-fallback stop + response) are never aged out, by any
+# caller (daily, fleet, rooted, per-dispatch) at any TTL. By REAL LOCATION / PREFIX: no name grammar,
+# no liveness. Every production payloads/ writer writes content (forge-cc-hook:344, 1430-1438;
+# bin/forge:940-947, 965-972); turns/ holds only turn records and per-incarnation current/live/lock.
+G2_DIRS = {os.path.realpath(pdir), os.path.realpath(os.path.join(att, "turns"))}
+G2_ATT = os.path.realpath(att)
+def g2_keep(p):
+    d, n = os.path.split(os.path.realpath(p))
+    return d in G2_DIRS or (d == G2_ATT and n.endswith(".json")
+                            and (n.startswith("dispatch-") or n.startswith("stop.")))
 # sweep depth<=2 (.json/.txt): everything aged out except the exempt set
 bases = [att] + [os.path.join(att, d) for d in os.listdir(att)
                  if os.path.isdir(os.path.join(att, d))]
@@ -488,6 +573,7 @@ for base in bases:
         if not os.path.isfile(p): continue
         if not (name.endswith(".json") or name.endswith(".txt")): continue
         if os.path.realpath(p) in exempt: continue
+        if g2_keep(p): continue
         if old(p):
             try: os.remove(p)
             except OSError: pass
@@ -670,6 +756,7 @@ cmd_dispatch() {
         root="$(session_root "$session")" || die "no live session '$session' (session_path unresolvable)"
         root="$(cd "$root" 2>/dev/null && pwd -P)" || die "session '$session' root does not exist"
     fi
+    FORGE_SB_ROOTS="$root" _sandbox_check dispatch || return 65
 
     # Refuse new execution before claiming an ask or staging a dispatch. The
     # bridge checks again immediately before its send; recovery never implies
@@ -2876,9 +2963,17 @@ cmd_gc() {
     # Backstop sweep (the com.forge.gc tick lands here): registered watch-roots
     # ∪ live tmux session paths, so roots whose session is gone still age out.
     # Union factored into recover_roots() — shared with `forge recover` (P1).
-    recover_roots | while read -r r; do
-        { [ -d "$r/.dev" ] && gc_root "$r"; } || true
-    done
+    local _rl; _rl="$(recover_roots)"
+    if [ -n "${FORGE_TEST_SANDBOX:-}" ]; then   # G1-PRECHECK
+        local _wc="${FORGE_WATCH_CACHE_DIR:-$HOME/.cache/forge-watch}"
+        FORGE_SB_ROOTS="$_rl" _sandbox_check gc "$_wc" "$_wc/launchd.out" "$_wc/launchd.err" || return 65
+    fi
+    printf '%s\n' "$_rl" | while read -r r; do
+        [ -n "$r" ] || continue
+        _grc=0
+        { [ -d "$r/.dev" ] && gc_root "$r"; } || _grc=$?
+        [ "$_grc" -ne 65 ] || exit 65        # sandbox refusal only: gc_root never returns 65 when unset
+    done || return 65
     gc_watch_logs
     return 0
 }
@@ -2908,6 +3003,7 @@ GC_LABEL="com.forge.gc"
 GC_PLIST="$HOME/Library/LaunchAgents/$GC_LABEL.plist"
 
 gc_launchd_install() {
+    _sandbox_refuse_service "gc_launchd_install"
     local cache="$HOME/.cache/forge-gc"
     mkdir -p "$cache" "$(dirname "$GC_PLIST")"
     cat > "$GC_PLIST" <<PLISTEOF
@@ -2939,6 +3035,7 @@ PLISTEOF
 }
 
 gc_launchd_uninstall() {
+    _sandbox_refuse_service "gc_launchd_uninstall"
     launchctl unload "$GC_PLIST" 2>/dev/null || true
     rm -f "$GC_PLIST"
     echo "Unloaded and removed launchd agent $GC_LABEL."
@@ -2988,6 +3085,7 @@ RECOVER_PLIST="$HOME/Library/LaunchAgents/$RECOVER_LABEL.plist"
 # retry — StartInterval gives the retry cadence; once a boot is handled every
 # fire is a boot-id no-op (final-plan Divergence 4 / Risk R-8).
 recover_launchd_install() {
+    _sandbox_refuse_service "recover_launchd_install"
     local cache="$HOME/.cache/forge-recover"
     mkdir -p "$cache" "$(dirname "$RECOVER_PLIST")"
     cat > "$RECOVER_PLIST" <<PLISTEOF
@@ -3019,6 +3117,7 @@ PLISTEOF
 }
 
 recover_launchd_uninstall() {
+    _sandbox_refuse_service "recover_launchd_uninstall"
     launchctl unload "$RECOVER_PLIST" 2>/dev/null || true
     rm -f "$RECOVER_PLIST"
     echo "Unloaded and removed launchd agent $RECOVER_LABEL."
@@ -3050,6 +3149,13 @@ cmd_recover() {
         printf 'forge: recover: --force requires an explicit --root AND --session\n' >&2; exit 64
     fi
     [ "$explicit" = "1" ] || recover_roots > "$rootsf"
+    if [ -n "${FORGE_TEST_SANDBOX:-}" ] && [ "$mode" != "print-registry" ]; then
+        local _sf=""
+        [ "$mode" = "service" ] && _sf="${FORGE_RECOVER_STATE_FILE:-$HOME/.cache/forge-recover/boot-state.json}"
+        if ! FORGE_SB_ROOTS="$(cat "$rootsf")" _sandbox_check recover "$_sf" "${FORGE_RECOVER_LOCK_DIR:-}"; then
+            rm -f "$rootsf"; exit 65
+        fi
+    fi
     local rc=0
     FORGE_RECOVER_MODE="$mode" FORGE_RECOVER_ROOTS_FILE="$rootsf" \
     FORGE_RECOVER_SESSION="$session" FORGE_RECOVER_YES="$yes" \

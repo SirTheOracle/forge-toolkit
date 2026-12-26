@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -381,6 +382,33 @@ _author_host_finish "$root" slug coding "$delivery" claude-sonnet DONE /dev/null
         (tree / "mode").write_bytes(b"later")
         with self.assertRaisesRegex(Refused, "AUTHOR_UNCHECKPOINTED_CHANGES"):
             self.series.materialize("slug", "coding-author", self.author, "DONE")
+
+
+    def test_author_gate_accepts_the_real_runtime_config_path(self):
+        # C8 (cc-thread-from-session-transcript): _author_gate passed ".../bin/../config/..." and
+        # secure_bytes refused the unnormalized parent (AUTHOR_PATH_SYMLINK) on every author stage.
+        bridge = (TOOLKIT / os.environ.get("FORGE_AUTHOR_GATE_BRIDGE", "bin/forge-bridge")).read_text()
+        definitions = []
+        for name in ("_author", "_author_gate"):
+            function = re.search(rf"(?ms)^{name}\(\) [{{(]\n.*?^[}})]$", bridge)
+            self.assertIsNotNone(function, name)
+            definitions.append(function.group())
+        harness = "\n".join(definitions) + r"""
+_forge_sibling_bin() { printf '%s\n' "$toolkit_bin"; }
+toolkit_bin="$1"
+root="$2"
+broker_fixture() { cat >/dev/null; printf '[]\n'; }
+FORGE_BROKER_BIN=broker_fixture
+ID_target_session=forge
+ID_target_incarnation=12
+_author_gate "$root" slug fix-code-author workspace
+"""
+        result = subprocess.run(
+            ["bash", "-c", harness, "gate", str(TOOLKIT / "bin/forge"), str(self.root)],
+            capture_output=True, text=True, timeout=15,
+        )
+        self.assertNotIn("AUTHOR_PATH_SYMLINK", result.stderr)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 if __name__ == "__main__":

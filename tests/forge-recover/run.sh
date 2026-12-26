@@ -12,6 +12,12 @@ PASS=0; FAIL=0
 ok(){ PASS=$((PASS+1)); printf '  ok: %s\n' "$1"; }
 bad(){ FAIL=$((FAIL+1)); printf '  FAIL: %s\n' "$1"; }
 export FORGE_WATCH_TRIGGER=0 FORGE_RECOVER_VERIFY_SLEEP=0 FORGE_RECOVER_VERIFY_RETRIES=1
+# cc-thread-from-session-transcript G1: sandbox guard + scratch discovery seams. The bridge is
+# pinned before any HOME change so infra_contradiction_sessions keeps today's bridge.
+export FORGE_BRIDGE_BIN="${FORGE_BRIDGE_BIN:-$HOME/bin/forge-bridge}"
+USERSITE="$(python3 -c 'import site; print(site.getusersitepackages())')"
+mkdir -p "$WORK/home"; : > "$WORK/watch-roots-none"; : > "$WORK/tmux-none.tsv"
+export FORGE_TEST_SANDBOX="$WORK" FORGE_REGISTRY_FILE="$WORK/registry-none.yml" FORGE_WATCH_ROOTS_FILE="$WORK/watch-roots-none" FORGE_TMUX_LIST="$WORK/tmux-none.tsv"
 
 # rec <dir> <file> <json...>  — write an attention record fixture (mode 600)
 rec(){ local d="$1" f="$2"; shift 2; printf '%s' "$*" > "$d/.dev/attention/$f"; chmod 600 "$d/.dev/attention/$f"; }
@@ -33,7 +39,20 @@ ghost_fixtures(){ local d="$1" s="${2:-ghost}" ts="${3:-2026-07-10T10:00:00Z}"
   printf 'fall'    > "$d/.dev/attention/payloads/response.$s.txt"
   printf 'active_pipeline: slug-g\nlast_stage_completed: implementation\nlast_stage_status: done\nnext_stage: impl-review\nupdated_at: "%s"\n' "$ts" > "$d/.dev/forge-context.$s.yml"
 }
-recov(){ "$FORGE" recover "$@"; }
+recov(){ HOME="$WORK/home" PYTHONPATH="$USERSITE" "$FORGE" recover "$@"; }
+# G1 decoy preflight: a registry decoy outside $WORK must be refused (rc 65) and left intact.
+DECOY="$(mktemp -d "${TMPDIR:-/tmp}/frec-decoy.XXXXXX")"; DECOY="$(cd "$DECOY" && pwd -P)"
+trap 'rm -rf "$WORK" "$DECOY"' EXIT
+git -C "$DECOY" init -q; mkdir -p "$DECOY/.dev/attention"
+printf '{"schema":"cc-attention/1","event":"stop","session":"ghost","emitted_at":"2026-07-10T10:00:00Z"}' > "$DECOY/.dev/attention/stop.ghost.json"
+touch -t 202001010000 "$DECOY/.dev/attention/stop.ghost.json"; DSUM="$(shasum "$DECOY/.dev/attention/stop.ghost.json")"
+printf 'repos:\n  d:\n    path: "%s"\n' "$DECOY" > "$WORK/decoy-reg.yml"
+pre_rc=0; pre_err="$(FORGE_REGISTRY_FILE="$WORK/decoy-reg.yml" FORGE_RECOVER_TMUX_STATUS=no-server recov --apply --yes 2>&1 >/dev/null)" || pre_rc=$?
+if [ "$pre_rc" -ne 65 ] || ! printf '%s' "$pre_err" | grep -qF 'REFUSED recover' \
+   || [ "$(shasum "$DECOY/.dev/attention/stop.ghost.json" 2>/dev/null)" != "$DSUM" ] \
+   || ls -d "$DECOY/.dev/attention/archive/recover-"* >/dev/null 2>&1; then
+  echo "ISOLATION GUARD BROKEN (rc=$pre_rc): $pre_err"; exit 2
+fi
 
 echo "── T1: --print-registry is valid JSON covering every writer schema ──"
 REG="$WORK/reg.json"; recov --print-registry > "$REG" 2>/dev/null
@@ -266,7 +285,7 @@ echo "$out" | grep -q "UNKNOWN" && ok "unknown reported" || bad "not reported"
 
 echo "── T20: unreachable root is a per-root skip, not a global abort ──"
 new_root t20; ghost_fixtures "$R"
-out=$(FORGE_RECOVER_TMUX_STATUS=no-server recov --root "/nonexistent-root-xyz" --root "$R" --dry-run 2>&1); rc=$?
+out=$(FORGE_RECOVER_TMUX_STATUS=no-server recov --root "$WORK/nonexistent-root-xyz" --root "$R" --dry-run 2>&1); rc=$?
 echo "$out" | grep -q "skipped" && ok "missing root skipped with warning" || bad "no skip line"
 [ "$rc" -eq 2 ] && ok "other root still scanned (exit 2, candidates)" || bad "exit=$rc want 2"
 

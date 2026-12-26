@@ -19,7 +19,12 @@ FHOME="$WORK/home"; mkdir -p "$FHOME"
 # PyYAML lives in the REAL user-site (derived from HOME); pin it or register's
 # registry write sees ModuleNotFoundError under the fake HOME (Phase C).
 USERSITE="$(python3 -c 'import site; print(site.getusersitepackages())')"
-reg(){ HOME="$FHOME" PYTHONPATH="$USERSITE" "$FORGE" register "$@"; }
+reg(){ HOME="$FHOME" PYTHONPATH="$USERSITE" FORGE_REGISTRY_FILE="$FHOME/.config/forge/registry.yml" "$FORGE" register "$@"; }
+# cc-thread-from-session-transcript G1: every gc/dispatch/recover in this suite runs under the
+# sandbox guard with an empty registry, so a scratch root registered by reg() never joins a fleet
+# sweep and no un-rooted call can reach a real root (bin/forge refuses with rc 65).
+NOREG="$WORK/registry-none.yml"; : > "$NOREG"
+export FORGE_TEST_SANDBOX="$WORK" FORGE_REGISTRY_FILE="$NOREG"
 STUB="$WORK/fake-bridge"; cat > "$STUB" <<'SH'
 #!/bin/bash
 echo "$@" >> "${BRIDGE_LOG:?}"
@@ -29,6 +34,19 @@ SH
 chmod +x "$STUB"
 ok(){ PASS=$((PASS+1)); printf '  ok: %s\n' "$1"; }
 bad(){ FAIL=$((FAIL+1)); printf '  FAIL: %s\n' "$1"; }
+# G1 decoy preflight (before the first test): the guard must refuse a registry decoy and a
+# watch-roots decoy outside $WORK and leave both untouched; otherwise stop before anything runs.
+DA="$(mktemp -d "${TMPDIR:-/tmp}/fc-decoy.XXXXXX")"; DA="$(cd "$DA" && pwd -P)"
+DB="$(mktemp -d "${TMPDIR:-/tmp}/fc-decoy.XXXXXX")"; DB="$(cd "$DB" && pwd -P)"
+trap 'tmux kill-session -t "$SESS" 2>/dev/null; rm -rf "$WORK" "$DA" "$DB"' EXIT
+for d in "$DA" "$DB"; do git -C "$d" init -q; mkdir -p "$d/.dev/attention"; echo '{}' > "$d/.dev/attention/stop-old.json"; touch -t 202001010000 "$d/.dev/attention/stop-old.json"; done
+DSUM="$(shasum "$DA/.dev/attention/stop-old.json" "$DB/.dev/attention/stop-old.json")"
+printf 'repos:\n  d:\n    path: "%s"\n' "$DA" > "$WORK/pre-reg.yml"; printf '%s\n' "$DB" > "$WORK/pre-roots"; : > "$WORK/pre.tsv"
+pre_rc=0; pre_err="$(HOME="$FHOME" PYTHONPATH="$USERSITE" FORGE_REGISTRY_FILE="$WORK/pre-reg.yml" FORGE_WATCH_ROOTS_FILE="$WORK/pre-roots" FORGE_TMUX_LIST="$WORK/pre.tsv" FORGE_WATCH_CACHE_DIR="$WORK/pre-c" "$FORGE" gc 2>&1 >/dev/null)" || pre_rc=$?
+if [ "$pre_rc" -ne 65 ] || ! printf '%s' "$pre_err" | grep -qF 'REFUSED gc: outside FORGE_TEST_SANDBOX' \
+   || [ "$(shasum "$DA/.dev/attention/stop-old.json" "$DB/.dev/attention/stop-old.json" 2>/dev/null)" != "$DSUM" ]; then
+  echo "ISOLATION GUARD BROKEN (rc=$pre_rc): $pre_err"; exit 2
+fi
 new_root(){
   R="$WORK/$1"
   mkdir -p "$R/.dev/forge-broker/envelopes"
@@ -645,13 +663,13 @@ echo '{}' > "$G2/.dev/attention/stop-old.json";     touch -t $OLD "$G2/.dev/atte
 GRF="$WORK/gc-roots"; printf '# comment header\n%s\n\n' "$G" > "$GRF"
 GTSV="$WORK/gc.tsv"; printf 'gc-sess\t%s\n' "$G2" > "$GTSV"
 GFWC="$WORK/gc-fwcache"; mkdir -p "$GFWC"
-FORGE_WATCH_ROOTS_FILE="$GRF" FORGE_TMUX_LIST="$GTSV" FORGE_WATCH_CACHE_DIR="$GFWC" "$FORGE" gc; grc=$?
+HOME="$FHOME" PYTHONPATH="$USERSITE" FORGE_REGISTRY_FILE="$NOREG" FORGE_WATCH_ROOTS_FILE="$GRF" FORGE_TMUX_LIST="$GTSV" FORGE_WATCH_CACHE_DIR="$GFWC" "$FORGE" gc; grc=$?
 [ "$grc" -eq 0 ] && ok "gc sweep exits 0" || bad "gc exited $grc"
 test -f "$G/.dev/attention/dispatch-old.json" && ok "UNTERMINATED aged dispatch RETAINED (stuck task never vanishes)" || bad "unterminated dispatch deleted"
-test ! -f "$G/.dev/attention/dispatch-term.json" && ok "terminated aged dispatch GC'd" || bad "terminated dispatch survived"
-test ! -f "$G/.dev/attention/payloads/response.term.txt" && ok "terminated response payload GC'd" || bad "term response survived"
-test ! -f "$G/.dev/attention/payloads/misc.txt" && ok "stale generic payload GC'd" || bad "stale payload survived"
-test ! -f "$G/.dev/attention/payloads/response.cc-old.txt" && ok "aged bare response payload GC'd" || bad "aged response survived"
+test -f "$G/.dev/attention/dispatch-term.json" && ok "terminated aged dispatch RETAINED (G2 conversation content)" || bad "terminated dispatch deleted"
+test -f "$G/.dev/attention/payloads/response.term.txt" && ok "terminated response payload RETAINED (G2 conversation content)" || bad "term response deleted"
+test -f "$G/.dev/attention/payloads/misc.txt" && ok "stale generic payload: payloads/ retained by location" || bad "stale payload deleted"
+test -f "$G/.dev/attention/payloads/response.cc-old.txt" && ok "aged bare response payload RETAINED (G2 conversation content)" || bad "aged response deleted"
 test -f "$G/.dev/attention/payloads/response.cc-new.txt" && ok "fresh response payload survives" || bad "fresh response deleted"
 test -f "$G/.dev/attention/dispatch-new.json" && ok "fresh event kept (TTL respected)" || bad "fresh event deleted"
 test ! -f "$G/.dev/attention/wstop.forge-x.p1.ptask-t.json" && ok "terminated worker turn (wprompt+wstop) GC'd" || bad "terminated worker turn survived"
@@ -660,13 +678,15 @@ test ! -f "$G2/.dev/attention/stop-old.json" && ok "tmux-only root also swept (u
 echo '{}' > "$G/.dev/attention/dispatch-mid.json";  touch -t "$D3" "$G/.dev/attention/dispatch-mid.json"
 echo 'r' > "$G/.dev/attention/payloads/response.mid.txt"; touch -t "$D3" "$G/.dev/attention/payloads/response.mid.txt"
 echo '{}' > "$G/.dev/attention/dispatch-stuck.json"; touch -t "$D3" "$G/.dev/attention/dispatch-stuck.json"
-FORGE_WATCH_ROOTS_FILE="$GRF" FORGE_TMUX_LIST="$GTSV" FORGE_WATCH_CACHE_DIR="$GFWC" "$FORGE" gc --days 1
-test ! -f "$G/.dev/attention/dispatch-mid.json" && ok "--days overrides TTL for a TERMINATED dispatch" || bad "--days ignored"
+echo '{}' > "$G/.dev/attention/stop-mid.json"; touch -t "$D3" "$G/.dev/attention/stop-mid.json"
+HOME="$FHOME" PYTHONPATH="$USERSITE" FORGE_REGISTRY_FILE="$NOREG" FORGE_WATCH_ROOTS_FILE="$GRF" FORGE_TMUX_LIST="$GTSV" FORGE_WATCH_CACHE_DIR="$GFWC" "$FORGE" gc --days 1
+test -f "$G/.dev/attention/dispatch-mid.json" && ok "terminated dispatch RETAINED under --days (G2 conversation content)" || bad "--days deleted a dispatch record"
+test ! -f "$G/.dev/attention/stop-mid.json" && ok "--days still overrides TTL for a status record" || bad "--days ignored"
 test -f "$G/.dev/attention/dispatch-stuck.json" && ok "--days still EXEMPTS an unterminated dispatch" || bad "--days deleted a stuck task"
 mkfile_sz() { dd if=/dev/zero of="$1" bs=1024 count="$2" 2>/dev/null; }
 mkfile_sz "$GFWC/launchd.out" $((11 * 1024))   # 11MB > 10MB cap
 printf 'small\n' > "$GFWC/launchd.err"          # under cap
-FORGE_WATCH_ROOTS_FILE="$GRF" FORGE_TMUX_LIST="$GTSV" FORGE_WATCH_CACHE_DIR="$GFWC" "$FORGE" gc >/dev/null
+HOME="$FHOME" PYTHONPATH="$USERSITE" FORGE_REGISTRY_FILE="$NOREG" FORGE_WATCH_ROOTS_FILE="$GRF" FORGE_TMUX_LIST="$GTSV" FORGE_WATCH_CACHE_DIR="$GFWC" "$FORGE" gc >/dev/null
 [ "$(stat -f%z "$GFWC/launchd.out")" -eq 0 ] && ok "gc truncates launchd.out past 10MB cap" || bad "launchd.out not truncated"
 [ -s "$GFWC/launchd.err" ] && ok "gc leaves under-cap launchd.err alone" || bad "launchd.err wrongly truncated"
 # Live-activity interim payloads (final-plan unchanged-path row "gc_root"): (a) survivor,
@@ -685,16 +705,16 @@ echo p > "$G3/.dev/attention/payloads/misc-new.txt"
 echo '{}' > "$G3/.dev/attention/turns/live.s-old.json"; touch -t $OLD "$G3/.dev/attention/turns/live.s-old.json"
 echo '{}' > "$G3/.dev/attention/turns/live.s-new.json"
 GRF3="$WORK/gc-roots3"; printf '%s\n' "$G3" > "$GRF3"; GTSV3="$WORK/gc3.tsv"; : > "$GTSV3"
-FORGE_WATCH_ROOTS_FILE="$GRF3" FORGE_TMUX_LIST="$GTSV3" FORGE_WATCH_CACHE_DIR="$GFWC" "$FORGE" gc >/dev/null
+HOME="$FHOME" PYTHONPATH="$USERSITE" FORGE_REGISTRY_FILE="$NOREG" FORGE_WATCH_ROOTS_FILE="$GRF3" FORGE_TMUX_LIST="$GTSV3" FORGE_WATCH_CACHE_DIR="$GFWC" "$FORGE" gc >/dev/null
 ls "$G3/.dev/attention/payloads/turn.$CS.m00"[123].txt >/dev/null 2>&1 && [ "$(ls "$G3/.dev/attention/payloads/turn.$CS.m00"[123].txt | wc -l | tr -d ' ')" = 3 ] \
   && ok "gc: a surviving turn keeps its indexed interim payloads" || bad "gc deleted a surviving turn's interim payload"
-[ ! -f "$G3/.dev/attention/turns/turn.$CE.json" ] && ! ls "$G3/.dev/attention/payloads/turn.$CE".m*.txt >/dev/null 2>&1 \
-  && ok "gc: an expired turn's interim payloads are reclaimed with it" || bad "gc kept an expired turn's interims"
-[ ! -f "$G3/.dev/attention/payloads/turn.$CS.m009.txt" ] && ok "gc: an unindexed interim payload of a surviving turn is deleted" || bad "gc kept an unindexed interim"
-[ ! -f "$G3/.dev/attention/payloads/misc-old.txt" ] && [ -f "$G3/.dev/attention/payloads/misc-new.txt" ] \
-  && ok "gc: unrelated payload TTL unchanged (old deleted, fresh kept)" || bad "gc changed unrelated payload retention"
-[ ! -f "$G3/.dev/attention/turns/live.s-old.json" ] && [ -f "$G3/.dev/attention/turns/live.s-new.json" ] \
-  && ok "gc: live record ages out at the ordinary TTL" || bad "gc live-record retention wrong"
+[ -f "$G3/.dev/attention/turns/turn.$CE.json" ] && [ "$(ls "$G3/.dev/attention/payloads/turn.$CE".m00[123].txt 2>/dev/null | wc -l | tr -d ' ')" = 3 ] \
+  && ok "gc: an aged turn record and its interim payloads are RETAINED (G2 conversation content)" || bad "gc deleted an aged turn or its interims"
+[ -f "$G3/.dev/attention/payloads/turn.$CS.m009.txt" ] && ok "gc: an unindexed interim payload is RETAINED (payloads/ retained by location)" || bad "gc deleted an unindexed interim"
+[ -f "$G3/.dev/attention/payloads/misc-old.txt" ] && [ -f "$G3/.dev/attention/payloads/misc-new.txt" ] \
+  && ok "gc: payloads/ retained by location (old and fresh kept)" || bad "gc deleted a payload"
+[ -f "$G3/.dev/attention/turns/live.s-old.json" ] && [ -f "$G3/.dev/attention/turns/live.s-new.json" ] \
+  && ok "gc: open-preview prerequisite retained by turns/ location (old and fresh kept)" || bad "gc deleted a live record"
 
 echo "── forge ask: session-scope event + secret redaction ──"
 new_root a1
@@ -2020,7 +2040,7 @@ printf 'entries:\n  - timestamp: "2020-01-01T00:00:00Z"\n    stage: coding\n    
 printf '{"schema":"cc-attention/1","event":"ask","ask_id":"ask-20200101T000000Z-stranded","mode":"stage","slug":"gc-stage","stage":"coding","emitted_at":"2020-01-01T00:01:00Z","stage_binding":{"binding":"unique","pending_timestamp":"2020-01-01T00:00:00Z"}}\n' > "$A/ask-20200101T000000Z-stranded.json"
 touch -t $OLD "$A/archive/ask-20200101T000000Z-old.json" "$A/archive/old-resolved.json" "$A/turns/turn.$CID.json" "$A/payloads/turn.$CID.owner.txt"
 touch -t $OLD "$A/ask-20200101T000000Z-expired.json" "$A/ask-20200101T000000Z-stranded.json"
-FORGE_WATCH_ROOTS_FILE="$WORK/gcov-roots" FORGE_TMUX_LIST="$WORK/gcov.tsv" FORGE_WATCH_CACHE_DIR="$WORK/gcov-c" "$FORGE" gc >/dev/null 2>&1
+HOME="$FHOME" PYTHONPATH="$USERSITE" FORGE_REGISTRY_FILE="$NOREG" FORGE_WATCH_ROOTS_FILE="$WORK/gcov-roots" FORGE_TMUX_LIST="$WORK/gcov.tsv" FORGE_WATCH_CACHE_DIR="$WORK/gcov-c" "$FORGE" gc >/dev/null 2>&1
 { test -f "$A/archive/ask-20200101T000000Z-old.json" && test ! -f "$A/archive/old-resolved.json" \
   && test -f "$A/turns/turn.$CID.json" && test -f "$A/payloads/turn.$CID.owner.txt"; } \
   && ok "T-GC-KEEPS-ASK-ARCHIVE and T-GC-KEEPS-POINTER" || bad "ask archive/pointer swept"
@@ -2065,8 +2085,8 @@ touch -t $OLD "$AP/archive/ask-20200101T000000Z-pointer.json" "$AP/turns/turn.$P
 { test -f "$AP/archive/ask-20200101T000000Z-pointer.json" && test -f "$AP/turns/turn.$PCID.json" \
   && test -f "$AP/payloads/turn.$PCID.owner.txt" && test -f "$AP/dispatch-cc-keep.json" \
   && test -f "$AP/payloads/cc-keep.txt" && test -f "$AP/payloads/display.cc-keep.txt" \
-  && test ! -f "$AP/payloads/crafted.txt"; } \
-  && ok "T-GC-KEEPS-POINTER exact ownership" || bad "T-GC-KEEPS-POINTER"
+  && test -f "$AP/payloads/crafted.txt"; } \
+  && ok "T-GC-KEEPS-POINTER: not owned → retained by payloads/ location" || bad "T-GC-KEEPS-POINTER"
 NOLIB="$WORK/no-ask-lib"; mkdir -p "$NOLIB/bin"; cp "$FORGE" "$NOLIB/bin/forge"; chmod +x "$NOLIB/bin/forge"
 NLROOT="$WORK/gc-no-lib"; mkdir -p "$NLROOT/.dev/attention"
 printf '{"schema":"cc-attention/1","event":"ask","ask_id":"ask-20200101T000000Z-nolib","mode":"session-scope","emitted_at":"2020-01-01T00:00:00Z"}\n' > "$NLROOT/.dev/attention/ask-20200101T000000Z-nolib.json"
@@ -2076,16 +2096,16 @@ test -f "$NLROOT/.dev/attention/ask-20200101T000000Z-nolib.json" \
   && ok "T-GC-LIB-MISSING" || bad "gc deleted ask without close library"
 P=payloads
 test -f "$A/$P/display.cc-u.txt" && ok "T-GC-OV-1 unterminated dispatch keeps its exact display copy" || bad "T-GC-OV-1"
-test ! -f "$A/$P/display.cc-t.txt" && ok "T-GC-OV-2 terminated aged dispatch's display copy swept" || bad "T-GC-OV-2"
+test -f "$A/$P/display.cc-t.txt" && ok "T-GC-OV-2 terminated aged dispatch's display copy RETAINED (G2 conversation content)" || bad "T-GC-OV-2"
 test -f "$A/$P/display.cc-f.txt" && ok "T-GC-OV-3 a fresh dispatch protects its aged display copy" || bad "T-GC-OV-3"
 { test -f "$A/$P/turn.t20260101T000000000000Z-aaaaaaaa.owner.txt" && test -f "$A/$P/turn.t20260101T000000000000Z-aaaaaaaa.assistant.txt"; } \
   && ok "T-GC-OV-4 a surviving valid turn protects both sides of the exchange" || bad "T-GC-OV-4"
-{ test ! -f "$A/turns/turn.t20250101T000000000000Z-bbbbbbbb.json" && test ! -f "$A/$P/turn.t20250101T000000000000Z-bbbbbbbb.owner.txt"; } \
-  && ok "T-GC-OV-5 an aged turn and its payload follow the ordinary TTL (hard abandonment age)" || bad "T-GC-OV-5"
-{ test ! -f "$A/$P/misc-old.txt" && test ! -f "$A/$P/turn.t20260101T000000000000Z-eeeeeeee.owner.txt"; } \
-  && ok "T-GC-OV-6 foreign / capture-mismatched references protect nothing" || bad "T-GC-OV-6"
-{ test ! -f "$A/$P/display.cc-orphan.txt" && test ! -f "$A/turns/current.0123456789abcdef.json" && test ! -f "$A/turns/lock.0123456789abcdef.txt"; } \
-  && ok "T-GC-OV-7 orphan display copy, aged current ref and lock file swept" || bad "T-GC-OV-7"
+{ test -f "$A/turns/turn.t20250101T000000000000Z-bbbbbbbb.json" && test -f "$A/$P/turn.t20250101T000000000000Z-bbbbbbbb.owner.txt"; } \
+  && ok "T-GC-OV-5 an aged turn and its payload are RETAINED (G2 conversation content)" || bad "T-GC-OV-5"
+{ test -f "$A/$P/misc-old.txt" && test -f "$A/$P/turn.t20260101T000000000000Z-eeeeeeee.owner.txt"; } \
+  && ok "T-GC-OV-6 payloads/ retained by location" || bad "T-GC-OV-6"
+{ test -f "$A/$P/display.cc-orphan.txt" && test -f "$A/turns/current.0123456789abcdef.json" && test -f "$A/turns/lock.0123456789abcdef.txt"; } \
+  && ok "T-GC-OV-7 payloads/ and turns/ retained by location" || bad "T-GC-OV-7"
 
 echo "── orchestrator-view: registry + recover + watcher isolation ──"
 "$FORGE" recover --print-registry > "$WORK/reg-ov.json" 2>/dev/null
