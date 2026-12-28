@@ -725,3 +725,322 @@ def test_a_valid_selection_with_an_unreadable_log_shows_nothing_and_names_the_lo
     got = ini.collect(str(root), sess(root))
     assert got.progress is None and got.selection.state == "ok" and got.record.state == "ok"
     assert got.log.state == "malformed" and "entry 1 is not a mapping" in got.log.detail
+
+
+# ── cc-progress-bar-settles: settled runs, the shared classifier, confirmations (B1-B19, W5) ──────
+# Synthetic fixtures only (the repository is public).
+
+BUILD_STAGES = ("proposal", "review", "incorporate", "implementation", "impl-review", "coding", "qa")
+RESPONSES = json.loads((CORPUS / "responses.json").read_text())
+
+
+def _through(last_stage, start=1):
+    """FORGE_DONE rows for the build stages up to and including `last_stage`, log indexes 0.."""
+    stages = BUILD_STAGES[:BUILD_STAGES.index(last_stage) + 1]
+    return [done(s, n) for n, s in enumerate(stages, start)]
+
+
+def _added(rec, *steps):
+    for sid, title, stage in steps:
+        rec["steps"].insert(len(rec["steps"]) - 1, {"id": sid, "title": title, "stages": [stage]})
+    assert ini.validate_record(rec, rec["id"]) == [], ini.validate_record(rec, rec["id"])
+    return rec
+
+
+def _sequences():
+    spec = importlib.util.spec_from_file_location("bridge_initiative_seq", REPO / "tests/forge-bridge/test_initiative.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.sequence_case
+
+
+def _reader_held(rec, entries, st):
+    rows = ini.run_rows(rec, entries)
+    at = rec["steps"].index(st)
+    later = any(r.stage in ini.group(s) for s in rec["steps"][at + 1:] for r in rows)
+    return ini._evaluate(st, later, rows, rec.get("attempts") or [], rec["run"]["id"],
+                         settled_by_merge=ini.pr_step_done(rec.get("prs")), ignore_open=rec["status"] == "closed").held
+
+
+def test_b1_settled_quick_fix_with_no_fix_qa_row_is_full(root):
+    rec = record("cq", "fix", skip_before="fix-code", status="closed", closed_reason="merged", prs=[_pr(148, "merged", 30)])
+    p = project(rec, [done("fix-code", 1)], sess(root))
+    assert (p.done, p.total, p.skipped) == (2, 2, 5) and filled(p) == (2, 2)
+    fq = step(p, "fix-qa")
+    assert (fq.state, fq.skip_reason) == ("skipped", "not run in this initiative before the PR merged")
+    assert (p.current_step, p.text, p.condition, p.attention) == ("pr", "PR #148 merged", "closed", False)
+    assert not any(s.state == "current" for s in p.steps)
+    assert "skipped_at" not in next(s for s in rec["steps"] if s["id"] == "fix-qa")          # never written
+
+
+def test_b2_settled_build_skips_never_reached_added_steps_and_names_the_superseded_gap(root):
+    rec = _added(record("ob", status="closed", closed_reason="merged", prs=[_pr(142, "merged", 40)]),
+                 ("g0-impl", "Group 0 implementation", "g0-impl"), ("g0-probe", "Group 0 probe", "g0-probe"),
+                 ("g0-probe-adhoc", "Group 0 probe ad hoc", "g0-probe-adhoc"))
+    logs = _through("implementation") + [row("impl-review", 5, "FORGE_SUPERSEDED: impl-review — re-dispatched"),
+                                         done("coding", 6), done("qa", 7), done("verify", 8, "CLEAR"), done("g0-impl", 9)]
+    p = project(rec, logs, sess(root))
+    assert [step(p, s).state for s in ("g0-probe", "g0-probe-adhoc")] == ["skipped", "skipped"]
+    assert {step(p, s).skip_reason for s in ("g0-probe", "g0-probe-adhoc")} == {"not run in this initiative before the PR merged"}
+    assert step(p, "impl-review").state == "unrecorded"
+    assert (p.done, p.total, p.skipped) == (9, 10, 2) and filled(p) == (9, 10)
+    assert p.text == "PR #142 merged · no completion recorded: Implementation review"
+    assert p.current_step == "pr" and not any(s.state == "current" for s in p.steps)
+
+
+def test_b3_merged_run_with_an_unpassed_verify_is_one_short_and_names_it(root):
+    rec = record("pv", prs=[_pr(1058, "merged", 40)])
+    p = project(rec, _through("qa") + [done("verify", 9, "ISSUES_REMAIN")], sess(root))
+    assert step(p, "verify").state == "unrecorded"
+    assert (p.current_step, p.condition, p.attention) == ("pr", "pr_merged", False)
+    assert p.text == "PR #1058 merged · no completion recorded: Verify"
+    assert (p.done, p.total) == (8, 9) and filled(p) == (8, 9)
+
+
+def test_b4_a_merge_credits_the_last_rework_step_and_skips_the_never_reached(root):
+    rec = record("pq", prs=[_pr(7, "merged", 40)])
+    p = project(rec, _through("coding") + [done("qa", 8, "issues.md")], sess(root))
+    assert step(p, "qa").state == "done"
+    v = step(p, "verify")
+    assert (v.state, v.skip_reason) == ("skipped", "not run in this initiative before the PR merged")
+    assert (p.done, p.total, p.skipped, p.text) == (8, 8, 1, "PR #7 merged")
+
+
+def test_b5_a_closed_unmerged_run_is_never_full_and_has_nothing_in_progress(root):
+    rec = record("cl", status="closed", closed_reason="abandoned")
+    p = project(rec, [done("proposal", 1), done("review", 2)], sess(root))
+    assert p.current_step is None and step(p, "pr").state == "todo"
+    skipped = [s for s in p.steps if s.state == "skipped"]
+    assert [s.id for s in skipped] == ["incorporate", "implementation", "impl-review", "coding", "qa", "verify"]
+    assert {s.skip_reason for s in skipped} == {"not run in this initiative before close"}
+    assert (p.done, p.total) == (2, 3) and p.done < p.total
+    assert (p.condition, p.text) == ("closed", "Closed: abandoned · no PR")
+    assert not any(s.state == "current" for s in p.steps)
+
+
+def test_b6_a_closed_run_with_an_open_pr_has_no_current_step(root):
+    rec = record("co", "adhoc", status="closed", closed_reason="superseded", prs=[_pr(4, "open", 4)])
+    for s in rec["steps"][:-1]:
+        s["done_at"] = ts(1)
+    p = project(rec, [], sess(root))
+    assert step(p, "pr").state == "todo" and p.current_step is None
+    assert p.text == "Closed: superseded · PR #4 open · recorded 2030-01-01"
+    assert (p.done, p.total) == (3, 4)
+
+
+def test_b6b_a_merged_plus_open_pr_is_not_settled(root):
+    rec = record("mo", prs=[_pr(1, "merged", 2), _pr(2, "open", 3)])
+    logs = [done("proposal", 1), row("review", 2)]
+    p = project(rec, logs, sess(root))
+    plain = project(record("mo"), logs, sess(root))
+    assert step(p, "review").state == "current" and p.current_step == "review" and p.condition == "running"
+    assert [(s.id, s.state, s.skip_reason) for s in p.steps[:-1]] == [(s.id, s.state, s.skip_reason) for s in plain.steps[:-1]]
+    assert step(p, "pr").state == "current"
+
+
+def test_b7_a_closed_run_with_an_open_final_qa_names_it_never_skips_it(root):
+    rec = record("ot", status="closed", closed_reason="stopped")
+    p = project(rec, _through("coding") + [row("qa", 8)], sess(root))
+    assert step(p, "qa").state == "unrecorded" and step(p, "verify").state == "skipped"
+    assert p.current_step is None and p.condition == "closed" and not any(s.state == "current" for s in p.steps)
+    assert (p.done, p.total) == (6, 8)
+    assert p.text == "Closed: stopped · no PR · no completion recorded: QA"
+
+
+def test_b8_a_merged_run_resumes_only_on_a_claimed_open_row(root):
+    rec = record("mr", prs=[_pr(9, "merged", 40)])
+    base = _through("qa") + [done("verify", 9, "ISSUES_REMAIN")]
+    p = project(rec, base + [row("verify", 10)], sess(root))
+    assert (p.current_step, step(p, "verify").state, p.condition) == ("verify", "current", "running")
+    assert p.text == "Verify"
+    q = project(rec, base + [row("pr-review", 10)], sess(root))                   # unclaimed: still settled
+    assert (q.current_step, q.condition, step(q, "verify").state) == ("pr", "pr_merged", "unrecorded")
+
+
+def test_b9_the_note_rule_and_the_done_family_through_the_projection(root):
+    rec = record("pr9")
+    notes = _through("impl-review") + [done("coding", 16, "8 of 8 groups"), row("coding", 17, "continuation 5 committed (groups 6-8)")]
+    p = project(rec, notes, sess(root))
+    assert step(p, "coding").state == "done"
+    assert (p.done, p.total, p.current_step, p.text) == (6, 9, "qa", "QA")             # forgetoolkit: 6 of 9
+    base = project(record("pr9"), notes[:-1], sess(root))
+    assert (base.done, base.current_step) == (p.done, p.current_step)               # the note displaces nothing
+    rec = record("pr9b", skip_before="coding")
+    for response, ok in (("DONE (orchestrator-recorded; callback expired)", True), ("AGENT_DONE: landed", True),
+                         ("DONE", True), ("coding complete: all groups landed", False), ("DONE_WITH_ERRORS", False),
+                         ("DONE callback refused: DELIVERY_EXPIRED", False), ("DONE! recorded", False),
+                         ("DONEé", False), ("DONE — x", False)):
+        assert (step(project(rec, [row("coding", 1, response)], sess(root)), "coding").state == "done") is ok, response
+    qa = record("pr9c", skip_before="qa")
+    for second in ("continuation 1 committed", "QA stopped early: environment down"):
+        p = project(qa, [done("qa", 1, "issues.md"), row("qa", 2, second), row("verify", 3)], sess(root))
+        assert step(p, "qa").state == "unrecorded", second                          # notes only on coding/fix
+    vf = record("pr9d", skip_before="verify")
+    for response, ok in (("DONE (orchestrator-recorded; reaped): CLEAR", True), ("AGENT_DONE: CLEAR", False),
+                         ("DONE (orchestrator-recorded): ISSUES_REMAIN", False),
+                         ("FORGE_DONE: verify — CLEAR (recovered: DELIVERY_EXPIRED)", True)):
+        assert (step(project(vf, [row("verify", 1, response)], sess(root)), "verify").state == "done") is ok, response
+
+
+def test_b10_a_settled_adhoc_run_names_unticked_and_ticked_steps_as_gaps(root):
+    rec = record("sa", "adhoc", prs=[_pr(3, "merged", 9)])
+    rec["steps"][0]["done_at"] = ts(1)
+    rec["steps"].insert(3, {"id": "s4", "title": "Stage four", "stages": ["adhoc"],
+                            "tasks": [{"id": "k1", "title": "K", "done_at": ts(2)}]})
+    assert ini.validate_record(rec, "sa") == []
+    p = project(rec, [], sess(root))
+    assert [step(p, s).state for s in ("t1", "t2", "t3", "s4")] == ["done", "unrecorded", "unrecorded", "unrecorded"]
+    assert p.skipped == 0 and (p.done, p.total) == (2, 5)
+    assert p.text == "PR #3 merged · no completion recorded: Task two, Task three, Stage four"
+
+
+@pytest.mark.parametrize("case", RESPONSES["responses"], ids=lambda c: c["response"][:40] or "<empty>")
+def test_b12_the_response_corpus_classifies_alike_in_both_copies(case):
+    for side in (ini, writer):
+        assert side.classify_response(case["response"]) == case["class"], side.__name__
+        assert side.done_message(case["response"]) == case["message"], side.__name__
+        assert side.classify_response(None) is None
+
+
+@pytest.mark.parametrize("case", RESPONSES["sequences"], ids=lambda c: c["name"])
+def test_b12_w5_every_sequence_holds_alike_in_the_reader_and_the_writer(case):
+    rec, entries, st = _sequences()(case)
+    assert _reader_held(rec, entries, st) is case["held"]
+    assert writer.step_held(rec, entries, st)[0] is case["held"]
+
+
+def _w5_table(name):
+    """W5 (plan §6.1): the projection tables of B2, B3, B4, B7, B9, B13 and B14, whole records."""
+    if name == "b2":
+        rec = _added(record("w5b2", status="closed", closed_reason="merged", prs=[_pr(142, "merged", 40)]),
+                     ("g0-impl", "Group 0 implementation", "g0-impl"), ("g0-probe", "Group 0 probe", "g0-probe"))
+        return rec, _through("implementation") + [row("impl-review", 5, "FORGE_SUPERSEDED: impl-review — x"),
+                                                  done("coding", 6), done("qa", 7), done("verify", 8, "CLEAR"),
+                                                  done("g0-impl", 9)]
+    if name == "b3":
+        return record("w5b3", prs=[_pr(1058, "merged", 40)]), _through("qa") + [done("verify", 9, "ISSUES_REMAIN")]
+    if name == "b4":
+        return record("w5b4", prs=[_pr(7, "merged", 40)]), _through("coding") + [done("qa", 8, "issues.md")]
+    if name == "b7":
+        return record("w5b7", status="closed", closed_reason="stopped"), _through("coding") + [row("qa", 8)]
+    if name == "b9":
+        return record("w5b9"), _through("impl-review") + [done("coding", 16), row("coding", 17, "continuation 5 committed")]
+    if name == "b13":
+        return record("w5b13", status="closed", closed_reason="abandoned"), _through("coding") + [done("qa", 8, "issues.md")]
+    rec = record("w5b14", skip_before="coding")
+    logs = [row("coding", 1, "FORGE_ERROR: coding — group 2 failed"), row("coding", 2, "continuation 2 committed")]
+    next(s for s in rec["steps"] if s["id"] == "coding").update(confirmed_at=ts(5), confirmed_index=1)
+    if name == "b14-newer":
+        logs.append(row("coding", 3, "FORGE_ERROR: coding — group 3 failed"))
+    return rec, logs
+
+
+@pytest.mark.parametrize("name", ["b2", "b3", "b4", "b7", "b9", "b13", "b14", "b14-newer"])
+def test_w5_every_stage_step_holds_alike_in_both_copies(name):
+    rec, logs = _w5_table(name)
+    bind(rec, logs)
+    for st in rec["steps"]:
+        if writer.group(st) and st.get("kind") != "pr":
+            assert writer.step_held(rec, logs, st)[0] == _reader_held(rec, logs, st), st["id"]
+
+
+def test_b13_an_abandoned_close_gives_rework_no_credit(root):
+    rec = record("ab", status="closed", closed_reason="abandoned")
+    p = project(rec, _through("coding") + [done("qa", 8, "issues.md")], sess(root))
+    assert step(p, "qa").state == "unrecorded" and step(p, "verify").state == "skipped"
+    assert p.text == "Closed: abandoned · no PR · no completion recorded: QA"
+    assert (p.done, p.total) == (6, 8)
+
+
+def test_b14_a_legacy_confirmation_on_a_note_survives_and_a_newer_failure_overrides_it(root):
+    rec = record("lg", skip_before="coding")
+    logs = [row("coding", 1, "FORGE_ERROR: coding — group 2 failed"), row("coding", 2, "continuation 2 committed")]
+    coding = next(s for s in rec["steps"] if s["id"] == "coding")
+    coding.update(confirmed_at=ts(5), confirmed_index=1, confirmed_fingerprint=ini.fingerprint(logs[1]))
+    writer.atomic_write(root / ".dev/initiatives/lg.yml", rec)
+    writer.write_selection(root, "forgetoolkit", INC, "lg", rec["run"]["id"])
+    _log(root, "lg", logs)
+    before = (root / ".dev/initiatives/lg.yml").read_bytes()
+    assert step(ini.collect(str(root), sess(root)).progress, "coding").state == "done"
+    assert (root / ".dev/initiatives/lg.yml").read_bytes() == before                  # the record is not rewritten
+    _log(root, "lg", logs + [row("coding", 3, "FORGE_ERROR: coding — group 3 failed")])
+    assert step(ini.collect(str(root), sess(root)).progress, "coding").state != "done"
+    assert (root / ".dev/initiatives/lg.yml").read_bytes() == before                  # still not rewritten
+
+
+def test_b14b_a_bool_or_non_int_confirmed_index_never_confirms(root):
+    # True == 1 in Python: the reader's _is_index rejects bool, so True cannot confirm row 1.
+    rec, logs, st = _sequences()({"step": "incorporate", "confirm_at": 1,
+                                  "rows": [["incorporate", "FORGE_BLOCKED: incorporate — a"],
+                                           ["incorporate", "FORGE_BLOCKED: incorporate — b"]]})
+    assert _reader_held(rec, logs, st) is True                                         # control: the int confirms
+    for bad in (True, None, "1", 1.0):
+        st["confirmed_index"] = bad
+        assert _reader_held(rec, logs, st) is False, bad
+        assert writer.step_held(rec, logs, st)[0] is False, bad
+
+
+def test_b15_settled_precedence_ignores_unclaimed_rows_and_parked_facts(root):
+    from types import SimpleNamespace
+    rec = record("px", prs=[_pr(5, "merged", 40)])
+    base = _through("qa") + [done("verify", 9, "ISSUES_REMAIN")]
+    p = project(rec, base + [row("verify", 10), row("pr-review", 11)], sess(root))
+    assert (p.current_step, step(p, "verify").state, p.condition) == ("verify", "current", "running")
+    stale = SimpleNamespace(parked=[SimpleNamespace(slug="px", parked_reason="stale park")])
+    q = project(rec, base, sess(root), stale)
+    assert (q.condition, q.attention, q.current_step) == ("pr_merged", False, "pr")
+    r = project(rec, base + [row("pr-review", 10, parked=True)], sess(root))
+    assert (r.condition, r.current_step) == ("pr_merged", "pr")
+    control = project(record("px"), base, sess(root), stale)                          # unsettled: parks as today
+    assert (control.condition, control.text) == ("parked", "Parked: stale park")
+
+
+def test_b16_a_closed_run_with_an_orphan_open_row_on_the_first_pending_step(root):
+    rec = record("orp", status="closed", closed_reason="stopped")
+    p = project(rec, [done("proposal", 1), row("review", 2)], sess(root))
+    assert p.current_step is None and p.condition == "closed"
+    assert step(p, "review").state == "unrecorded"
+    assert p.text == "Closed: stopped · no PR · no completion recorded: Review"
+
+
+@pytest.mark.parametrize("prs,words", [([], "· no PR"), ([("closed", 6)], "· PR #6 closed")])
+def test_b17_the_gap_words_are_never_cut_off(root, prs, words):
+    long_title = "T" * 120                                   # the validator's cap (a 280-character title is invalid)
+    rec = record("lt", "adhoc", status="closed", closed_reason="r" * 200, prs=[_pr(n, s, 9) for s, n in prs])
+    for s in rec["steps"][:-1]:
+        s["done_at"] = ts(1)
+    _added(rec, ("long", long_title, "long-stage"))
+    p = project(rec, [row("long-stage", 1, "FORGE_ERROR: long-stage — x")], sess(root))
+    assert p.text.endswith(" · no completion recorded: " + long_title)
+    assert len(p.text) <= 300 and p.text.startswith("Closed: " + "r" * 100)
+    full = "Closed: " + "r" * 200 + " " + words
+    assert len(full) + len(" · no completion recorded: " + long_title) > 300      # the cut is exercised
+
+
+def test_b18_a_historical_fix_qa_alias_without_capture_stays_a_gap(root):
+    rec = record("ha", "fix", skip_before="fix-code", prs=[_pr(8, "merged", 9)])
+    logs = [done("fix-code", 1), row("fix-qa", 2, "DONE (orchestrator-recorded; callback expired)")]
+    p = project(rec, logs, sess(root))
+    assert step(p, "fix-qa").state == "unrecorded" and p.text == "PR #8 merged · no completion recorded: Fix QA"
+    assert ini.verdict_notes(rec, logs) == ["verdict not captured for the latest fix-qa attempt"]
+    rec["attempts"] = [dict(captured("fix-qa", 1, "PASS"), row_fingerprint="sha256:" + "0" * 64)]
+    assert step(project(rec, logs, sess(root)), "fix-qa").state == "unrecorded"          # another row's capture
+    rec["attempts"] = [captured("fix-qa", 1, "PASS")]
+    p = project(rec, logs, sess(root))
+    assert step(p, "fix-qa").state == "done" and (p.done, p.total) == (3, 3)
+
+
+def test_b19_collect_names_a_missing_verdict_for_a_done_alias_and_only_then(root):
+    def collect_with(response, verdicts=()):
+        rec = record("vn", "fix", skip_before="fix-code")
+        logs = [done("fix-code", 1), row("fix-qa", 2, response)]
+        rec["attempts"] = [dict(captured("fix-qa", 1, v), row_fingerprint=ini.fingerprint(logs[1])) for v in verdicts]
+        writer.atomic_write(root / ".dev/initiatives/vn.yml", rec)
+        writer.write_selection(root, "forgetoolkit", INC, "vn", rec["run"]["id"])
+        _log(root, "vn", logs)
+        return ini.collect(str(root), sess(root))
+    note = ["verdict not captured for the latest fix-qa attempt"]
+    assert collect_with("DONE (orchestrator-recorded; callback expired)").notes == note   # new by design
+    assert collect_with("FORGE_DONE: fix-qa — d").notes == note                          # as on base
+    assert collect_with("FORGE_DONE: fix-qa — d", verdicts=("FAIL",)).notes == []
+    assert collect_with("fix-qa ran; see report").notes == []                            # not done: no note

@@ -6781,8 +6781,8 @@ if command -v tmux >/dev/null 2>&1; then
     || bad "T-INIT-SELECT not-live sel=$(isel) $(out_of isb-new | tr '\n' ' ')"
   ib isel-q initiative start --slug iq --kind fix --title Quick --tier quick --select
   { [ "$(isel | cut -d' ' -f1)" = iq ] \
-    && [ "$(ifield iq '[s.get("skip_reason") for s in d["steps"]]')" = "['not requested', 'quick tier', 'quick tier', 'quick tier', None, None, None]" ]; } \
-    && ok "T-INIT-SELECT --select moves a live selection; --tier quick skips investigate/plan/plan-review, reproduce 'not requested'" \
+    && [ "$(ifield iq '[s.get("skip_reason") for s in d["steps"]]')" = "['not requested', 'quick tier', 'quick tier', 'quick tier', None, 'quick tier', None]" ]; } \
+    && ok "T-INIT-SELECT --select moves a live selection; --tier quick skips investigate/plan/plan-review/fix-qa, reproduce 'not requested'" \
     || bad "T-INIT-SELECT --select sel=$(isel) steps=$(ifield iq '[s.get("skip_reason") for s in d["steps"]]')"
   ib isel-sib initiative start --slug iq-fix --kind fix --title QuickSibling --select
   { [ "$(isel | cut -d' ' -f1)" = iq-fix ] && out_of isel-sib | grep -q 'WARN: follow-up on iq?'; } \
@@ -7007,7 +7007,7 @@ GHBLOCK
   run_in_pane "$DS:0.0" ichk-log "( cd $IR && $IENV FORGE_INITIATIVE_MODE=observe $BRIDGE log --slug ip --stage adhoc --from claude --to codex-b --prompt unclaimed )"
   ib ichk initiative check --slug ip
   ib ichk-close log-response --slug ip --to codex-b --stage adhoc --response done
-  { out_of ishow | grep -q 'stage completion is computed by the Command Center from the log' \
+  { out_of ishow | grep -q 'the Command Center bar uses the same rules (standing above)' \
     && ! out_of ishow | grep -qE '[0-9]+ of [0-9]+' \
     && [ "$(rc_of ichk)" = 0 ] && out_of ichk | grep -q 'record ip: valid' \
     && out_of ichk | grep -q 'UNCLAIMED run row .* stage=adhoc'; } \

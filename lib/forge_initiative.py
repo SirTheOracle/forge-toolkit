@@ -44,6 +44,12 @@ REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 PR_URL_RE = re.compile(r"^https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/([0-9]+)/?$")
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 MESSAGE_RE = re.compile(r"^FORGE_DONE:\s*\S+\s*(?:—|--|-|:)?\s*(.*)$", re.S)   # = the backend's
+#: cc-progress-bar-settles D4/D5, identical in web/backend/src/forge_web/initiative.py and pinned by
+#: tests/fixtures/initiative/responses.json (both suites and capture assert it).
+DONE_RE = re.compile(r"^(?:FORGE_DONE|(?:AGENT_DONE|DONE)(?=$|:|\s*\())")
+NOTE_RE = re.compile(r"^(?:continuation|group|commit group)\s+\d+\s+committed\b", re.I)
+RECOVERED_RE = re.compile(r"^DONE\s*(?:\([^)]*\))?\s*:?\s*(.*)$", re.S)
+NOTE_STEPS = frozenset({"coding", "fix"})
 ANCHOR_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 #: S1 (R3): the entry fields a run's log anchor fingerprints. `response` is excluded because
 #: log-response, callbacks and supersede rewrite it in place.
@@ -115,7 +121,8 @@ TEMPLATES = {
         {"id": "pr", "title": "Pull request", "kind": "pr"},
     ],
 }
-QUICK_SKIPS = ("investigate", "plan", "plan-review")
+#: cc-progress-bar-settles Step 4: the quick route never dispatches fix-qa; scaffold un-skips it if it runs.
+QUICK_SKIPS = ("investigate", "plan", "plan-review", "fix-qa")
 
 
 def group(step) -> list:
@@ -831,6 +838,54 @@ def _message(response):
     return match.group(1).strip() if match else ""
 
 
+def classify_response(response):
+    """cc-progress-bar-settles D4: "done", "note" or "other"; None for an open row. Identical to the
+    backend's classify_response. (Not `classify`: that name is the corpus file helper above.)"""
+    if response is None:
+        return None
+    text = response if isinstance(response, str) else str(response)
+    if DONE_RE.match(text):
+        return "done"
+    if NOTE_RE.match(text):
+        return "note"
+    return "other"
+
+
+def is_note(step, response):
+    """D5: an allowlisted commit-progress line is a bookkeeping note only on the coding/fix step."""
+    return step.get("id") in NOTE_STEPS and classify_response(response) == "note"
+
+
+def done_message(response):
+    """D4: the marker message of a done response (= the backend's done_message)."""
+    text = "" if response is None else (response if isinstance(response, str) else str(response))
+    if classify_response(text) != "done":
+        return ""
+    if text.startswith("FORGE_DONE"):
+        return _message(text)
+    if text.startswith("DONE"):
+        match = RECOVERED_RE.match(text)
+        return match.group(1).strip() if match else ""
+    return ""
+
+
+def _response_text(row):
+    response = row.get("response")
+    return None if response is None else (response if isinstance(response, str) else str(response))
+
+
+def _terminal(step, closed):
+    """D5 over [(log index, row)] closed attempts, oldest first: (the terminal attempt or None, the
+    attempts that are not an eligible note)."""
+    explicit = [(n, r) for n, r in closed if not is_note(step, r.get("response"))]
+    return ((explicit or closed)[-1] if closed else None), explicit
+
+
+def terminal_attempt(record, entries, step):
+    """(log index, row) of the step's terminal attempt under D5, or None when it has no closed attempt."""
+    return _terminal(step, closed_attempts(record, entries, step))[0]
+
+
 def _marker(message, markers):
     return any(re.match(r"^%s(?![A-Za-z0-9_-])" % re.escape(m), message) for m in markers)
 
@@ -846,10 +901,12 @@ def captured_for(record, entries, n, stage):
 
 def step_held(record, entries, step):
     """(held, terminal log index or None): the S6 (R3) completion rule for ONE step, identical to the
-    backend's _evaluate (web/backend/src/forge_web/initiative.py) — the terminal attempt is the
-    highest-index closed run row of the step's group; a confirmation counts only when it names that
-    row by index AND fingerprint; markers, rework (a later step attempted) and captured verdicts as
-    there. `step skip` refuses exactly what the bar would show as done (round 5 B2)."""
+    backend's _evaluate (web/backend/src/forge_web/initiative.py) — the terminal attempt is the newest
+    closed run row of the step's group that is not an allowlisted coding/fix note (D5); done is the
+    shared classifier (D4); a confirmation counts when it names a closed row of the group by index AND
+    fingerprint and no newer closed non-note row exists (D7); markers, rework (a later step attempted,
+    or the PR merged) and captured verdicts as there. `step skip` refuses exactly what the bar would
+    show as done (round 5 B2)."""
     names = group(step)
     if step.get("skipped_at") or step.get("kind") == "pr" or not names:
         return bool(step.get("done_at")) and not names and not step.get("skipped_at"), None
@@ -857,15 +914,18 @@ def step_held(record, entries, step):
     steps = record["steps"]
     at = next(i for i, s in enumerate(steps) if s["id"] == step["id"])
     later = any(r.get("stage") in group(s) for s in steps[at + 1:] for _, r in rows)
+    settled_by_merge = pr_step_done(record.get("prs"))
     closed = [(n, r) for n, r in rows if r.get("stage") in names and r.get("response") is not None]
     if not closed:
         return False, None
-    n, row = closed[-1]
-    response = row["response"] if isinstance(row["response"], str) else str(row["response"])
-    done = response.startswith("FORGE_DONE")
+    (n, row), explicit = _terminal(step, closed)
+    response = _response_text(row)
+    done = classify_response(response) == "done"
     stage = row.get("stage")
-    confirmed_ok = step.get("confirmed_at") is not None and step.get("confirmed_index") == n \
-        and step.get("confirmed_fingerprint") == fingerprint(entries[n])
+    c = step.get("confirmed_index")
+    confirmed_ok = step.get("confirmed_at") is not None and _is_index(c) \
+        and any(m == c and fingerprint(entries[m]) == step.get("confirmed_fingerprint") for m, _ in closed) \
+        and not any(m > c for m, _ in explicit)
     if step.get("verdict_source"):
         captured = captured_for(record, entries, n, stage)
         if captured:
@@ -873,11 +933,11 @@ def step_held(record, entries, step):
         else:
             held = done and confirmed_ok
     elif step.get("done_markers"):
-        held = stage in (step.get("stages") or []) and done and _marker(_message(response), step["done_markers"])
+        held = stage in (step.get("stages") or []) and done and _marker(done_message(response), step["done_markers"])
     elif stage in {"coding-author", "qa-fix-author", "fix-code-author"}:
         held = False
     elif step.get("rework") and step["id"] not in {"coding", "fix"}:
-        held = (done and later) or confirmed_ok
+        held = (done and (later or settled_by_merge)) or confirmed_ok
     else:
         held = (stage in (step.get("stages") or []) and done) or confirmed_ok
     return held, n
@@ -1098,6 +1158,12 @@ def cmd_step(a, out) -> int:
                 if held:
                     raise Invalid("step %s is done (its attempt at log index %d); a completed step "
                                   "cannot be skipped" % (step["id"], done_at))
+                # cc-progress-bar-settles D6: on a settled record (closed, or its PR step done) a step
+                # that has any run row (open or closed) stays the named gap the bar shows (C4).
+                if (record["status"] == "closed" or pr_step_done(record.get("prs"))) \
+                        and any(r.get("stage") in group(step) for _, r in run_rows(record, entries)):
+                    raise Invalid("step %s ran in this run; a settled run keeps it as a named gap "
+                                  "(no completion recorded)" % step["id"])
             if not a.reason or len(a.reason) > 200:
                 raise Invalid("step skip needs --reason (1..200 characters)")
             step["skipped_at"], step["skip_reason"] = now_ts(), a.reason
@@ -1271,6 +1337,12 @@ def cmd_show(a, out) -> int:
     out.info("run %s started %s at log index %d; owners: %s" % (record["run"]["id"], record["run"]["started_at"],
              record["run"]["log_floor"],
              ", ".join("%s/%s" % (o["session"], o["incarnation"]) for o in record["run"]["owners"])))
+    entries, why = read_log(a.root, a.slug)
+    usable = entries is not None and boundary_holds(record, entries)
+    if not usable and any(group(s) for s in record["steps"]):
+        # cc-progress-bar-settles Step 5b: ONE line says why no standing is derived. Only the reason's
+        # head is printed (never a path, an exception text or log content: the repository is public).
+        out.info("standing: not derived (%s)" % (re.split(r": | \(", why, maxsplit=1)[0] if why else "run boundary lost"))
     for step in record["steps"]:
         facts = []
         if group(step):
@@ -1284,10 +1356,44 @@ def cmd_show(a, out) -> int:
         if tasks:
             facts.append("tasks " + ", ".join("%s%s" % (t["id"], "✓" if t.get("done_at") else "") for t in tasks))
         out.info("  - %s (%s)%s" % (step["id"], step["title"], ": " + "; ".join(facts) if facts else ""))
+        if group(step) and usable:
+            out.info("    standing: " + standing(record, entries, step))
     for pr in record.get("prs") or []:
         out.info("  PR %s#%d %s (recorded %s)" % (pr["repo"], pr["number"], pr["state"], pr["recorded_at"]))
-    out.info("stage completion is computed by the Command Center from the log")
+    out.info("the Command Center bar uses the same rules (standing above)")
     return 0
+
+
+def _first_word(response):
+    """The response's first token or word (at most 24 characters), never more of its text (Step 5b)."""
+    match = re.match(r"[A-Za-z0-9_]+", str(response or "").lstrip())
+    return match.group(0)[:24] if match else "?"
+
+
+def standing(record, entries, step):
+    """cc-progress-bar-settles Step 5b: one stage step's derived standing, from step_held and
+    terminal_attempt (the bar's rules). On a settled record a step that ran and is not held is the
+    named gap; one never reached (D1) is shown skipped."""
+    if step.get("skipped_at"):
+        return "skipped"
+    settled = record["status"] == "closed" or pr_step_done(record.get("prs"))
+    held, n = step_held(record, entries, step)
+    if held:
+        return "held (log index %d)" % n
+    rows = run_rows(record, entries)
+    mine = [m for m, r in rows if r.get("stage") in group(step)]
+    term = terminal_attempt(record, entries, step)
+    gap = " — named gap" if settled else ""
+    if term is not None:
+        return "NOT HELD (terminal log index %d, %s)%s" % (term[0], _first_word(term[1].get("response")), gap)
+    if mine:
+        return "NOT HELD (open attempt at log index %d)%s" % (mine[-1], gap)
+    if not settled:
+        return "no attempt"
+    at = next(i for i, s in enumerate(record["steps"]) if s["id"] == step["id"])
+    later = any(r.get("stage") in group(s) for s in record["steps"][at + 1:] for _, r in rows)
+    ticked = any(t.get("done_at") for t in step.get("tasks") or [])
+    return "no attempt — named gap" if later or ticked else "no attempt — shown skipped"
 
 
 def cmd_check(a, out) -> int:
@@ -1563,8 +1669,8 @@ def capture(root, slug, row_ts, stage, out, row_index=None, row_fp="", delivery_
         if row is None or row.get("timestamp") != row_ts or row.get("stage") != stage \
                 or (delivery_id and str(row.get("delivery_id") or "") != delivery_id):
             raise Invalid("log index %d is not a %s run row of this run" % (row_index, stage))
-        if not str(row.get("response") or "").startswith("FORGE_DONE"):
-            raise Invalid("log index %d did not close FORGE_DONE" % row_index)
+        if classify_response(_response_text(row)) != "done":
+            raise Invalid("log index %d did not close with a done result" % row_index)
         run_id = record["run"]["id"]
         attempts = record.setdefault("attempts", [])
         if any((a.get("run_id"), a.get("log_index"), a.get("stage")) == (run_id, row_index, stage) for a in attempts):
@@ -1595,6 +1701,40 @@ def nudge(root, slug, out) -> None:
              "--slug %s --step %s" % (slug, step["id"], step["title"], slug, step["id"]))
 
 
+def response_check(root, slug, stage, row_index, row_fp, out) -> None:
+    """cc-progress-bar-settles Step 5a: ONE stderr line when the exact row log-response just closed
+    (log index + fingerprint from identify) belongs to a non-skipped step of an ACTIVE record and its
+    response is not a done result, so the bar will not credit it. Read-only; silent otherwise."""
+    record, _ = load_record(root, slug)
+    if record is None or record["status"] != "active":
+        return
+    step = next((s for s in record["steps"] if stage in group(s) and not s.get("skipped_at")), None)
+    if step is None:
+        return
+    entries, _ = read_log(root, slug)
+    if entries is None or row_index is None or not (0 <= row_index < len(entries)) \
+            or fingerprint(entries[row_index]) != row_fp:
+        return
+    row = dict(run_rows(record, entries)).get(row_index)
+    if row is None or row.get("stage") != stage or row.get("response") is None:
+        return
+    response = _response_text(row)
+    if classify_response(response) == "done":
+        return
+    line = ("INITIATIVE: %s/%s was closed without a done result; the bar will not credit it. Close recovered work "
+            "as \"FORGE_DONE: %s — <result> (recovered: <why>)\"." % (slug, stage, stage))
+    if step.get("done_markers"):
+        line += " %s needs FORGE_DONE: %s — %s." % (step["title"], stage, step["done_markers"][0])
+    elif step.get("verdict_source"):
+        line += " %s needs a passing %s verdict." % (step["title"], stage)
+    else:
+        line += (" Or, if it completed: ~/bin/forge-bridge initiative step done --slug %s --step %s."
+                 % (slug, step["id"]))
+    if "FORGE_DONE" in response:
+        line += " (FORGE_DONE must come first)"
+    out.warn(line)
+
+
 # ── CLI ────────────────────────────────────────────────────────────────────────
 
 
@@ -1613,7 +1753,8 @@ def build_parser():
     s.add_argument("--task", action="append", default=[])
     s.add_argument("--step", action="append", default=[])
     s.add_argument("--reproduce", action="store_true")
-    s.add_argument("--tier")
+    s.add_argument("--tier", help="quick: pre-skip investigate, plan, plan-review and fix-qa "
+                                  "(a logged row of a skipped step un-skips it)")
     s.add_argument("--select", action="store_true")
     s.add_argument("--new-run", dest="new_run", action="store_true")
     r = sub.add_parser("resume")
@@ -1676,6 +1817,11 @@ def build_parser():
     ident.add_argument("--delivery-id", dest="delivery_id", default="")
     cl = sub.add_parser("classify")
     cl.add_argument("paths", nargs="+")
+    rck = sub.add_parser("response-check")
+    rck.add_argument("--slug", required=True)
+    rck.add_argument("--stage", required=True)
+    rck.add_argument("--row-index", dest="row_index", type=int, required=True)
+    rck.add_argument("--row-fp", dest="row_fp", required=True)
     return p
 
 
@@ -1727,6 +1873,11 @@ def main(argv=None) -> int:
         elif a.command == "classify":
             for path in a.paths:
                 out.info("%s\t%s" % (path, classify(a.root, path)))
+        elif a.command == "response-check":
+            try:
+                response_check(a.root, a.slug, a.stage, a.row_index, a.row_fp, out)
+            except Exception:                          # noqa: BLE001 - advisory: always exit 0, never write
+                pass
         else:
             rc = {"start": cmd_start, "resume": cmd_resume, "step": cmd_step, "pr": cmd_pr,
                   "pr-list": cmd_pr_list, "close": cmd_close, "show": cmd_show, "check": cmd_check}[a.command](a, out)

@@ -5277,10 +5277,24 @@ PYEOF
     fi
     # cc-initiative-progress-bar S17 (round 5 B1): the exact row just closed — its log index and
     # anchor fingerprint, read NOW, at close — for the verdict capture below. fix-qa stages only.
-    local _init_row="" _init_why=""
+    local _init_row="" _init_why="" _init_chk="" _init_root=""
     case "$target_stage_resolved" in
         fix-qa|fix-qa-retry) _initiative_identify _init_row _init_why "$(_resolve_project_root "" 2>/dev/null)" \
             "$slug" "$target_stage_resolved" "$target_ts" "" "" "" ;;
+        *)
+            # cc-progress-bar-settles Step 5c: a close that does not open with a FORGE_ status token, on a
+            # slug that has an initiative record, gets the same exact-row identity, so response-check can
+            # warn once when the bar will not credit it. FORGE_ closes and plan-less slugs spawn nothing new.
+            case "$response" in
+                FORGE_DONE*|FORGE_BLOCKED*|FORGE_ERROR*|FORGE_SUPERSEDED*) ;;
+                *)
+                    _init_root="$(_resolve_project_root "" 2>/dev/null)" || _init_root=""
+                    if [ -n "$_init_root" ] && [ -f "$_init_root/.dev/initiatives/$slug.yml" ]; then
+                        _init_chk=1
+                        _initiative_identify _init_row _init_why "$_init_root" \
+                            "$slug" "$target_stage_resolved" "$target_ts" "" "" ""
+                    fi ;;
+            esac ;;
     esac
 
     # D2 (orphan-log-entries): >1 pending matched the filter; we closed the most
@@ -5353,7 +5367,8 @@ PY
     fi
     # cc-initiative-progress-bar S17: best-effort trailing hook (verdict capture, ad hoc nudge).
     # stderr only; it can never change this command's stdout or its return status.
-    _initiative_after_response "$slug" "$target_stage_resolved" "$target_ts" "${_init_row:-}" "${_init_why:-}" || true
+    _initiative_after_response "$slug" "$target_stage_resolved" "$target_ts" "${_init_row:-}" "${_init_why:-}" \
+        "${_init_chk:-}" || true
     return $_ctx_rc
 }
 
@@ -9930,7 +9945,8 @@ _initiative_plan_check() {   # <slug> <stage> <project root> <row session> <row 
 
 # S17 (round 5 B1): the identity of the row a close path JUST closed — "<log index><TAB><fingerprint>"
 # into the variable named by $1, or the reason into the one named by $2. Bounded (2 s), stderr-quiet,
-# never fails. fix-qa / fix-qa-retry closes only (the callers' `case`).
+# never fails. fix-qa / fix-qa-retry closes, and (cc-progress-bar-settles Step 5c) a non-FORGE_ close on a
+# slug with an initiative record (the callers' `case`).
 _initiative_identify() {   # <out var> <why var> <root> <slug> <stage> <row ts> <session> <incarnation> <delivery id>
     local _iv="$1" _iw="$2" lib out rc=0
     lib="$(_initiative_lib)"
@@ -9980,7 +9996,7 @@ _initiative_capture() {   # <project root> <slug> <stage> <row ts> <identity> <d
 }
 
 # S17: called last in cmd_log_response. Never fails, never writes stdout.
-_initiative_after_response() {   # <slug> <resolved stage> <resolved row timestamp> <identity> <identify failure>
+_initiative_after_response() {   # <slug> <resolved stage> <resolved row timestamp> <identity> <identify failure> [<check>]
     local lib root
     lib="$(_initiative_lib)"; [ -f "$lib" ] || return 0
     [ -n "$2" ] && [ -n "$3" ] || return 0
@@ -9988,6 +10004,12 @@ _initiative_after_response() {   # <slug> <resolved stage> <resolved row timesta
     case "$2" in
         fix-qa|fix-qa-retry) _initiative_capture "$root" "$1" "$2" "$3" "${4:-}" "" "${5:-}" 1>&2 || true ;;
     esac
+    # cc-progress-bar-settles Step 5c: the gated close is checked for the EXACT row identify named
+    # (bounded 3 s, stderr only, warn-only). An empty identity (ambiguous or failed identify) is silent.
+    if [ "${6:-}" = 1 ] && [ -n "${4:-}" ]; then
+        _ev_timed 3 python3 "$lib" --root "$root" response-check --slug "$1" --stage "$2" \
+            --row-index "${4%%	*}" --row-fp "${4#*	}" 1>&2 || true
+    fi
     python3 "$lib" --root "$root" nudge --slug "$1" 1>&2 || true
     return 0
 }

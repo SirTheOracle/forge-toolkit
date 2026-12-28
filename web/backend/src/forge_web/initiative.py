@@ -40,6 +40,14 @@ ANCHOR_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 #: S1 (R3): fields of the entry below a run's floor that its anchor fingerprints (= the writer's).
 ANCHOR_FIELDS = ("timestamp", "stage", "from", "to", "session", "incarnation", "delivery_id")
 MESSAGE_RE = re.compile(r"^FORGE_DONE:\s*\S+\s*(?:—|--|-|:)?\s*(.*)$", re.S)
+#: cc-progress-bar-settles D4: the ONE response classifier, identical in lib/forge_initiative.py and
+#: pinned by tests/fixtures/initiative/responses.json. FORGE_DONE keeps today's prefix rule; DONE and
+#: AGENT_DONE count only as "DONE", "DONE:" or "DONE (…)" (the orchestrator's recovery closes).
+DONE_RE = re.compile(r"^(?:FORGE_DONE|(?:AGENT_DONE|DONE)(?=$|:|\s*\())")
+#: D5: an allowlisted commit-progress line; a bookkeeping note only on the NOTE_STEPS steps.
+NOTE_RE = re.compile(r"^(?:continuation|group|commit group)\s+\d+\s+committed\b", re.I)
+RECOVERED_RE = re.compile(r"^DONE\s*(?:\([^)]*\))?\s*:?\s*(.*)$", re.S)
+NOTE_STEPS = frozenset({"coding", "fix"})
 #: (round 5 B3) the slug log is read with the writer's cap, explicitly: LOG_CAP in lib/forge_initiative.py.
 LOG_CAP = 4 * 1024 * 1024
 TOP_KEYS = {"schema", "id", "title", "kind", "end_result", "status", "closed_reason", "created_at",
@@ -535,12 +543,44 @@ class _Row:
 
     @property
     def done(self) -> bool:
-        return (self.response or "").startswith("FORGE_DONE")
+        return classify_response(self.response) == "done"
 
 
 def _message(response: str) -> str:
     match = MESSAGE_RE.match(response or "")
     return match.group(1).strip() if match else ""
+
+
+def classify_response(response: Any) -> str | None:
+    """cc-progress-bar-settles D4: "done", "note" or "other"; None for an open row. Identical to
+    lib/forge_initiative.py classify_response (tests/fixtures/initiative/responses.json pins both)."""
+    if response is None:
+        return None
+    text = response if isinstance(response, str) else str(response)
+    if DONE_RE.match(text):
+        return "done"
+    if NOTE_RE.match(text):
+        return "note"
+    return "other"
+
+
+def is_note(step: dict, response: Any) -> bool:
+    """D5: an allowlisted commit-progress line is a bookkeeping note only on the coding/fix step."""
+    return step.get("id") in NOTE_STEPS and classify_response(response) == "note"
+
+
+def done_message(response: Any) -> str:
+    """D4: the marker message of a done response, `FORGE_DONE: <stage> — <msg>` or `DONE (<why>): <msg>`.
+    AGENT_DONE, and every response that is not done, carries none."""
+    text = "" if response is None else (response if isinstance(response, str) else str(response))
+    if classify_response(text) != "done":
+        return ""
+    if text.startswith("FORGE_DONE"):
+        return _message(text)
+    if text.startswith("DONE"):
+        match = RECOVERED_RE.match(text)
+        return match.group(1).strip() if match else ""
+    return ""
 
 
 def _marker(message: str, markers: list[str]) -> bool:
@@ -591,7 +631,8 @@ def _captured(attempts: list[dict], run_id: str, row: _Row) -> list[dict]:
             and a.get("row_fingerprint") == row.fp]
 
 
-def _evaluate(step: dict, later_attempted: bool, rows: list[_Row], attempts: list[dict], run_id: str = "") -> _Eval:
+def _evaluate(step: dict, later_attempted: bool, rows: list[_Row], attempts: list[dict], run_id: str = "",
+              settled_by_merge: bool = False, ignore_open: bool = False) -> _Eval:
     if step.get("skipped_at"):
         return _Eval("skipped")
     if step.get("kind") == "pr":
@@ -603,12 +644,21 @@ def _evaluate(step: dict, later_attempted: bool, rows: list[_Row], attempts: lis
     if not mine:
         return _Eval("unrecorded" if later_attempted else "todo")
     closed = [r for r in mine if r.closed]
-    terminal = closed[-1] if closed else None                      # highest log index
-    open_newer = any(not r.closed and (terminal is None or r.index > terminal.index) for r in mine)
+    # cc-progress-bar-settles D5: the terminal attempt is the newest closed row that is not an
+    # allowlisted note (coding/fix only); with only notes, the newest note. A note credits nothing.
+    explicit = [r for r in closed if not is_note(step, r.response)]
+    terminal = (explicit or closed)[-1] if closed else None
+    # D3: on a CLOSED record an open row never makes the step current or re-running; it still counts
+    # in `mine`, as an attempt (reach).
+    open_newer = not ignore_open and any(not r.closed and (terminal is None or r.index > terminal.index) for r in mine)
     held, note = False, None
     if terminal is not None:
-        confirmed_ok = step.get("confirmed_at") is not None and step.get("confirmed_index") == terminal.index \
-            and step.get("confirmed_fingerprint") == terminal.fp
+        # D7: the confirmation names a closed row of the group by index AND fingerprint, and no newer
+        # closed non-note row overrides it ("confirmation == terminal" is the case where none is newer).
+        c = step.get("confirmed_index")
+        confirmed_ok = step.get("confirmed_at") is not None and _is_index(c) \
+            and any(r.index == c and r.fp == step.get("confirmed_fingerprint") for r in closed) \
+            and not any(r.index > c for r in explicit)
         if step.get("verdict_source"):
             captured = _captured(attempts, run_id, terminal)
             if captured:
@@ -619,13 +669,14 @@ def _evaluate(step: dict, later_attempted: bool, rows: list[_Row], attempts: lis
                     note = "verdict not captured for the latest %s attempt" % terminal.stage
         elif step.get("done_markers"):
             held = terminal.stage in (step.get("stages") or []) and terminal.done \
-                and _marker(_message(terminal.response or ""), step["done_markers"])
+                and _marker(done_message(terminal.response), step["done_markers"])
         elif terminal.stage in {"coding-author", "qa-fix-author", "fix-code-author"}:
             held = False
         elif step.get("rework") and step["id"] not in {"coding", "fix"}:
             # Plan-conflict resolution (impl-B §Plan conflicts 1): the terminal attempt may be any
             # member of the group (qa-retry, impl-revise), as the real-log test requires.
-            held = (terminal.done and later_attempted) or confirmed_ok
+            # cc-progress-bar-settles D3 (Step 2.2): the MERGE stands in for the later step; a close does not.
+            held = (terminal.done and (later_attempted or settled_by_merge)) or confirmed_ok
         else:
             held = (terminal.stage in (step.get("stages") or []) and terminal.done) or confirmed_ok
     if open_newer:
@@ -670,46 +721,83 @@ def project(record: dict, entries: list[dict], session: Any, facts: Any = None) 
     steps = record["steps"]
     attempts = record.get("attempts") or []
     prs = record.get("prs") or []
+    pr_index = len(steps) - 1
+    pr_done = pr_step_done(prs)
+    # cc-progress-bar-settles D2: a run is SETTLED once its record is closed or its PR step is done.
+    closed = record["status"] == "closed"
+    settled = closed or pr_done
+    open_rows = [r for r in rows if not r.closed]
+    # D3: on a settled run only CLAIMED open rows select (a closed record's open rows are orphans);
+    # every row, open ones included, still counts as an attempt for reach (D1).
+    claimed_open = [] if closed else [r for r in open_rows if any(r.stage in group(s) for s in steps)]
+    live_open = claimed_open if settled else open_rows
     attempted = [any(r.stage in group(s) for r in rows) for s in steps]
     evals: list[_Eval] = []
     for index, step in enumerate(steps):
         later = any(attempted[index + 1:])
-        evals.append(_evaluate(step, later, rows, attempts, run_id))
-    pr_index = len(steps) - 1
-    pr_done = pr_step_done(prs)
+        evals.append(_evaluate(step, later, rows, attempts, run_id, settled_by_merge=pr_done, ignore_open=closed))
     shown = shown_pr(prs)
     shown_state = shown["state"] if shown else None
     # (R3) the PR step's state is the shown PR's: current while open, done while merged (= pr_step_done).
     evals[pr_index] = _Eval("done" if pr_done else ("current" if shown_state == "open" else "todo"), held=pr_done)
-    open_rows = [r for r in rows if not r.closed]
-    # Rule 8: current step = the step claiming the newest open run row; else the first counted step
-    # not done (passing over history gaps); when every counted step is done, the PR step.
-    current = None
-    if open_rows:
-        newest = open_rows[-1]
-        current = next((i for i, s in enumerate(steps) if newest.stage in group(s)), None)
-    if current is None:
-        pending = [i for i, e in enumerate(evals) if e.state not in ("done", "skipped")]
-        current = next((i for i in pending if evals[i].state != "unrecorded"), pending[0] if pending else pr_index)
+    current: int | None = None
+    if settled:
+        # D3: a claimed open row resumes the run; otherwise the merged PR step, or nothing (closed).
+        # There is no earliest-pending fallback on a settled run.
+        if claimed_open:
+            newest = claimed_open[-1]
+            current = next((i for i, s in enumerate(steps) if newest.stage in group(s)), None)
+        elif pr_done:
+            current = pr_index
+    else:
+        # Rule 8: current step = the step claiming the newest open run row; else the first counted step
+        # not done (passing over history gaps); when every counted step is done, the PR step.
+        if open_rows:
+            newest = open_rows[-1]
+            current = next((i for i, s in enumerate(steps) if newest.stage in group(s)), None)
+        if current is None:
+            pending = [i for i, e in enumerate(evals) if e.state not in ("done", "skipped")]
+            current = next((i for i in pending if evals[i].state != "unrecorded"), pending[0] if pending else pr_index)
     for i, e in enumerate(evals):
         if e.state == "current" and i != current and i != pr_index:
             e.state = "todo"
-    if evals[current].state in ("todo",):
+    if current is not None and evals[current].state in ("todo",):
         evals[current].state = "current"
+    derived_skip: dict[int, str] = {}
+    if settled:
+        # D1 (Step 2.3): nothing on a settled run stays in progress. A stage step never reached (no run
+        # row of its own, open or closed, nothing later attempted, no ticked task) is shown skipped with
+        # a derived reason; anything else not done is a named gap. The record is never written.
+        if closed and evals[pr_index].state == "current":
+            evals[pr_index].state = "todo"                       # an open PR on a closed record
+        reason = "not run in this initiative before %s" % ("the PR merged" if pr_done else "close")
+        for i, step in enumerate(steps[:pr_index]):
+            e = evals[i]
+            if i == current or e.state in ("done", "skipped"):
+                continue
+            ticked = any(t.get("done_at") for t in step.get("tasks") or [])
+            if e.state == "todo" and group(step) and not attempted[i] and not ticked:
+                e.state, derived_skip[i] = "skipped", reason
+            else:
+                e.state = "unrecorded"
     done = sum(1 for e in evals if e.state == "done")
     total = sum(1 for e in evals if e.state != "skipped")
     skipped = len(steps) - total
     step_models = []
-    for step, e in zip(steps, evals):
+    for i, (step, e) in enumerate(zip(steps, evals)):
         tasks = step.get("tasks") or []
         step_models.append(InitiativeStep(
-            id=step["id"], title=step["title"], state=e.state, skip_reason=step.get("skip_reason"),
+            id=step["id"], title=step["title"], state=e.state,
+            skip_reason=step.get("skip_reason") or derived_skip.get(i),
             units_done=sum(1 for t in tasks if t.get("done_at")), units_total=len(tasks),
             task_noun=step.get("task_noun") if tasks else None))
-    cur_step, cur_eval = steps[current], evals[current]
+    ci = current if current is not None else pr_index            # D3 (Step 2.5): the PR step stands in
+    cur_step, cur_eval = steps[ci], evals[ci]
     title = cur_step["title"]
-    parked_facts = [p for p in (getattr(facts, "parked", None) or []) if getattr(p, "slug", None) == record["id"]]
-    parked_rows = [r for r in open_rows if r.parked]
+    # D3 (Step 2.8): a settled run ignores session parked facts and unclaimed (parked) open rows.
+    parked_facts = [] if settled else [
+        p for p in (getattr(facts, "parked", None) or []) if getattr(p, "slug", None) == record["id"]]
+    parked_rows = [r for r in live_open if r.parked]
     parked = bool(parked_rows or parked_facts)
     parked_reason = next((r.parked_reason for r in parked_rows if r.parked_reason), None) \
         or next((p.parked_reason for p in parked_facts if getattr(p, "parked_reason", None)), None)
@@ -719,20 +807,20 @@ def project(record: dict, entries: list[dict], session: Any, facts: Any = None) 
         condition, words = "parked", "Parked: %s" % (parked_reason or "no reason recorded")
     elif cur_eval.rerunning:
         condition, words = "rerunning", "%s · re-running" % title
-    elif open_rows and cur_eval.state != "done":
+    elif live_open and cur_eval.state != "done":
         condition, words = "running", title
-    elif t is not None and current != pr_index and (t.response or "").startswith(("FORGE_BLOCKED", "FORGE_ERROR")):
+    elif t is not None and ci != pr_index and (t.response or "").startswith(("FORGE_BLOCKED", "FORGE_ERROR")):
         condition, words = "blocked", "%s · blocked" % title
-    elif t is not None and current != pr_index and cur_eval.state != "done" and t.done and (
+    elif t is not None and ci != pr_index and cur_eval.state != "done" and t.done and (
             (cur_step.get("done_markers") and t.stage in (cur_step.get("stages") or []))
             or (cur_step.get("verdict_source") and _captured(attempts, run_id, t))):
         condition, words = "issues", "%s · issues remain" % title
-    elif t is not None and current != pr_index and cur_eval.state != "done" and t.done:
+    elif t is not None and ci != pr_index and cur_eval.state != "done" and t.done:
         condition, words = "returned", "%s · awaiting decision" % title
     elif not rows and not any(s.get("done_at") or s.get("confirmed_at") for s in steps) \
             and not any(t2.get("done_at") for s in steps for t2 in (s.get("tasks") or [])) and not prs:
         condition, words = "planned", "Planned · nothing started"
-    elif non_pr_done and not prs and not open_rows:
+    elif non_pr_done and not prs and not live_open:
         condition, words = "ready_for_pr", "Ready for PR"
     elif shown_state == "open":
         condition, words = "pr_open", _pr_words(shown, prs)
@@ -746,7 +834,6 @@ def project(record: dict, entries: list[dict], session: Any, facts: Any = None) 
     if tasks and condition not in ("parked", "pr_open", "pr_merged", "pr_closed", "ready_for_pr", "planned"):
         words += " · %d of %d %s done" % (sum(1 for x in tasks if x.get("done_at")), len(tasks),
                                          _plural(cur_step.get("task_noun") or "task"))
-    closed = record["status"] == "closed"
     if closed:
         condition = "closed"
         if pr_done:
@@ -755,10 +842,17 @@ def project(record: dict, entries: list[dict], session: Any, facts: Any = None) 
             # (R3 rule 10) the shown PR in its OWN state: a recorded nonterminal PR is never called closed.
             words = "Closed: %s" % record["closed_reason"]
             words += (" · " + _pr_words(shown, prs)) if shown else " · no PR"
+    text = words[:300]
+    gaps = [steps[i]["title"] for i in range(pr_index) if settled and evals[i].state == "unrecorded"]
+    if gaps:
+        # C4 (Step 2.6): a settled run names its gaps; the suffix is never cut off by a long title or reason.
+        suffix = (" · no completion recorded: " + ", ".join(gaps))[:200]
+        text = words[:300 - len(suffix)] + suffix
     return InitiativeProgress(
         slug=record["id"], title=record["title"], kind=record["kind"], end_result=record.get("end_result") or "",
-        steps=step_models, done=done, total=total, skipped=skipped, current_step=cur_step["id"],
-        condition=condition, text=words[:300], attention=(condition in ATTENTION),
+        steps=step_models, done=done, total=total, skipped=skipped,
+        current_step=steps[current]["id"] if current is not None else None,
+        condition=condition, text=text, attention=(condition in ATTENTION),
         closed=closed, closed_reason=record.get("closed_reason"),
         shown_pr=_pr_model(shown) if shown else None, prs=[_pr_model(p) for p in prs],
         source_at=record.get("updated_at"))

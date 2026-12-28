@@ -292,3 +292,43 @@ test("small window: with the End panel open a long title stays one ellipsised li
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await shot(page, "small-window");
 });
+
+test("cc-progress-bar-settles F3: a settled run shows one count, no in-progress segment and its gap on every surface", async ({ page }) => {
+  // A merged build whose Verify ran but never passed (C4: one short, the gap named), then a closed and
+  // merged quick fix whose fix-qa never ran (derived skip: full). Header strip, the rail mini bar in BOTH
+  // inbox groups and the Details mini bar show the same count; nothing is drawn as in progress.
+  const state = JSON.parse(readFileSync(resolve(FIXTURE, "fixture-state.json"), "utf8"));
+  fixtureCli("seed-session", "--root", state.sessions[0].root, "--name", "forge-beta");
+  removeAsk("beta");
+  const stages = ["proposal", "review", "incorporate", "implementation", "impl-review", "coding", "qa"];
+  const merged = { repo: "o/r", number: 58, url: "https://github.com/o/r/pull/58", state: "merged", recorded_at: ts(20) };
+  writeRecord(record("plan-s", "build", BUILD, { prs: [merged] }, [SESSION, "forge-beta"]));
+  select("plan-s");
+  select("plan-s", "forge-beta");
+  writeLog("plan-s", [...stages.map((s, n) => done(s, n + 1)), done("verify", 9, "ISSUES_REMAIN")]);
+  await openSession(page);
+  await expect(strip(page)).toContainText("8 of 9 steps · PR #58 merged · no completion recorded: Verify", { timeout: 15_000 });
+  await expect(strip(page).locator("[data-current]")).toHaveCount(0);
+  await expect(strip(page).locator('.initiative-seg[data-state="unrecorded"]')).toHaveAttribute("title", "Verify — no completion recorded");
+  await expectShare(stripBar(page), 8, 9);
+  for (const group of ["needs", "running"]) {
+    const mini = page.locator(`.fi-row[data-group="${group}"] .fi-row-meta > .fi-initiative > .initiative-mini`);
+    await expect(mini).toContainText("8 of 9");
+    await expect(mini.locator("[data-current]")).toHaveCount(0);
+    await expectShare(mini.locator(".initiative-bar"), 8, 9);
+  }
+  await expandDiagnostics(page);
+  await expect(page.locator(".initiative-detail")).toContainText("8 of 9 steps");
+  await expect(detailsMini(page).locator("[data-current]")).toHaveCount(0);
+  await expectShare(detailsMini(page), 8, 9);
+  await shot(page, "settled-named-gap");
+  writeRecord(record("qf-s", "fix", QUICK_FIX, { status: "closed", closed_reason: "merged", prs: [merged] }, [SESSION, "forge-beta"]));
+  select("qf-s");
+  writeLog("qf-s", [done("fix-code", 1)]);
+  await expect(strip(page)).toContainText("2 of 2 steps · 5 skipped · PR #58 merged", { timeout: 15_000 });
+  await expect(strip(page).locator("[data-current]")).toHaveCount(0);
+  await expectShare(stripBar(page), 2, 2);
+  await expectShare(rowMini(page, SESSION), 2, 2);
+  await expect(strip(page)).toHaveAttribute("title", /Fix QA — not run in this initiative before the PR merged/);
+  await shot(page, "settled-derived-skip");
+});
