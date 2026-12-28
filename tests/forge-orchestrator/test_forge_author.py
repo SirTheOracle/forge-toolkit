@@ -174,9 +174,11 @@ class AuthorSeriesTest(unittest.TestCase):
     def test_tree_claim_guards_foreign_writer_and_quarantines_stale_incarnation(self):
         self.prepare("scratch")
         invoke = "forge_author.subprocess.run"
-        with patch(invoke, return_value=subprocess.CompletedProcess(["tmux"], 0, "12\n", "")):
+        with patch(invoke, return_value=subprocess.CompletedProcess(["tmux"], 0, "12\n", "")) as run:
             with self.assertRaisesRegex(Refused, "TREE_CLAIMED"):
                 self.series.gate("other", "9", "other-slug", "qa", "live-qa", {}, [])
+        call_args = run.call_args[0][0]
+        self.assertEqual(call_args[call_args.index("-t") + 1], "=forge:")
         with patch(invoke, return_value=subprocess.CompletedProcess(["tmux"], 0, "13\n", "")):
             with self.assertRaisesRegex(Refused, "TREE_CLAIM_STALE"):
                 self.series.gate("other", "9", "other-slug", "coding", "commit", {}, [])

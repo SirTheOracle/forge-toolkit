@@ -298,7 +298,7 @@ class Series:
         owner = self.owner(None)
         if owner is not None:
             alive = subprocess.run(
-                ["tmux", "display-message", "-p", "-t", "=" + owner["session"], "#{session_created}"],
+                ["tmux", "display-message", "-p", "-t", "=" + owner["session"] + ":", "#{session_created}"],
                 capture_output=True, text=True,
             )
             if alive.returncode or alive.stdout.strip() != owner["incarnation"]:

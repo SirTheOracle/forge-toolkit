@@ -576,6 +576,8 @@ def route_table(tree):
         restricted = ", ".join(f"`{worker}` ({result['restricted'][worker]})"
                                for worker in candidates if worker in result["restricted"])
         note = notes.get(stage)
+        if stage in ("fix-investigate", "fix-plan", "fix-plan-revise") and "codex" in assets["stages"][stage]["providers"]:
+            note = "Codex uses its qualified native child profile"
         if spec.get("independent_of") == "contributors":
             note = "Auto prefers a worker outside the tested tree’s contributor set"
         restrictions = ". ".join(part for part in (restricted, note) if part) or "—"

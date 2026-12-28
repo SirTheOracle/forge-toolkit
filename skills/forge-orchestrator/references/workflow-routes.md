@@ -31,11 +31,11 @@ Eligibility under the default `contain` rollout, before roster and workload chec
 | `coding-author` | THROUGHPUT | `claude-sonnet`, `codex-b` | — |
 | `fix-code` | HIGH | `claude-opus` | `codex-a` (reviewed-host-required) |
 | `fix-code-author` | HIGH | `claude-opus`, `codex-a` | Quick fix pins eligible Codex A; full fix uses ranking |
-| `fix-investigate` | HIGH | `claude-opus` | `codex-a` (worker-skill-unsupported). Claude Agent Teams skill; Codex native-child port requires qualification |
+| `fix-investigate` | HIGH | `claude-opus`, `codex-a` | Codex uses its qualified native child profile |
 | `fix-investigate-solo` | HIGH | `claude-opus`, `codex-a` | — |
-| `fix-plan` | HIGH | `claude-opus` | `codex-a` (worker-skill-unsupported). Claude Agent Teams skill; Codex native-child port requires qualification |
+| `fix-plan` | HIGH | `claude-opus`, `codex-a` | Codex uses its qualified native child profile |
 | `fix-plan-review` | HIGH | `claude-opus`, `codex-a` | Auto excludes the planner when a peer is eligible |
-| `fix-plan-revise` | HIGH | `claude-opus` | `codex-a` (worker-skill-unsupported). Claude Agent Teams skill; Codex native-child port requires qualification |
+| `fix-plan-revise` | HIGH | `claude-opus`, `codex-a` | Codex uses its qualified native child profile |
 | `fix-plan-solo` | HIGH | `claude-opus`, `codex-a` | — |
 | `fix-qa` | HIGH | `claude-opus` | `codex-a` (worker-skill-unsupported). Auto prefers a worker outside the tested tree’s contributor set |
 | `fix-qa-retry` | HIGH | `claude-opus` | `codex-a` (worker-skill-unsupported). Auto prefers a worker outside the tested tree’s contributor set |
