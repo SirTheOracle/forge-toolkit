@@ -116,19 +116,28 @@ class BridgeWorkerRoutingTests(unittest.TestCase):
         self.assertLess(trace.index("lock:codex-a"), trace.index("route:locked"))
         self.assertNotIn("send", trace)
 
-    def test_legacy_disagreement_and_explicit_override_are_observable(self):
+    def test_missing_policy_refuses_named_dispatch_after_legacy_guard_removal(self):
+        args = ["--slug", "work", "--stage", "implementation", "--worker", "claude-sonnet", "--dry-run"]
+        for mode in ("observe", "enforce"):
+            with self.subTest(mode=mode):
+                result, trace = self.run_bridge("cmd_dispatch", args, TEST_CASE="missing", FORGE_ROUTING_MODE=mode)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("ROUTING_POLICY_MISSING", result.stderr)
+                self.assertFalse(trace)
+
+    def test_only_policy_and_explicit_override_after_legacy_guard_removal(self):
         args = ["--slug", "work", "--stage", "implementation", "--worker"]
         observe, trace = self.run_bridge(
             "cmd_dispatch", [*args, "auto", "--dry-run"], TEST_CASE="disagree",
         )
         self.assertEqual(observe.returncode, 0, observe.stderr)
-        self.assertIn("event:ROUTE_DISAGREE", trace)
+        self.assertNotIn("event:ROUTE_DISAGREE", trace)
         enforce, trace = self.run_bridge(
             "cmd_dispatch", [*args, "auto", "--dry-run"],
             TEST_CASE="disagree", FORGE_ROUTING_MODE="enforce",
         )
-        self.assertEqual(enforce.returncode, 2, enforce.stderr)
-        self.assertIn("event:ROUTE_DISAGREE", trace)
+        self.assertEqual(enforce.returncode, 0, enforce.stderr)
+        self.assertNotIn("event:ROUTE_DISAGREE", trace)
         _, trace = self.run_bridge("cmd_dispatch", [*args, "codex-a"], TEST_CASE="override")
         self.assertIn("event:ROUTE_OVERRIDE", trace)
         self.assertNotIn("send", trace)
