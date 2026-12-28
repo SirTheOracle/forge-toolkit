@@ -18,6 +18,7 @@ for suite in \
   tests/forge-watch/run.sh \
   tests/forge-infra-lock/run.sh \
   tests/forge-recover/run.sh \
+  tests/forge-restore-threads/run.sh \
   tests/forge-sync-main/run.sh \
   tests/forge-web/run.sh \
   tests/forge-web/docs.sh \
