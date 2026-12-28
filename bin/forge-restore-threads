@@ -1,0 +1,565 @@
+#!/usr/bin/env python3
+"""forge-restore-threads — one-time restore of lost Command Center orchestrator turns.
+
+Two un-rooted test-suite `forge gc` runs (Dec 23 / Dec 25 2026) deleted the orchestrator side of
+every Command Center thread. The full conversation survives in each pane-0 Claude session
+transcript (~/.claude/projects/<encoded-root>/<sessionId>.jsonl). This tool rebuilds the missing
+`.dev/attention/turns/turn.<cid>.json` records and their `payloads/turn.<cid>.{owner,assistant,mNNN}.txt`
+bodies in the schema bin/forge-cc-hook writes and web/backend/src/forge_web/orchestrator.py reads.
+
+  forge-restore-threads                 dry run (default): per-root counts, writes nothing
+  forge-restore-threads --apply         back up each root's .dev/attention, then write ONLY missing files
+  options: --backup-dir DIR  --roots-file FILE (explicit roots, one per line)
+
+Safety: never overwrites or deletes (O_EXCL creates), idempotent (deterministic capture ids +
+survivor dedupe), refuses (rc 65) under FORGE_TEST_SANDBOX for any path outside the sandbox.
+The report carries counts and reasons only — never transcript text.
+
+Test seams: FORGE_TMUX_LIST (tab rows: name, path, $N, created, pane0_pid, pane0_command) replaces
+`tmux`; FORGE_WATCH_ROOTS_FILE / FORGE_REGISTRY_FILE as in `forge recover_roots`; HOME locates ~/.claude.
+"""
+import argparse
+import ast
+import datetime
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from collections import Counter
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+HOME = os.path.expanduser("~")
+CLAUDE = os.path.join(HOME, ".claude")
+TURN_TEXT_MAX = 64 * 1024          # LOCKSTEP bin/forge-cc-hook TURN_TEXT_MAX
+INTERIM_MAX = 200                  # LOCKSTEP bin/forge-cc-hook INTERIM_MAX
+INTERIM_BYTES_MAX = 1024 * 1024    # LOCKSTEP bin/forge-cc-hook INTERIM_BYTES_MAX
+IN_PROGRESS_S = 600                # a transcript's last turn newer than this may still be running
+DUP_WINDOW_S = 300                 # survivor match: same native session + same prompt sha within this
+NEAR_S = 3.0                       # survivor match: same native session, start within this
+CAPTURE_RE = re.compile(r"^t\d{8}T\d{12}Z-[0-9a-f]{8}$")
+MARK_RE = re.compile(r"\[dispatch_id:([A-Za-z0-9._\-]+)\]")   # LOCKSTEP bin/forge-cc-hook userpromptsubmit
+HARNESS_TAG = None                 # bin/forge-cc-hook _HARNESS_TAG, read from its source
+ENC_RE = re.compile(r"[^A-Za-z0-9]")
+
+
+def die(msg, rc=2):
+    sys.stderr.write("forge-restore-threads: %s\n" % msg)
+    sys.exit(rc)
+
+
+# ── redaction + harness tag: the hook's own expressions, read from its source (no 4th copy) ──
+def _load_redactor():
+    src = open(os.path.join(HERE, "forge-cc-hook"), encoding="utf-8").read()
+    found = {}
+    for node in ast.walk(ast.parse(src)):
+        if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name) and node.targets[0].id in ("SECRETS", "KV", "_HARNESS_TAG")):
+            found[node.targets[0].id] = eval(compile(ast.Expression(node.value), "<hook>", "eval"),
+                                             {"re": re})
+    if set(found) != {"SECRETS", "KV", "_HARNESS_TAG"}:
+        die("cannot load the redaction/harness expressions from bin/forge-cc-hook")
+    sec, kv = found["SECRETS"], found["KV"]
+    return found["_HARNESS_TAG"], lambda s: kv.sub(r"\1\2«redacted»", sec.sub("«redacted»", s or ""))
+
+
+REDACT = None
+
+
+def clip_redacted(text, cap=TURN_TEXT_MAX):   # LOCKSTEP bin/forge-cc-hook clip_redacted
+    raw = text or ""
+    raw_bytes = len(raw.encode("utf-8", "replace"))
+    red = REDACT(raw)
+    enc = red.encode("utf-8", "replace")
+    if len(enc) <= cap:
+        return red, "full", len(enc), raw_bytes
+    kept = enc[:cap].decode("utf-8", "ignore")
+    return kept, "truncated", len(kept.encode("utf-8")), raw_bytes
+
+
+# ── sandbox guard (#146 G1 parity) ───────────────────────────────────────────
+SANDBOX = os.environ.get("FORGE_TEST_SANDBOX", "")
+
+
+def sandbox_check(path, what):
+    if not SANDBOX:
+        return
+    sbr = os.path.realpath(SANDBOX)
+    if not os.path.isdir(SANDBOX):
+        die("REFUSED: invalid FORGE_TEST_SANDBOX %r" % SANDBOX, 65)
+    p = path
+    while not os.path.lexists(p) and os.path.dirname(p) != p:
+        p = os.path.dirname(p)
+    r = os.path.realpath(p)
+    if not (r == sbr or r.startswith(sbr + os.sep)):
+        die("REFUSED: %s outside FORGE_TEST_SANDBOX %r" % (what, path), 65)
+
+
+# ── roots + sessions (same sources as bin/forge recover_roots) ──────────────
+def tmux_rows():
+    """→ [(name, path, sid, created, pane0_pid, pane0_cmd)]."""
+    rows = []
+    lst = os.environ.get("FORGE_TMUX_LIST")
+    if lst:
+        for line in open(lst, encoding="utf-8"):
+            parts = line.rstrip("\n").split("\t")
+            if len(parts) >= 2 and parts[1]:
+                rows.append(tuple((parts + [""] * 6)[:6]))
+        return rows
+    if SANDBOX:
+        die("REFUSED: real tmux under FORGE_TEST_SANDBOX (set FORGE_TMUX_LIST)", 65)
+    try:
+        out = subprocess.run(["tmux", "list-sessions", "-F",
+                              "#{session_name}\t#{session_path}\t#{session_id}\t#{session_created}"],
+                             capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return rows
+    for line in out.splitlines():
+        parts = line.split("\t")
+        if len(parts) != 4:
+            continue
+        pid = cmd = ""
+        try:
+            p = subprocess.run(["tmux", "list-panes", "-t", parts[2] + ":0", "-F",
+                                "#{pane_index}\t#{pane_pid}\t#{pane_current_command}"],
+                               capture_output=True, text=True, timeout=10).stdout
+            for pl in p.splitlines():
+                f = pl.split("\t")
+                if len(f) == 3 and f[0] == "0":
+                    pid, cmd = f[1], f[2]
+        except (OSError, subprocess.SubprocessError):
+            pass
+        rows.append((parts[0], parts[1], parts[2], parts[3], pid, cmd))
+    return rows
+
+
+def all_roots(rows, roots_file):
+    if roots_file:
+        return sorted({l.strip() for l in open(roots_file) if l.strip() and not l.startswith("#")})
+    out = set()
+    wr = os.environ.get("FORGE_WATCH_ROOTS_FILE", os.path.join(HOME, ".config/forge/watch-roots"))
+    if os.path.isfile(wr):
+        out |= {l.strip() for l in open(wr) if l.strip() and not l.lstrip().startswith("#")}
+    out |= {r[1] for r in rows}
+    reg = os.environ.get("FORGE_REGISTRY_FILE", os.path.join(HOME, ".config/forge/registry.yml"))
+    try:
+        import yaml
+        data = yaml.safe_load(open(reg)) or {}
+    except Exception:
+        data = {}
+    for entry in (data.get("repos") or {}).values():
+        if isinstance(entry, dict) and entry.get("path"):
+            out.add(entry["path"])
+            if SANDBOX:
+                continue          # never run git against the registry under a sandbox
+            try:
+                wl = subprocess.run(["git", "-C", entry["path"], "worktree", "list", "--porcelain"],
+                                    capture_output=True, text=True, timeout=10).stdout
+                out |= {l[len("worktree "):] for l in wl.splitlines() if l.startswith("worktree ")}
+            except (OSError, subprocess.SubprocessError):
+                pass
+    return sorted(out)
+
+
+# ── transcript link ──────────────────────────────────────────────────────────
+def _read_json(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def child_pids(pid):
+    if SANDBOX:
+        return []
+    try:
+        out = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True,
+                             timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return [a for a, b in (l.split() for l in out.splitlines() if len(l.split()) == 2) if b == pid]
+
+
+def exact_session_id(pane_pid):
+    """pane 0 pane_pid → (claude pid) → ~/.claude/sessions/<pid>.json → sessionId."""
+    if not pane_pid.isdigit():
+        return None, None
+    for pid in [pane_pid] + child_pids(pane_pid):
+        rec = _read_json(os.path.join(CLAUDE, "sessions", "%s.json" % pid))
+        if isinstance(rec, dict) and isinstance(rec.get("sessionId"), str):
+            return rec["sessionId"], pid
+    return None, None
+
+
+def live_other_session_ids(own_pid):
+    out = set()
+    d = os.path.join(CLAUDE, "sessions")
+    for n in os.listdir(d) if os.path.isdir(d) else []:
+        if n.endswith(".json") and n[:-5] != own_pid:
+            rec = _read_json(os.path.join(d, n))
+            if isinstance(rec, dict) and isinstance(rec.get("sessionId"), str):
+                out.add(rec["sessionId"])
+    return out
+
+
+def backed(adir, did, root, sess):
+    """LOCKSTEP bin/forge-cc-hook backed_dispatch_ids (one id)."""
+    rec = _read_json(os.path.join(adir, "dispatch-%s.json" % did))
+    if (not isinstance(rec, dict) or rec.get("schema") != "cc-dispatch/1"
+            or rec.get("dispatch_id") != did or rec.get("session") != sess[0]
+            or os.path.realpath(str(rec.get("root") or "")) != root
+            or str(rec.get("target_pane", 0)) != "0" or rec.get("dry_run")):
+        return False
+    if any(rec.get(k) is not None and str(rec.get(k)) != v for k, v in
+           (("session_id", sess[2]), ("session_created", sess[3]), ("incarnation", sess[3]))):
+        return False
+    if rec.get("session_id") is None or rec.get("session_created") is None:
+        t = epoch(rec.get("dispatched_at"))
+        if t is None or not sess[3].isdigit() or t <= int(sess[3]):
+            return False
+    return True
+
+
+# ── transcript parsing ───────────────────────────────────────────────────────
+def epoch(stamp):
+    try:
+        return datetime.datetime.fromisoformat(str(stamp).replace("Z", "+00:00")).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def precise(ep):
+    return datetime.datetime.fromtimestamp(ep, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def prompt_text(rec):
+    """A top-level owner/harness prompt → its text; anything else → None."""
+    if rec.get("type") != "user" or rec.get("isMeta") or rec.get("isCompactSummary") \
+            or rec.get("isSidechain") or rec.get("toolUseResult") is not None:
+        return None
+    content = (rec.get("message") or {}).get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        if any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
+            return None
+        texts = [b.get("text") for b in content if isinstance(b, dict) and b.get("type") == "text"
+                 and isinstance(b.get("text"), str)]
+        return "\n".join(texts) if texts else None
+    return None
+
+
+def parse_turns(path, native):
+    """→ list of turns: {prompt, at, segs: [(uuid, idx, msgid, at, text)], last_at}."""
+    turns, cur = [], None
+    with open(path, "rb") as f:
+        for line in f:
+            try:
+                rec = json.loads(line)
+            except (ValueError, UnicodeDecodeError):
+                continue
+            if not isinstance(rec, dict) or rec.get("isSidechain") or rec.get("agent_id") \
+                    or rec.get("parent_tool_use_id"):
+                continue
+            if rec.get("sessionId") not in (None, native):
+                continue
+            at = epoch(rec.get("timestamp"))
+            p = prompt_text(rec)
+            if p is not None and at is not None:
+                cur = {"prompt": p, "at": at, "segs": [], "last_at": at}
+                turns.append(cur)
+                continue
+            if cur is None or rec.get("type") != "assistant":
+                continue
+            msg = rec.get("message") or {}
+            content = msg.get("content")
+            if at is not None:
+                cur["last_at"] = max(cur["last_at"], at)
+            if isinstance(content, list):
+                for i, b in enumerate(content):
+                    if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str) \
+                            and b["text"].strip():
+                        cur["segs"].append((str(rec.get("uuid") or ""), i, str(msg.get("id") or rec.get("uuid")),
+                                            at if at is not None else cur["last_at"], b["text"]))
+    return turns
+
+
+def transcript_has_marker(path, adir, root, sess):
+    try:
+        with open(path, "rb") as f:
+            for line in f:
+                if b"[dispatch_id:" not in line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except (ValueError, UnicodeDecodeError):
+                    continue
+                p = prompt_text(rec) if isinstance(rec, dict) and not rec.get("isSidechain") else None
+                if p and any(backed(adir, d, root, sess) for d in MARK_RE.findall(p)):
+                    return True
+    except OSError:
+        pass
+    return False
+
+
+# ── writes (O_EXCL: never overwrite) ─────────────────────────────────────────
+def create_new(path, text):
+    """→ 'new' | 'same' (identical file already there) | 'conflict'."""
+    data = text.encode("utf-8")
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        try:
+            with open(path, "rb") as f:
+                return "same" if f.read() == data else "conflict"
+        except OSError:
+            return "conflict"
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+    return "new"
+
+
+def payload_rel(cid, side):
+    return os.path.join(".dev", "attention", "payloads", "turn.%s.%s.txt" % (cid, side))
+
+
+def build(root, sess, t, native, link, adir, provider):
+    """Turn → (record, {rel: text}) in the bin/forge-cc-hook schema, or (None, reason)."""
+    prompt = t["prompt"]
+    harness = bool(HARNESS_TAG.match(prompt.lstrip()))
+    ids = [] if harness else [d for d in dict.fromkeys(MARK_RE.findall(prompt)) if backed(adir, d, root, sess)]
+    origin = "harness" if harness else ("dispatch" if ids else "terminal")
+    segs = t["segs"]
+    if not segs and origin != "terminal":
+        return None, "no reply text"
+    first = segs[0] if segs else None
+    seed = "%s\x00%s\x00%s" % (native, first[0] if first else "", "%.6f" % t["at"])
+    stamp = datetime.datetime.fromtimestamp(t["at"], datetime.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    cid = "t%s-%s" % (stamp, hashlib.sha256(seed.encode()).hexdigest()[:8])
+    assert CAPTURE_RE.match(cid)
+    files = {}
+    rec = {"schema": "cc-orchestrator-turn/1", "kind": "orchestrator-turn", "capture_id": cid,
+           "turn_id": None, "native_session_id": native, "root": root, "session": sess[0],
+           "session_id": sess[2], "session_created": sess[3], "pane_index": 0,
+           "started_at": precise(t["at"]), "completed_at": None, "updated_at": precise(time.time()),
+           "state": "working", "origin": origin, "dispatch_ids": ids,
+           "prompt_sha256": hashlib.sha256(prompt.encode("utf-8", "replace")).hexdigest(),
+           "owner_payload": None, "owner_text_state": None, "owner_bytes": None,
+           "owner_raw_bytes": None, "assistant_payload": None, "assistant_text_state": "unavailable",
+           "assistant_bytes": None, "assistant_raw_bytes": None, "looks_like_question": False,
+           "question_snippet": None, "association": None, "stop_count": 0, "stop_sha256": None,
+           "overlap": False, "interim": []}
+    rec.update(provider)
+    if re.match(r"^FORGE_[A-Z_]+: ", prompt.lstrip()):
+        rec["injected_by"] = "forge-bridge"
+    if origin == "terminal":
+        shown, state, nbytes, raw = clip_redacted(prompt)
+        rel = payload_rel(cid, "owner")
+        files[rel] = shown
+        rec.update(owner_payload=rel, owner_text_state=state, owner_bytes=nbytes, owner_raw_bytes=raw)
+    if segs:
+        final_id = segs[-1][2]
+        final = [s for s in segs if s[2] == final_id]
+        body = "\n\n".join(s[4] for s in final)
+        shown, state, nbytes, raw = clip_redacted(body)
+        rel = payload_rel(cid, "assistant")
+        files[rel] = shown
+        rec.update(assistant_payload=rel, assistant_text_state=state, assistant_bytes=nbytes,
+                   assistant_raw_bytes=raw, state="complete", completed_at=precise(t["last_at"]),
+                   association="proved", stop_count=1,
+                   stop_sha256=hashlib.sha256(shown.encode("utf-8")).hexdigest())
+        used = 0
+        for uuid, idx, _mid, at, text in [s for s in segs if s[2] != final_id]:
+            ishown, istate, ibytes, _ = clip_redacted(text)
+            if len(rec["interim"]) >= INTERIM_MAX or used + ibytes > INTERIM_BYTES_MAX:
+                rec["interim_dropped"] = int(rec.get("interim_dropped") or 0) + 1
+                continue
+            n = len(rec["interim"]) + 1
+            key = "%s:b%d" % (uuid if re.fullmatch(r"[A-Za-z0-9-]{1,64}", uuid) else "o0", idx)
+            files[payload_rel(cid, "m%03d" % n)] = ishown
+            rec["interim"].append({"n": n, "key": key, "at": precise(at), "bytes": ibytes,
+                                   "state": istate, "sha": hashlib.sha256(ishown.encode("utf-8")).hexdigest()})
+            used += ibytes
+    else:
+        rec.update(state="incomplete", incomplete_reason="restored-no-reply")
+    rec["restored_by"] = "forge-restore-threads"
+    rec["restore_link"] = link
+    return rec, files
+
+
+# ── per session ──────────────────────────────────────────────────────────────
+def survivors(tdir, root, sess):
+    out = []
+    for n in os.listdir(tdir) if os.path.isdir(tdir) else []:
+        if n.startswith("turn.") and n.endswith(".json"):
+            r = _read_json(os.path.join(tdir, n))
+            if (isinstance(r, dict) and r.get("session") == sess[0] and r.get("session_id") == sess[2]
+                    and str(r.get("session_created")) == sess[3]):
+                out.append(r)
+    return out
+
+
+def process_session(root, sess, apply, backup):
+    """→ report row dict."""
+    name, _path, sid, created, pane_pid, cmd = sess
+    adir = os.path.join(root, ".dev", "attention")
+    tdir, pdir = os.path.join(adir, "turns"), os.path.join(adir, "payloads")
+    row = {"root": root, "session": name, "agent": "claude", "link": "none", "transcripts": 0,
+           "found": 0, "present": 0, "restore": 0, "skipped": Counter()}
+    if "codex" in cmd.lower():
+        row["agent"] = "codex"
+        row["skipped"]["codex orchestrator: no exact rollout link"] += 1
+        return row
+    if not created.isdigit():
+        row["skipped"]["no tmux creation stamp"] += 1
+        return row
+    proj = os.path.join(CLAUDE, "projects", ENC_RE.sub("-", root))
+    sandbox_check(proj, "transcript dir")
+    native, own_pid = exact_session_id(pane_pid)
+    links = []
+    exact_path = os.path.join(proj, "%s.jsonl" % native) if native else None
+    if exact_path and os.path.isfile(exact_path):
+        links.append((native, exact_path, "exact"))
+    others = live_other_session_ids(own_pid or "")
+    for n in sorted(os.listdir(proj)) if os.path.isdir(proj) else []:
+        nid = n[:-6]
+        if not n.endswith(".jsonl") or nid == native or nid in others:
+            continue
+        p = os.path.join(proj, n)
+        if os.path.getmtime(p) <= int(created):
+            continue
+        if transcript_has_marker(p, adir, root, sess):
+            links.append((nid, p, "inferred"))
+    if not links:
+        row["skipped"]["no transcript linked"] += 1
+        return row
+    kinds = {l[2] for l in links}
+    row["link"] = "exact" if kinds == {"exact"} else ("exact+inferred" if "exact" in kinds else "inferred")
+    row["transcripts"] = len(links)
+    surv = survivors(tdir, root, sess)
+    provider = {}
+    for r in surv:
+        for k in ("provider", "provider_observation"):
+            if r.get(k):
+                provider[k] = r[k]
+    by_native = {}
+    for r in surv:
+        by_native.setdefault(r.get("native_session_id"), []).append(
+            (epoch(r.get("started_at")) or 0.0, r.get("prompt_sha256")))
+    plan = []
+    now = time.time()
+    for native_id, path, link in links:
+        turns = parse_turns(path, native_id)
+        for i, t in enumerate(turns):
+            row["found"] += 1
+            if t["at"] <= int(created):
+                row["skipped"]["before this tmux incarnation"] += 1
+                continue
+            if i == len(turns) - 1 and now - t["last_at"] < IN_PROGRESS_S:
+                row["skipped"]["newest turn may be in progress"] += 1
+                continue
+            sha = hashlib.sha256(t["prompt"].encode("utf-8", "replace")).hexdigest()
+            if any(abs(at - t["at"]) < NEAR_S or (s == sha and abs(at - t["at"]) < DUP_WINDOW_S)
+                   for at, s in by_native.get(native_id, [])):
+                row["present"] += 1
+                continue
+            rec, files = build(root, sess, t, native_id, link, adir, provider)
+            if rec is None:
+                row["skipped"][files] += 1
+                continue
+            if os.path.exists(os.path.join(tdir, "turn.%s.json" % rec["capture_id"])):
+                row["present"] += 1
+                continue
+            plan.append((rec, files))
+    row["restore"] = len(plan)
+    if not apply or not plan:
+        return row
+    for d in (tdir, pdir):
+        sandbox_check(d, "write dir")
+    backup(root)
+    os.makedirs(tdir, exist_ok=True)
+    os.makedirs(pdir, exist_ok=True)
+    restored = 0
+    for rec, files in plan:
+        results = [create_new(os.path.join(root, rel), text) for rel, text in sorted(files.items())]
+        if "conflict" in results:
+            row["skipped"]["payload conflict (existing file differs)"] += 1
+            continue
+        if create_new(os.path.join(tdir, "turn.%s.json" % rec["capture_id"]),
+                      json.dumps(rec, indent=2, sort_keys=True)) == "conflict":
+            row["skipped"]["turn record conflict"] += 1
+            continue
+        restored += 1
+    row["restore"] = restored
+    return row
+
+
+def main():
+    global REDACT, HARNESS_TAG
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    g = ap.add_mutually_exclusive_group()
+    g.add_argument("--dry-run", action="store_true", help="default: count only, write nothing")
+    g.add_argument("--apply", action="store_true", help="back up, then write only missing records")
+    ap.add_argument("--backup-dir", default=None)
+    ap.add_argument("--roots-file", default=None)
+    args = ap.parse_args()
+    HARNESS_TAG, REDACT = _load_redactor()
+    sandbox_check(CLAUDE, "~/.claude")
+    rows = tmux_rows()
+    roots = [os.path.realpath(r) for r in all_roots(rows, args.roots_file)]
+    roots = sorted(set(roots))
+    for r in roots:
+        sandbox_check(r, "root")
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    bdir = args.backup_dir or os.path.join(HOME, ".cache", "forge-restore-threads", stamp)
+    if args.apply:
+        sandbox_check(bdir, "backup dir")
+    backed_up = []
+
+    def backup(root):
+        if root in backed_up:
+            return
+        dest = os.path.join(bdir, ENC_RE.sub("-", root), "attention")
+        if os.path.realpath(dest).startswith(os.path.realpath(os.path.join(root, ".dev")) + os.sep):
+            die("REFUSED: backup dir inside %s/.dev" % root, 65)
+        if os.path.exists(dest):
+            die("REFUSED: backup destination exists %r" % dest, 65)
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        shutil.copytree(os.path.join(root, ".dev", "attention"), dest, symlinks=True)
+        backed_up.append(root)
+
+    mode = "APPLY" if args.apply else "DRY RUN"
+    print("forge-restore-threads %s — %d root(s)" % (mode, len(roots)))
+    print("| root | session | agent | link | transcripts | turns found | already present | %s | skipped |"
+          % ("restored" if args.apply else "would restore"))
+    print("|---|---|---|---|---|---|---|---|---|")
+    totals = Counter()
+    for root in roots:
+        sessions = [s for s in rows if os.path.realpath(s[1]) == root]
+        if not sessions:
+            print("| %s | — | — | — | 0 | 0 | 0 | 0 | no live tmux session |" % root)
+            totals["roots_without_session"] += 1
+            continue
+        for s in sessions:
+            r = process_session(root, s, args.apply, backup)
+            sk = "; ".join("%s ×%d" % (k, v) for k, v in sorted(r["skipped"].items())) or "—"
+            print("| %s | %s | %s | %s | %d | %d | %d | %d | %s |" % (
+                root, r["session"], r["agent"], r["link"], r["transcripts"], r["found"],
+                r["present"], r["restore"], sk))
+            totals["found"] += r["found"]
+            totals["present"] += r["present"]
+            totals["restore"] += r["restore"]
+    print("\nTOTAL: roots=%d turns_found=%d already_present=%d %s=%d roots_without_session=%d"
+          % (len(roots), totals["found"], totals["present"],
+             "restored" if args.apply else "would_restore", totals["restore"],
+             totals["roots_without_session"]))
+    if args.apply:
+        print("BACKUP: %s (%d root(s))" % (bdir if backed_up else "none needed", len(backed_up)))
+
+
+if __name__ == "__main__":
+    main()
