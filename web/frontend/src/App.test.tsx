@@ -290,12 +290,12 @@ it("an explicit answer choice posts answer and survives a remount and a reload (
  withAsks(["a"]);const first=mount();fireEvent.click(await screen.findByRole("button",{name:/^a · /}));
  fireEvent.change(await screen.findByLabelText("message"),{target:{value:"take path A"}});
  fireEvent.click(await screen.findByRole("button",{name:"Answer"}));
- await screen.findByText(/Answering ask-a from codex-a/);
+ await screen.findByRole("group",{name:"Answer codex-a's question"});
  expect(JSON.parse(window.sessionStorage.getItem("forge-web.draft-targets")||"{}")).toEqual({"a:composer":"k-a"});
  first.unmount();mount();                                   // a reload: fresh render reading sessionStorage
- await screen.findByText(/Answering ask-a from codex-a/);
- expect(screen.getByLabelText("message")).toHaveValue("take path A");
- fireEvent.click(screen.getByRole("button",{name:"Send"}));
+ await screen.findByRole("group",{name:"Answer codex-a's question"});
+ expect(screen.getByLabelText("Your answer to codex-a")).toHaveValue("take path A");
+ fireEvent.click(screen.getByRole("button",{name:"Send answer"}));
  await waitFor(()=>expect(api.postAction).toHaveBeenCalledWith("a","answer",expect.objectContaining({ask_key:"k-a",text:"take path A"})));
 });
 it("an ask arriving mid-draft does not change the target",async()=>{
@@ -312,8 +312,9 @@ it("an ask arriving mid-draft does not change the target",async()=>{
 it("clears the draft and its stored choice on confirmed delivery of a composer answer",async()=>{
  withAsks(["a"]);vi.mocked(api.postAction).mockImplementation(echo("exited", true));
  await openA();fireEvent.change(screen.getByLabelText("message"),{target:{value:"path A"}});
- fireEvent.click(screen.getByRole("button",{name:"Answer"}));await screen.findByText(/Answering ask-a/);
- fireEvent.click(screen.getByRole("button",{name:"Send"}));
+ fireEvent.click(screen.getByRole("button",{name:"Answer"}));await screen.findByRole("group",{name:"Answer codex-a's question"});
+ fireEvent.click(screen.getByRole("button",{name:"Send answer"}));
+ await screen.findByText("Answer sent to codex-a",{},{timeout:5000});
  await waitFor(()=>expect(screen.getByLabelText("message")).toHaveValue(""));
  await waitFor(()=>expect(JSON.parse(window.sessionStorage.getItem("forge-web.draft-targets")||"{}")).toEqual({}));
  expect(api.postAction).toHaveBeenCalledWith("a","answer",expect.objectContaining({ask_key:"k-a"}));
@@ -368,8 +369,8 @@ it("an answer recorded but not delivered keeps the draft, drops the vanished cho
      components:{...receipt().components,recorded:true,delivered:false,cleanup:null,offers_redispatch:true}};});
  mount();fireEvent.click(await screen.findByRole("button",{name:/^a · /}));
  fireEvent.change(await screen.findByLabelText("message"),{target:{value:"path A"}});
- fireEvent.click(await screen.findByRole("button",{name:"Answer"}));await screen.findByText(/Answering ask-alpha/);
- fireEvent.click(screen.getByRole("button",{name:"Send"}));
+ fireEvent.click(await screen.findByRole("button",{name:"Answer"}));await screen.findByRole("group",{name:/^Answer .*'s question$/});
+ fireEvent.click(screen.getByRole("button",{name:"Send answer"}));
  await screen.findByText("That question is no longer open. This will be sent as a plain message.",{},{timeout:5000});
  expect(screen.getByLabelText("message")).toHaveValue("path A");
  expect(JSON.parse(window.sessionStorage.getItem("forge-web.draft-targets")||"{}")).toEqual({});
@@ -386,8 +387,8 @@ it("labels Send, not Send and next, when the only other Needs-you row is already
  vi.mocked(api.postAction).mockImplementation(()=>new Promise(()=>{}));          // b's answer stays pending
  mount();fireEvent.click(await screen.findByRole("button",{name:/^b · /}));
  fireEvent.change(await screen.findByLabelText("message"),{target:{value:"for b"}});
- fireEvent.click(await screen.findByRole("button",{name:"Answer"}));await screen.findByText(/Answering ask-b/);
- fireEvent.click(screen.getByRole("button",{name:"Send and next"}));
+ fireEvent.click(await screen.findByRole("button",{name:"Answer"}));await screen.findByRole("group",{name:/^Answer .*'s question$/});
+ fireEvent.click(screen.getByRole("button",{name:"Send answer"}));
  await waitFor(()=>expect(api.postAction).toHaveBeenCalledWith("b","answer",expect.objectContaining({ask_key:"k-b"})));
  fireEvent.click(screen.getByRole("button",{name:/^a · /}));
  await screen.findByText(/Plain message/);

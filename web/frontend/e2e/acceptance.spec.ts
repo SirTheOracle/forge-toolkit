@@ -2,7 +2,7 @@ import { revealDelivery, pausePipeline } from "./helpers";
 import { test, expect } from "@playwright/test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { FIXTURE, addFixtureProject, answerAsk, collapseDiagnostics, dispatchCalls, expandDiagnostics, fixtureCli, resetEmptyFixture } from "./helpers";
+import { FIXTURE, addFixtureProject, answerAsk, answerBox, collapseDiagnostics, dispatchCalls, expandDiagnostics, fixtureCli, resetEmptyFixture } from "./helpers";
 test.beforeEach(resetEmptyFixture);
 function alter(change: Record<string, unknown>) {
   const path=resolve(FIXTURE,"fixture-state.json");
@@ -36,8 +36,8 @@ test("empty fleet through spawn, answer, park/resolve, scoped ack, failures and 
   await expect(page.getByText("beta needs input")).toHaveCount(0);
   await collapseDiagnostics(page);
   await answerAsk(page, "ask-alpha");                                        // explicit: the default is a plain message
-  await page.getByLabel("message").fill("take path A");
-  await page.getByRole("button",{name:"Send and next",exact:true}).click();  // forge-beta still holds an ask
+  await answerBox(page).fill("take path A");
+  await page.getByRole("button",{name:"Send answer",exact:true}).click();    // forge-beta still holds an ask: Send and next
   await expect(page.getByRole("button",{name:/^forge-beta.*beta/})).toHaveAttribute("aria-pressed","true",{timeout:15_000});
   await page.getByRole("button",{name:/^forge-e2e.*alpha/}).click();
   await revealDelivery(page);

@@ -1,10 +1,11 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import type { FleetSnapshot, OperationReceipt, PaneContext, SessionDetailView, WorkersBlock } from "../types";
+import type { AskCard, FleetSnapshot, OperationReceipt, PaneContext, SessionDetailView, WorkersBlock } from "../types";
 import { sessionLinks } from "../links";
 import type { ActionBody } from "../api";
-import { deliveryLabel, QuestionTray, Receipt, useActionDrafts } from "./ActionCards";
+import { AnswerArea, AnswerResult, deliveryLabel, QuestionTray, Receipt, useActionDrafts } from "./ActionCards";
+import type { AnswerPhase } from "./ActionCards";
 import Composer from "./Composer";
 import Icon from "./Icon";
 import SessionDetailsPanel from "./SessionDetailsPanel";
@@ -60,6 +61,23 @@ interface Props {
   /** cc-worker-live-activity: the selected session's block from the 1 s FLEET poll, so a worker
    * change reaches the row without a detail refetch. Undefined falls back to the detail's. */
   workers?: WorkersBlock | null;
+}
+
+type AskFacts = Pick<AskCard, "object_key" | "ask_id" | "worker" | "stage" | "slug">;
+const askFacts = (ask: AskCard): AskFacts =>
+  ({ object_key: ask.object_key, ask_id: ask.ask_id, worker: ask.worker, stage: ask.stage, slug: ask.slug });
+
+/** Where an inline answer stands, read from the session's latest outcome. `since` is the request
+ * id that was latest when Send answer was pressed, so only the answer's own outcome counts. */
+export function answerProgress(outcome: Outcome | null | undefined, since: string | null, busy: boolean):
+  { phase: AnswerPhase | "sent" | "idle"; reason: string | null; receipt?: OperationReceipt } {
+  const own = outcome && outcome.action === "answer" && outcome.requestId !== since ? outcome : null;
+  if (!own) return { phase: busy ? "sending" : "idle", reason: null };
+  if (own.error) return { phase: "failed", reason: own.error, receipt: own.receipt };
+  const r = own.receipt;
+  if (!r || r.state === "queued" || r.state === "running") return { phase: "sending", reason: null };
+  if (r.state === "exited" && r.components.delivered === true) return { phase: "sent", reason: null, receipt: r };
+  return { phase: "failed", reason: r.uncertainty || r.summary || null, receipt: r };
 }
 
 /** Outcomes of these open Details once per request id and render inside it. */
@@ -233,6 +251,44 @@ export default function SessionDetail(props: Props) {
     reply.choose(askKey);
     input.current?.focus();
   };
+
+  // cc-ask-answer-ux: Answer opens an answer area on the question card itself. The composer's
+  // target (an explicit ask choice) is the state underneath, so routing is unchanged.
+  const answeringKey = reply.target.kind === "ask" ? reply.target.askKey : undefined;
+  const [sent, setSent] = useState<{ ask: AskFacts; since: string | null } | null>(null);
+  const [result, setResult] = useState<{ kind: "sent" | "closed"; ask: AskFacts; keptDraft: boolean; receipt?: OperationReceipt } | null>(null);
+  const lastAnswering = useRef<AskFacts | null>(null);
+  const answeringAsk = detail.asks.find((ask) => ask.object_key === answeringKey && ask.actionable);
+  if (answeringAsk) lastAnswering.current = askFacts(answeringAsk);
+  const progress = sent ? answerProgress(outcome, sent.since, props.busy) : null;
+  useEffect(() => {
+    if (!sent || !progress) return;
+    if (progress.phase === "sent") { setResult({ kind: "sent", ask: sent.ask, keptDraft: false, receipt: progress.receipt }); setSent(null);
+      reply.choose(undefined);                           // delivered: the choice is spent, whatever App still holds
+      lastAnswering.current = null; }                    // its question leaving next is expected, not "closed"
+    else if (progress.phase === "idle") setSent(null);
+  }, [sent, progress?.phase]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The chosen question closed before an answer was sent: say so on the card's place.
+  useEffect(() => {
+    if (!reply.notice) return;
+    if (sent || !lastAnswering.current) { if (result?.kind === "sent") reply.dismiss(); return; }
+    setResult({ kind: "closed", ask: lastAnswering.current, keptDraft: Boolean(props.draft.trim()) });
+    lastAnswering.current = null;
+    reply.dismiss();
+  }, [reply.notice]); // eslint-disable-line react-hooks/exhaustive-deps
+  const openAnswer = (askKey: string) => { setResult(null); setSent(null); reply.choose(askKey); };
+  const cancelAnswer = () => { lastAnswering.current = null; setSent(null); reply.choose(undefined); };
+  const sendAnswer = (ask: AskCard) => {
+    if (!props.draft.trim()) return;
+    setSent({ ask: askFacts(ask), since: outcome?.requestId ?? null });
+    (props.onSend ?? props.onAction)("answer", { ask_key: ask.object_key, text: props.draft });
+  };
+  const inlinePhase: AnswerPhase = progress && (progress.phase === "sending" || progress.phase === "failed")
+    ? progress.phase : "open";
+  // The inline area owns its answer's outcome while it is on screen.
+  const inlineOwnsOutcome = Boolean(sent && (answeringAsk || progress?.phase === "sending"))
+    || Boolean(result?.kind === "sent" && outcome?.action === "answer");
+  const answerTray = !open && Boolean(answeringAsk);
   const insertResume = () => {
     props.onDraftChange("forge-resume");
     chooseAndFocus(undefined);                     // programmatic text is a plain message
@@ -328,21 +384,37 @@ export default function SessionDetail(props: Props) {
           actionsOutcomeId={actionsOutcomeId} outcome={outcome && inDetails ? <OutcomeView outcome={outcome} /> : null} />
       )}
       <footer className="composer-dock">
-        {!open && <QuestionTray detail={detail} onAnswer={chooseAndFocus} onDismiss={props.onAction}
-          busy={props.busy} mutationsEnabled={props.mutationsEnabled} />}
-        {outcome && !inDetails && !compactLabel && (
+        {!open && <QuestionTray detail={detail} onAnswer={openAnswer} onDismiss={props.onAction}
+          busy={props.busy && !sent} mutationsEnabled={props.mutationsEnabled} answeringKey={answeringKey}
+          result={result ? (
+            <AnswerResult kind={result.kind} ask={result.ask} keptDraft={result.keptDraft} receipt={result.receipt} onClose={() => { setResult(null); reply.dismiss(); }} />
+          ) : sent && !answeringAsk && progress?.phase === "sending" ? (
+            <p className="card answer-result answer-result-sending" role="status">
+              <span className="answer-spinner" aria-hidden="true" />Sending your answer to {sent.ask.worker ?? "the worker that asked"}…
+            </p>
+          ) : null}
+          renderAnswer={(ask) => (
+            <AnswerArea ask={ask} phase={inlinePhase} draft={props.draft} onDraftChange={props.onDraftChange}
+              onSend={() => sendAnswer(ask)} onCancel={cancelAnswer} reason={progress?.reason}
+              disabled={!props.mutationsEnabled || (props.busy && !sent)}
+              technical={progress?.receipt && inlinePhase === "failed" ? (
+                <details className="receipt-details"><summary>Technical record</summary>
+                  <Receipt receipt={progress.receipt} showTechnical /></details>
+              ) : undefined} />
+          )} />}
+        {outcome && !inDetails && !compactLabel && !inlineOwnsOutcome && (
           <div className="dock-outcome"><OutcomeView outcome={outcome} /></div>
         )}
-        <Composer detail={detail} mutationsEnabled={props.mutationsEnabled} draft={props.draft}
+        {!answerTray && <Composer detail={detail} mutationsEnabled={props.mutationsEnabled} draft={props.draft}
           onDraftChange={props.onDraftChange} onAction={props.onSend ?? props.onAction} busy={props.busy}
           sendLabel={props.sendLabel} target={reply.target} onChoose={chooseAndFocus} notice={reply.notice}
           onDismissNotice={reply.dismiss} inputRef={input} workerTrayVisible={!open}
-          delivery={compactLabel && outcome?.receipt && (
+          delivery={compactLabel && outcome?.receipt && !inlineOwnsOutcome && (
             <details className="delivery-outcome" key={outcome.requestId}>
               <summary><Icon name="circle-check" />{compactLabel}</summary>
               <div className="dock-outcome"><Receipt receipt={outcome.receipt} showTechnical /></div>
             </details>
-          )} />
+          )} />}
       </footer>
     </div>
   );
