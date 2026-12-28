@@ -6745,7 +6745,7 @@ cmd_dispatch() {
     # so the gate MUST populate them first — a late gate leaves the filters inert.
     local original_stage="$stage" original_worker="$worker" routing_record="" route_support=no
     local routing_id="" routing_policy_sha="" routing_reason=""
-    local routing_mode="${FORGE_ROUTING_MODE:-observe}" route_toolkit route_root route_rc=0
+    local routing_mode="${FORGE_ROUTING_MODE:-enforce}" route_toolkit route_root route_rc=0
     case "$routing_mode" in observe|enforce) ;; *) echo "ERROR: FORGE_ROUTING_MODE must be observe|enforce" >&2; return 2 ;; esac
     route_toolkit="$(dirname "$(_forge_sibling_bin)")/.."
     if [ -r "$route_toolkit/config/forge-routing.json" ] && [ -r "$route_toolkit/lib/forge_routing.py" ]; then
