@@ -6494,7 +6494,7 @@ _author_gate() {
             ;;
     esac
     _author "$root" gate "$ID_target_session" "$ID_target_incarnation" "$slug" "$stage" "$capability" \
-        "$(dirname "$(_forge_sibling_bin)")/../config/codex-forge-runtime.json" "$active"
+        "$(cd "$(dirname "$(_forge_sibling_bin)")/../config" && pwd -P)/codex-forge-runtime.json" "$active"
 }
 
 _author_host_finish() (
