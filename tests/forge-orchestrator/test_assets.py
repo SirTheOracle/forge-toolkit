@@ -172,9 +172,15 @@ esac
         self.assertFalse((self.root / ".dev/forge-tmp").exists())
 
     def test_unsupported_worker_never_borrows_other_provider_skill(self):
-        for stage in ("fix-qa", "fix-plan", "fix-reproduce", "fix-investigate"):
-            with self.assertRaisesRegex(ValueError, "unsupported worker route"):
+        for stage in ("fix-qa", "fix-reproduce"):
+            with self.subTest(stage=stage), self.assertRaisesRegex(ValueError, "unsupported worker route"):
                 assets.route(stage, "codex-a", skill_root=TREE / "skills")
+        for stage, name in (("fix-plan", "adversarial-fix-plan"), ("fix-investigate", "adversarial-investigate")):
+            with self.subTest(stage=stage):
+                route = assets.select_route(stage, worker="codex-a")
+                self.assertEqual(route["selected_worker"], "codex-a")
+                skill = Path(assets.route(stage, "codex-a", skill_root=TREE / "codex-skills"))
+                self.assertEqual(skill, TREE / "codex-skills" / name / "SKILL.md")
 
     def test_missing_skill_is_not_hidden_by_missing_install(self):
         for name in ("config", "skills", "codex-skills", "prompts", "digests", "lib", "agents", "commands"):
