@@ -2,7 +2,7 @@ import { revealDelivery } from "./helpers";
 import { expect, test } from "@playwright/test";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { FIXTURE, answerAsk, dispatchCalls, fixtureCli, removeAsk, resetFixture } from "./helpers";
+import { FIXTURE, answerAsk, answerBox, revealSentAnswer, dispatchCalls, fixtureCli, removeAsk, resetFixture } from "./helpers";
 test.beforeEach(resetFixture);
 
 // One canonical list: a row's group is its data-group (Needs-you rows carry the needs accent).
@@ -21,8 +21,8 @@ test("select and reply: Send and next moves to the other session that needs the 
   await expect(needs(page).getByRole("button", { name: /^forge-beta/ })).toBeVisible({ timeout: 15_000 });
   await needs(page).getByRole("button", { name: /^forge-e2e/ }).click();
   await answerAsk(page, "ask-alpha");
-  await page.getByLabel("message").fill("take path A");
-  await page.getByRole("button", { name: "Send and next", exact: true }).click();
+  await answerBox(page).fill("take path A");
+  await page.getByRole("button", { name: "Send answer", exact: true }).click();    // advances like Send and next
   await expect(page.getByRole("button", { name: /^forge-beta/ })).toHaveAttribute("aria-pressed", "true", { timeout: 15_000 });
   await expect(page.getByRole("button", { name: "Send", exact: true })).toBeVisible();
 });
@@ -131,13 +131,12 @@ test("an explicit answer choice and its draft survive a reload (C11)", async ({ 
   await page.goto("/");
   await page.getByRole("button", { name: /^forge-e2e/ }).click();
   await answerAsk(page, "ask-alpha");
-  await page.getByLabel("message").fill("path B, after the reload");
+  await answerBox(page).fill("path B, after the reload");
   await page.reload();
-  await expect(page.getByLabel("message")).toHaveValue("path B, after the reload", { timeout: 15_000 });
-  await expect(page.getByText(/Answering ask-alpha/)).toBeVisible();
+  await expect(answerBox(page)).toHaveValue("path B, after the reload", { timeout: 15_000 });
   const before = dispatchCalls().length;
-  await page.getByRole("button", { name: "Send", exact: true }).click();
-  await revealDelivery(page);
+  await page.getByRole("button", { name: "Send answer", exact: true }).click();
+  await revealSentAnswer(page);
   await expect(page.getByText(/Delivered to pane 0/)).toBeVisible();
   const argv = dispatchCalls()[before]!;
   expect(argv).toContain("--answers");

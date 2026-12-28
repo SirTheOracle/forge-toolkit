@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import type { ActionBody } from "../api";
-import type { OperationReceipt, SessionDetailView } from "../types";
+import type { AskCard, OperationReceipt, SessionDetailView } from "../types";
 import { actionableAsks } from "../session";
 import Icon from "./Icon";
 
@@ -160,51 +161,179 @@ export function Receipt({ receipt, showTechnical = false }: { receipt: Operation
   );
 }
 
-/** Structured Forge asks, read-only. They are answered through the composer (plan §3.5), which
- * POSTs `answer` with the ask's server handle; there is no input here. */
-export function AskCards({ asks, onAnswer, onDismiss, busy, mutationsEnabled, collapsed = true }: {
+/** Who the answer goes to, in the owner's words. */
+export function askRecipient(ask: Pick<AskCard, "worker">): string {
+  return ask.worker ?? "the worker that asked";
+}
+
+/** What the asking worker does with the answer: the stage it is waiting in, when known. */
+function continuation(ask: Pick<AskCard, "stage" | "slug">): string {
+  if (ask.stage && ask.slug) return `continue ${ask.stage} on ${ask.slug}`;
+  if (ask.stage) return `continue ${ask.stage}`;
+  return "continue its work";
+}
+
+/** A Forge ask is always answered in free text, but its question may list choices (1. / a) / -). */
+export function listsOptions(ask: Pick<AskCard, "question_text" | "snippet">): boolean {
+  const text = ask.question_text ?? ask.snippet;
+  return (text.match(/^\s*(?:\d+[.)]|[A-Za-z][.)]|[-*•])\s+\S/gm) ?? []).length >= 2;
+}
+
+export type AnswerPhase = "open" | "sending" | "failed";
+
+/** The inline answer area on a question card: who gets the answer, what happens next, the text
+ * box, Send answer and Cancel. Sending and failure keep it in place, so nothing moves away from
+ * where the owner clicked. */
+export function AnswerArea({ ask, phase, draft, onDraftChange, onSend, onCancel, reason, disabled, technical }: {
+  ask: AskCard;
+  phase: AnswerPhase;
+  draft: string;
+  onDraftChange: (value: string) => void;
+  onSend: () => void;
+  onCancel: () => void;
+  /** Why the last send failed (phase "failed"). */
+  reason?: string | null;
+  /** Sending is turned off (mutations disabled), or another action is in flight. */
+  disabled: boolean;
+  technical?: ReactNode;
+}) {
+  const box = useRef<HTMLTextAreaElement>(null);
+  const id = useId();
+  const who = askRecipient(ask);
+  const sending = phase === "sending";
+  const canSend = !disabled && !sending && Boolean(draft.trim());
+  useEffect(() => { box.current?.focus(); }, []);
+  return (
+    <div className={`answer-area answer-${phase}`} role="group" aria-label={`Answer ${who}'s question`}>
+      <p className="answer-route" id={`${id}-route`}>
+        Your answer goes to <strong>{who}</strong> and lets it {continuation(ask)}.
+      </p>
+      <label className="answer-label" htmlFor={`${id}-text`}>
+        Your answer <span className="answer-kind">{listsOptions(ask)
+          ? "The question lists options. Type the one you pick, or write your own answer."
+          : "Free text. Type your answer in your own words."}</span>
+      </label>
+      <textarea id={`${id}-text`} ref={box} rows={3} value={draft} readOnly={sending} aria-label={`Your answer to ${who}`}
+        aria-describedby={`${id}-route`}
+        onChange={(event) => onDraftChange(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Escape" && !sending) { event.preventDefault(); onCancel(); return; }
+          if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && canSend) { event.preventDefault(); onSend(); }
+        }} />
+      {phase === "failed" && (
+        <div className="answer-status answer-status-bad" role="alert">
+          <strong>Your answer was not delivered.</strong> {reason || "The worker did not receive it."}{" "}
+          Your text is still in the box: send it again, or cancel.
+          {technical}
+        </div>
+      )}
+      {sending && (
+        <p className="answer-status" role="status">
+          <span className="answer-spinner" aria-hidden="true" />Sending your answer to {who}…
+        </p>
+      )}
+      <div className="answer-actions">
+        <button type="button" className="primary" disabled={!canSend} onClick={onSend}>
+          {sending ? "Sending answer…" : phase === "failed" ? "Send answer again" : "Send answer"}
+        </button>
+        <button type="button" disabled={sending} onClick={onCancel}>Cancel</button>
+        <span className="answer-hint">⌘Enter sends · Esc cancels</span>
+      </div>
+      {!disabled || sending ? null : <p className="composer-note">Sending is turned off right now</p>}
+    </div>
+  );
+}
+
+/** What became of an answer once its question has left the tray: delivered, or closed before it
+ * could be sent. Stays until the owner closes it. */
+export function AnswerResult({ kind, ask, keptDraft, receipt, onClose }: {
+  kind: "sent" | "closed";
+  ask: Pick<AskCard, "ask_id" | "worker" | "stage" | "slug">;
+  /** Closed only: the unsent text is kept in the reply box as a plain message. */
+  keptDraft?: boolean;
+  /** Sent only: the delivery's receipt, behind a Technical record disclosure. */
+  receipt?: OperationReceipt;
+  onClose: () => void;
+}) {
+  const who = askRecipient(ask);
+  return (
+    <div className={`card answer-result answer-result-${kind}`} role="status">
+      <div className="answer-result-head">
+        <Icon name={kind === "sent" ? "circle-check" : "info"} />
+        <strong>{kind === "sent" ? `Answer sent to ${who}` : "This question is closed"}</strong>
+        <button type="button" className="text-button" onClick={onClose}>Close</button>
+      </div>
+      <p>
+        {kind === "sent"
+          ? <>{who} has your answer and can {continuation(ask)}. The question is answered, so it leaves this list.</>
+          : <>{who} no longer needs an answer to {ask.ask_id}, so nothing was sent.
+              {keptDraft ? " Your text is kept in the reply box below as a plain message to the orchestrator." : ""}</>}
+      </p>
+      {receipt && (
+        <details className="receipt-details"><summary>Technical record</summary><Receipt receipt={receipt} showTechnical /></details>
+      )}
+    </div>
+  );
+}
+
+/** Structured Forge asks. Answer opens an inline answer area on the card (`renderAnswer`), which
+ * POSTs `answer` with the ask's server handle. A non-actionable (closed or foreign) ask has no
+ * Answer button. */
+export function AskCards({ asks, onAnswer, onDismiss, busy, mutationsEnabled, collapsed = true, answeringKey, renderAnswer }: {
   asks: SessionDetailView["asks"];
   onAnswer?: (key: string) => void;
   onDismiss: OnAction;
   busy: boolean;
   mutationsEnabled: boolean;
   collapsed?: boolean;
+  /** The ask whose answer area is open. */
+  answeringKey?: string;
+  renderAnswer?: (ask: AskCard) => ReactNode;
 }) {
   const disabled = busy || !mutationsEnabled;
-  return <>{asks.map((ask) => (
-    <div className={ask.actionable ? "card needs-you ask-block" : "card ask-block"} key={ask.object_key}>
+  return <>{asks.map((ask) => {
+    const answering = ask.actionable && answeringKey === ask.object_key;
+    return (
+    <div className={`${ask.actionable ? "card needs-you ask-block" : "card ask-block"}${answering ? " answering" : ""}`} key={ask.object_key}>
       <div className="ask-row">
         <strong title={`Ask ${ask.ask_id} · ${ask.mode}`}>
           {ask.worker ? `Question from ${ask.worker}` : "Question"}
         </strong>
         {(ask.slug || ask.stage) && <span className="ask-context">{[ask.slug, ask.stage].filter(Boolean).join(" / ")}</span>}
         <span className="ask-snippet">{(ask.question_text ?? ask.snippet).split("\n", 1)[0]}</span>
-        {ask.actionable && <button disabled={disabled} onClick={() => onAnswer?.(ask.object_key)}>Answer</button>}
-        <button disabled={disabled} onClick={() => onDismiss("dismiss", { ask_key: ask.object_key })}>Dismiss</button>
+        {ask.actionable && !answering && <button className="ask-answer" disabled={disabled} aria-expanded={false}
+          onClick={() => onAnswer?.(ask.object_key)}>Answer</button>}
+        {!answering && <button className="ask-dismiss" disabled={disabled} onClick={() => onDismiss("dismiss", { ask_key: ask.object_key })}>Dismiss</button>}
       </div>
-      <details open={!collapsed}>
+      <details open={!collapsed || answering}>
         <summary>Show question</summary>
         <p className="provenance">{[ask.text_label, `Ask ${ask.ask_id}`, ask.mode, ask.slug, ask.stage].filter(Boolean).join(" · ")}</p>
-        <pre style={{ maxHeight: "40vh", overflow: "auto" }}>{ask.question_text ?? ask.snippet}</pre>
+        <pre style={{ maxHeight: answering ? "12rem" : "40vh", overflow: "auto" }}>{ask.question_text ?? ask.snippet}</pre>
         {ask.text_state === "truncated" && <p className="stale">The saved question was clipped; the remainder was never retained and is not generated here.</p>}
-        {!ask.actionable && <p className="stale">{ask.ownership_note}</p>}
+        {!ask.actionable && <p className="stale">{ask.ownership_note || "This question is closed and cannot be answered."}</p>}
       </details>
+      {answering && renderAnswer?.(ask)}
     </div>
-  ))}</>;
+    );
+  })}</>;
 }
 
 /** Keep a single ask directly reachable. A list disclosure gives multiple asks one dock row. */
-export function QuestionTray({ detail, ...props }: Omit<Parameters<typeof AskCards>[0], "asks"> & {
+export function QuestionTray({ detail, result, ...props }: Omit<Parameters<typeof AskCards>[0], "asks"> & {
   detail: SessionDetailView;
+  /** A sent or closed answer whose question may already be gone. */
+  result?: ReactNode;
 }) {
   const asks = actionableAsks(detail);
   const first = asks[0];
-  if (!first) return null;
+  if (!first) return result ? <div className="question-tray">{result}</div> : null;
   const cards = <AskCards asks={asks} {...props} />;
+  const answering = asks.some((ask) => ask.object_key === props.answeringKey);
   return (
-    <div className="question-tray">
+    <div className={answering ? "question-tray answering" : "question-tray"}>
+      {result}
       {asks.length === 1 ? cards : (
-        <details className="questions-list">
+        <details className="questions-list" open={answering || undefined}>
           <summary>
             <Icon name="message-square" />
             <strong>{asks.length} questions</strong>

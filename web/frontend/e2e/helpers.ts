@@ -106,7 +106,15 @@ export async function answerAsk(page: Page, askId: string) {
   if (await list.isVisible() && (await list.getAttribute("open")) === null) await list.locator("summary").first().click();
   await page.locator(".question-tray .ask-block").filter({ has: page.getByTitle(new RegExp(`^Ask ${askId} ·`)) })
     .getByRole("button", { name: "Answer", exact: true }).click();
-  await (await import("@playwright/test")).expect(page.getByText(new RegExp(`^Answering ${askId} from`))).toBeVisible();
+  await (await import("@playwright/test")).expect(page.getByRole("group", { name: /^Answer .*'s question$/ })).toBeVisible();
+}
+/** The inline answer area's text box (cc-ask-answer-ux). */
+export const answerBox = (page: Page) => page.getByRole("textbox", { name: /^Your answer to / });
+/** The sent answer's delivery receipt, behind the result card's Technical record. */
+export async function revealSentAnswer(page: Page) {
+  const result = page.locator(".answer-result-sent");
+  await (await import("@playwright/test")).expect(result).toBeVisible({ timeout: 15_000 });
+  await result.locator("summary", { hasText: "Technical record" }).first().click();
 }
 
 /** Add the fixture repository as a project through the rail's Add project and the shared editor

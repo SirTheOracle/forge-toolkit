@@ -171,15 +171,16 @@ describe("Delivery outcome", () => {
     expect(screen.getByText("Delivered to pane 0.")).toBeVisible();
   });
 
-  it("explicitly chooses a worker ask and focuses the editor before any send", () => {
+  it("explicitly chooses a worker ask and opens its answer area before any send", () => {
     const choose = vi.fn();
     const action = vi.fn();
     const ask = makeAsk("worker-1", { worker: "codex-a" });
-    render(pane(makeDetail("a", { asks: [ask] }), undefined, { onChooseAsk: choose, onAction: action }));
+    const { rerender } = render(pane(makeDetail("a", { asks: [ask] }), undefined, { onChooseAsk: choose, onAction: action }));
     expect(screen.queryByRole("button", { name: /Answer .* instead/ })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Answer" }));
     expect(choose).toHaveBeenCalledExactlyOnceWith(ask.object_key);
-    expect(screen.getByRole("textbox", { name: "message" })).toHaveFocus();
+    rerender(pane(makeDetail("a", { asks: [ask] }), undefined, { onChooseAsk: choose, onAction: action, chosenAsk: ask.object_key }));
+    expect(screen.getByRole("textbox", { name: "Your answer to codex-a" })).toHaveFocus();
     expect(action).not.toHaveBeenCalled();
   });
 });
