@@ -31,7 +31,9 @@ sys.modules[spec.name] = fi
 spec.loader.exec_module(fi)
 CORPUS = ROOT / "tests/fixtures/initiative"
 EXPECTED = json.loads((CORPUS / "expected.json").read_text())
+RESPONSES = json.loads((CORPUS / "responses.json").read_text())
 INC = "1795283534"
+BRIDGE = ROOT / "bin/forge-bridge"
 
 
 class Base(unittest.TestCase):
@@ -88,6 +90,37 @@ def log_parity_cases(root, slug):
             ("over-4-mib", text(big + "#" + "x" * (4 * 1024 * 1024) + "\n"), False),
             ("not-utf8", raw(b"pipeline: s\nentries:\n  - {timestamp: \"2030-01-01T00:00:00Z\", stage: \xff\xfe}\n"), False),
             ("symlink", link, False)]
+
+
+def sequence_case(case):
+    """cc-progress-bar-settles: (record, entries, step) for one responses.json sequence. Run by BOTH
+    suites (web/backend/tests/test_initiative.py imports it), so the two copies face one table."""
+    kind = case.get("kind", "build")
+    t0 = "2030-01-01T00:00:00Z"
+    steps = fi.template_steps(kind)
+    entries = [{"timestamp": "2030-01-01T00:%02d:00Z" % (n + 1), "stage": stage, "from": "claude", "to": "claude-opus",
+                "session": "forgetoolkit", "incarnation": INC, "response": response}
+               for n, (stage, response) in enumerate(case["rows"])]
+    run_id = "r-20300101T000000Z-seq0"
+    record = {"schema": fi.SCHEMA, "id": "seq", "title": "Sequence", "kind": kind, "end_result": "",
+              "status": "closed" if case.get("closed") else "active",
+              "closed_reason": "sequence closed" if case.get("closed") else None,
+              "created_at": t0, "updated_at": t0,
+              "run": {"id": run_id, "started_at": t0, "log_floor": 0, "log_anchor": None,
+                      "owners": [{"session": "forgetoolkit", "incarnation": INC, "since": t0}]},
+              "steps": steps, "prs": [], "attempts": [
+                  {"run_id": run_id, "log_index": n, "row_fingerprint": fi.fingerprint(entries[n]), "stage": entries[n]["stage"],
+                   "row_timestamp": entries[n]["timestamp"], "verdict": "PASS", "manifest_sha256": None, "captured_at": t0}
+                  for n in case.get("pass_at", [])]}
+    if case.get("merged"):
+        record["prs"] = [{"repo": "o/r", "number": 1, "url": "https://github.com/o/r/pull/1", "state": "merged",
+                          "recorded_at": t0}]
+    step = next(s for s in steps if s["id"] == case["step"])
+    if "confirm_at" in case:
+        step.update(confirmed_at=t0, confirmed_index=case["confirm_at"],
+                    confirmed_fingerprint=fi.fingerprint(entries[case["confirm_at"]]))
+    assert fi.validate_record(record, "seq") == [], fi.validate_record(record, "seq")
+    return record, entries, step
 
 
 class Corpus(Base):
@@ -188,8 +221,9 @@ class Start(Base):
         self.assertEqual(self.cli("start", "--slug", "f", "--kind", "fix", "--title", "F", "--reproduce")[0], 0)
         self.assertNotIn("skipped_at", self.record("f")["steps"][0])
         self.assertEqual(self.cli("start", "--slug", "q", "--kind", "fix", "--title", "Q", "--tier", "quick")[0], 0)
+        # cc-progress-bar-settles Step 4: the quick route never runs fix-qa, so it is pre-skipped too.
         self.assertEqual([s.get("skip_reason") for s in self.record("q")["steps"]],
-                         ["not requested", "quick tier", "quick tier", "quick tier", None, None, None])
+                         ["not requested", "quick tier", "quick tier", "quick tier", None, "quick tier", None])
         rc, _, _ = self.cli("start", "--slug", "a", "--kind", "adhoc", "--title", "A", "--end-result", "Shipped",
                             "--task", "t1=One", "--task", "t2=Two", "--step", "s3=Three:adhoc")
         self.assertEqual(rc, 0)
@@ -847,6 +881,402 @@ class Capture(Base):
             fi.locked = real
         self.assertIn("is not a fix-qa run row of this run", str(raised.exception))   # the new run starts past it
         self.assertEqual(self.record("v")["attempts"], [])
+
+
+class Settles(Base):
+    """cc-progress-bar-settles W1-W8: quick tier, the shared classifier, confirmations, settled-run
+    skips, response-check, show and close. Fixtures are synthetic."""
+
+    T = ["2030-01-01T00:%02d:00Z" % n for n in range(60)]
+
+    def merge(self, slug, close=False):
+        rec = self.record(slug)
+        rec["prs"] = [{"repo": "o/r", "number": 3, "url": "https://github.com/o/r/pull/3", "state": "merged",
+                       "recorded_at": "2030-01-01T01:00:00Z"}]
+        if close:
+            rec["status"], rec["closed_reason"] = "closed", "merged"
+        fi.atomic_write(self.root / (".dev/initiatives/%s.yml" % slug), rec)
+
+    def built(self, slug, last):
+        """A build record whose proposal..coding closed FORGE_DONE, then `last` (stage, response) rows."""
+        self.cli("start", "--slug", slug, "--kind", "build", "--title", slug.upper())
+        stages = ("proposal", "review", "incorporate", "implementation", "impl-review", "coding")
+        rows = [self.row(s, "FORGE_DONE: %s — x" % s, ts=self.T[n]) for n, s in enumerate(stages)]
+        rows += [self.row(stage, response, ts=self.T[10 + n]) for n, (stage, response) in enumerate(last)]
+        self.log(slug, rows)
+        return rows
+
+    def skip(self, slug, sid):
+        return self.cli("step", "skip", "--slug", slug, "--step", sid, "--reason", "not needed")
+
+    def test_w1_quick_tier_skips_fix_qa_and_a_logged_row_unskips_it(self):
+        self.assertEqual(self.cli("start", "--slug", "q", "--kind", "fix", "--title", "Q", "--tier", "quick")[0], 0)
+        fq = lambda: next(s for s in self.record("q")["steps"] if s["id"] == "fix-qa")
+        self.assertEqual((fq().get("skip_reason"), bool(fq().get("skipped_at"))), ("quick tier", True))
+        self.log("q", [self.row("fix-qa", None)])
+        fi.scaffold(self.root, "q", "fix-qa", "forgetoolkit", INC, "2030-01-01T00:00:00Z", fi.Out(), to="claude-opus")
+        self.assertNotIn("skipped_at", fq())
+        self.assertNotIn("skip_reason", fq())
+        self.assertEqual(self.record("q")["steps"][1].get("skip_reason"), "quick tier")      # the rest unchanged
+        self.assertEqual(self.cli("start", "--slug", "full", "--kind", "fix", "--title", "F")[0], 0)
+        self.assertEqual([s.get("skip_reason") for s in self.record("full")["steps"]],
+                         ["not requested", None, None, None, None, None, None])
+        sub = next(x for x in fi.build_parser()._actions if x.__class__.__name__ == "_SubParsersAction")
+        self.assertIn("fix-qa", sub.choices["start"].format_help())
+
+    def test_w2_the_writer_classifies_the_corpus_and_capture_accepts_only_done(self):
+        for case in RESPONSES["responses"]:
+            with self.subTest(response=case["response"]):
+                self.assertEqual(fi.classify_response(case["response"]), case["class"])
+                self.assertEqual(fi.done_message(case["response"]), case["message"])
+        self.assertIsNone(fi.classify_response(None))
+        self.cli("start", "--slug", "v", "--kind", "fix", "--title", "V")
+        manifest = self.root / ".dev/qa/v/fix-manifest.yaml"
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        manifest.write_text("verdict: PASS\n")
+        os.utime(manifest, (2000000000, 2000000000))
+        for n, case in enumerate(RESPONSES["responses"]):
+            with self.subTest(capture=case["response"]):
+                ts = self.T[n]
+                self.log("v", [self.row("fix-qa", case["response"], ts=ts)])
+                rec = self.record("v")
+                rec["attempts"] = []
+                fi.atomic_write(self.root / ".dev/initiatives/v.yml", rec)
+                idx, fp = fi.identify(self.root, "v", "fix-qa", ts, "forgetoolkit", INC)
+                if case["class"] == "done":
+                    fi.capture(self.root, "v", ts, "fix-qa", fi.Out(), idx, fp)
+                    self.assertEqual([a["verdict"] for a in self.record("v")["attempts"]], ["PASS"])
+                else:
+                    with self.assertRaises(fi.Invalid) as raised:
+                        fi.capture(self.root, "v", ts, "fix-qa", fi.Out(), idx, fp)
+                    self.assertIn("log index 0 did not close with a done result", str(raised.exception))
+                    self.assertEqual(self.record("v")["attempts"], [])
+
+    def test_w3_step_done_binds_the_newest_closed_row_and_holds_past_a_note(self):
+        self.cli("start", "--slug", "c", "--kind", "build", "--title", "C")
+        rows = [self.row("coding", "FORGE_ERROR: coding — group 2 failed", ts=self.T[1]),
+                self.row("coding", "continuation 2 committed", ts=self.T[2])]
+        self.log("c", rows)
+        self.assertEqual(self.cli("step", "done", "--slug", "c", "--step", "coding")[0], 0)
+        coding = next(s for s in self.record("c")["steps"] if s["id"] == "coding")
+        self.assertEqual(coding["confirmed_index"], 1)                                   # binding unchanged
+        self.assertEqual(fi.step_held(self.record("c"), fi.read_log(self.root, "c")[0], coding), (True, 0))
+        self.log("c", rows + [self.row("coding", "FORGE_ERROR: coding — group 3 failed", ts=self.T[3])])
+        self.assertEqual(fi.step_held(self.record("c"), fi.read_log(self.root, "c")[0], coding), (False, 2))
+
+    def test_w3b_a_bool_or_non_int_confirmed_index_never_confirms(self):
+        # True == 1 in Python: without the _is_index guard (which rejects bool) True would confirm row 1.
+        case = {"step": "incorporate", "rows": [["incorporate", "FORGE_BLOCKED: incorporate — a"],
+                                                ["incorporate", "FORGE_BLOCKED: incorporate — b"]], "confirm_at": 1}
+        record, entries, step = sequence_case(case)
+        self.assertEqual(fi.step_held(record, entries, step), (True, 1))                  # control: the int confirms
+        for bad in (True, None, "1", 1.0):
+            with self.subTest(confirmed_index=bad):
+                step["confirmed_index"] = bad
+                self.assertEqual(fi.step_held(record, entries, step), (False, 1))
+
+    def test_w4_skip_on_a_settled_record_refuses_a_step_that_ran(self):
+        self.built("m", [("qa", "FORGE_DONE: qa — issues.md")])                          # B4
+        self.merge("m")
+        rc, _, err = self.skip("m", "qa")
+        self.assertEqual(rc, 2)
+        self.assertIn("step qa is done (its attempt at log index 6)", err)
+        self.assertEqual(self.skip("m", "verify")[0], 0)                                 # never reached: allowed
+        self.built("g", [("qa", "FORGE_DONE: qa — x"), ("verify", "FORGE_DONE: verify — ISSUES_REMAIN")])   # B3
+        self.merge("g")
+        before = (self.root / ".dev/initiatives/g.yml").read_bytes()
+        rc, _, err = self.skip("g", "verify")
+        self.assertEqual(rc, 2)
+        self.assertIn("step verify ran in this run; a settled run keeps it as a named gap (no completion recorded)", err)
+        self.assertEqual((self.root / ".dev/initiatives/g.yml").read_bytes(), before)
+        self.built("o", [("qa", None)])                                                  # closed, open row only
+        self.cli("close", "--slug", "o", "--reason", "stopped")
+        self.assertIn("ran in this run", self.skip("o", "qa")[2])
+        self.built("u", [("qa", "FORGE_DONE: qa — x"), ("verify", "FORGE_DONE: verify — ISSUES_REMAIN")])   # unsettled
+        self.assertEqual(self.skip("u", "verify")[0], 0)                                 # as today
+
+    def test_w5_the_writer_holds_every_sequence_as_the_corpus_says(self):
+        for case in RESPONSES["sequences"]:
+            with self.subTest(case=case["name"]):
+                record, entries, step = sequence_case(case)
+                self.assertIs(fi.step_held(record, entries, step)[0], case["held"])
+
+    def response_check(self, slug, stage, index, fp):
+        return self.cli("response-check", "--slug", slug, "--stage", stage, "--row-index", str(index), "--row-fp", fp)
+
+    def test_w6_response_check_warns_once_for_the_exact_uncredited_row(self):
+        self.cli("start", "--slug", "b", "--kind", "build", "--title", "B")
+        rows = [self.row("review", "review completed fine", ts=self.T[1]),
+                self.row("verify", "verify ran clean", ts=self.T[2]),
+                self.row("incorporate", "FORGE_DONE: incorporate — x", ts=self.T[3]),
+                self.row("coding", "coding landed; FORGE_DONE: coding — x", ts=self.T[4]),
+                self.row("adhoc", "side work done", ts=self.T[5]),
+                self.row("qa", "qa ran", ts=self.T[6], session="other", inc="1"),
+                self.row("implementation", "DONE (orchestrator-recorded; callback expired)", ts=self.T[7]),
+                self.row("coding", "continuation 2 committed", ts=self.T[8]),
+                self.row("review", " FORGE_DONE: review — leading space", ts=self.T[9])]
+        self.log("b", rows)
+        entries, _ = fi.read_log(self.root, "b")
+        fp = [fi.fingerprint(e) for e in entries]
+        before = (self.root / ".dev/initiatives/b.yml").read_bytes()
+        rc, out, err = self.response_check("b", "review", 0, fp[0])
+        self.assertEqual((rc, out, err.count("INITIATIVE:")), (0, "", 1), err)
+        self.assertIn('INITIATIVE: b/review was closed without a done result; the bar will not credit it. Close recovered '
+                      'work as "FORGE_DONE: review — <result> (recovered: <why>)".', err)
+        self.assertIn("Or, if it completed: ~/bin/forge-bridge initiative step done --slug b --step review.", err)
+        err = self.response_check("b", "verify", 1, fp[1])[2]
+        self.assertIn("Verify needs FORGE_DONE: verify — CLEAR.", err)
+        self.assertNotIn("step done", err)                                               # Verify cannot be confirmed
+        err = self.response_check("b", "coding", 3, fp[3])[2]
+        self.assertTrue(err.rstrip().endswith("(FORGE_DONE must come first)"), err)
+        self.assertEqual(self.response_check("b", "coding", 7, fp[7])[2].count("INITIATIVE:"), 1)   # a note credits nothing
+        err = self.response_check("b", "review", 8, fp[8])[2]                            # " FORGE_DONE…": not done
+        self.assertEqual(err.count("INITIATIVE:"), 1, err)
+        self.assertTrue(err.rstrip().endswith("(FORGE_DONE must come first)"), err)
+        for args in (("review", 0, "sha256:" + "0" * 64),                                # fingerprint mismatch
+                     ("incorporate", 2, fp[2]),                                          # FORGE_DONE: credited
+                     ("implementation", 6, fp[6]),                                      # DONE (...): credited
+                     ("adhoc", 4, fp[4]),                                                # no step claims it
+                     ("qa", 5, fp[5]),                                                   # not a run row (owner)
+                     ("review", 1, fp[1]),                                               # index names another stage
+                     ("review", 99, fp[0])):                                             # out of range
+            with self.subTest(args=args):
+                self.assertEqual(self.response_check("b", *args), (0, "", ""))
+                direct = fi.Out()                                                        # the CLI swallows errors;
+                fi.response_check(self.root, "b", args[0], args[1], args[2], direct)     # a direct call does not
+                self.assertEqual((direct.lines, direct.err), ([], []))
+        self.assertEqual((self.root / ".dev/initiatives/b.yml").read_bytes(), before)    # never writes
+        self.skip("b", "review")
+        self.assertEqual(self.response_check("b", "review", 0, fp[0]), (0, "", ""))     # skipped step
+        self.cli("close", "--slug", "b", "--reason", "done")
+        self.assertEqual(self.response_check("b", "verify", 1, fp[1]), (0, "", ""))     # closed record
+        self.assertEqual(self.response_check("none", "verify", 1, fp[1]), (0, "", ""))  # no record
+        self.cli("start", "--slug", "f", "--kind", "fix", "--title", "F")
+        self.log("f", [self.row("fix-qa", "fix-qa ran", ts=self.T[1])])
+        # The bridge never runs response-check for fix-qa (BR7: capture warns there); the verdict-step hint
+        # is reachable from the CLI only, and pinned here, directly.
+        err = self.response_check("f", "fix-qa", 0, fi.fingerprint(fi.read_log(self.root, "f")[0][0]))[2]
+        self.assertIn("Fix QA needs a passing fix-qa verdict.", err)
+        self.assertNotIn("step done", err)
+
+    def test_w7_show_prints_the_derived_standing(self):
+        self.built("g", [("qa", "FORGE_DONE: qa — x"), ("verify", "FORGE_DONE: verify — ISSUES_REMAIN private-detail")])
+        self.merge("g")
+        rc, out, _ = self.cli("show", "--slug", "g")
+        lines = out.splitlines()
+        at = lines.index(next(l for l in lines if l.startswith("  - verify (Verify)")))
+        self.assertEqual(lines[at + 1], "    standing: NOT HELD (terminal log index 7, FORGE_DONE) — named gap")
+        self.assertIn("    standing: held (log index 0)", lines)                           # proposal
+        self.assertIn("    standing: held (log index 6)", lines)                           # qa: credited by the merge
+        self.assertNotIn("ISSUES_REMAIN", out)
+        self.assertNotIn("private-detail", out)
+        self.assertEqual(lines[-1], "the Command Center bar uses the same rules (standing above)")
+        self.assertNotRegex(out, r"[0-9]+ of [0-9]+")
+        # B1's record shape: an older quick fix (fix-qa not pre-skipped), closed and merged, no fix-qa row
+        self.cli("start", "--slug", "f", "--kind", "fix", "--title", "F")
+        for sid in ("investigate", "plan", "plan-review"):
+            self.skip("f", sid)
+        self.log("f", [self.row("fix-code", "FORGE_DONE: fix-code — x")])
+        self.merge("f", close=True)
+        lines = self.cli("show", "--slug", "f")[1].splitlines()
+        at = lines.index(next(l for l in lines if l.startswith("  - fix-qa (Fix QA)")))
+        self.assertEqual(lines[at + 1], "    standing: no attempt — shown skipped")
+        self.assertIn("    standing: skipped", lines)                                      # reproduce
+        # unsettled: no settled suffix; an open-only attempt names its row
+        self.cli("start", "--slug", "u", "--kind", "build", "--title", "U")
+        self.log("u", [self.row("proposal", None)])
+        lines = self.cli("show", "--slug", "u")[1].splitlines()
+        self.assertIn("    standing: NOT HELD (open attempt at log index 0)", lines)
+        self.assertIn("    standing: no attempt", lines)
+        # an unusable log: one line says why, and no step claims a standing
+        self.cli("start", "--slug", "bad", "--kind", "build", "--title", "Bad")
+        path = self.root / ".dev/proposals/bad/forge-log.yml"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("entries: 5\n")
+        rc, out, _ = self.cli("show", "--slug", "bad")
+        self.assertEqual(rc, 0)
+        self.assertIn("standing: not derived (slug log entries is not a list)", out)
+        self.assertEqual(out.count("standing:"), 1)                                      # once, not per step
+        self.assertNotIn("    standing:", out)
+        self.assertNotRegex(out, r"[0-9]+ of [0-9]+")
+        path.write_text("entries: [\n  - {timestamp: private-detail\n")                 # a YAML parse error
+        out = self.cli("show", "--slug", "bad")[1]
+        self.assertIn("standing: not derived (slug log does not parse)\n", out)          # the reason's head only
+        self.assertNotIn("private-detail", out)
+        self.assertNotIn(str(self.root), out)
+        # a record with no stage step prints no standing line at all, even with an unusable log
+        self.cli("start", "--slug", "plain", "--kind", "adhoc", "--title", "Plain", "--end-result", "x", "--task", "t1=T")
+        path = self.root / ".dev/proposals/plain/forge-log.yml"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("entries: 5\n")
+        self.assertNotIn("standing:", self.cli("show", "--slug", "plain")[1])
+        # a settled stage step never attempted but with a ticked task is a named gap (= the reader, B10)
+        self.cli("start", "--slug", "tk", "--kind", "adhoc", "--title", "Tk", "--end-result", "x", "--step", "s4=Stage four:adhoc")
+        rec = self.record("tk")
+        rec["steps"][0]["tasks"] = [{"id": "k1", "title": "K", "done_at": self.T[2]}]
+        fi.atomic_write(self.root / ".dev/initiatives/tk.yml", rec)
+        self.merge("tk")
+        lines = self.cli("show", "--slug", "tk")[1].splitlines()
+        self.assertEqual(lines[lines.index(next(l for l in lines if l.startswith("  - s4 (Stage four)"))) + 1],
+                         "    standing: no attempt — named gap")
+        # the first word: anchored at the first non-space character, [A-Za-z0-9_]+, at most 24 characters
+        for response, word in (("FORGE_DONE: verify — x", "FORGE_DONE"), ("  review ok", "review"), ("**Done**", "?"),
+                               ("", "?"), (None, "?"), ("/private/path/file", "?"), ("x" * 40, "x" * 24)):
+            with self.subTest(first_word=response):
+                self.assertEqual(fi._first_word(response), word)
+
+    def test_w8_close_changes_only_status_reason_and_updated_at(self):
+        self.built("k", [("qa", "FORGE_DONE: qa — x")])
+        self.cli("pr", "--slug", "k", "--repo", "o/r", "--number", "5", "--state", "merged")
+        before = self.record("k")
+        self.assertEqual(self.cli("close", "--slug", "k", "--reason", "merged")[0], 0)
+        after = self.record("k")
+        changed = {k for k in set(before) | set(after) if before.get(k) != after.get(k)}
+        self.assertTrue({"status", "closed_reason"} <= changed <= {"status", "closed_reason", "updated_at"}, changed)
+        self.assertEqual(after["steps"], before["steps"])
+        self.assertFalse(any(s.get("skipped_at") for s in fi.load_record(self.root, "k")[0]["steps"]))
+
+
+STUB = """import os, runpy, sys, time
+with open(os.environ["STUB_TRACE"], "a") as trace:
+    trace.write(" ".join(sys.argv[1:]) + "\\n")
+if "response-check" in sys.argv:
+    if os.environ.get("STUB_MODE") == "sleep":
+        time.sleep(10)
+    if os.environ.get("STUB_MODE") == "fail":
+        sys.exit(1)
+sys.argv[0] = %r
+runpy.run_path(%r, run_name="__main__")
+"""
+
+
+class BridgeLogResponse(Base):
+    """cc-progress-bar-settles BR1-BR6: the real bin/forge-bridge log-response, headless, in a temp
+    project root. No tmux server is reachable (a stub `tmux` that exits 1 is first on PATH and the TMUX
+    variables are removed); a stub library traces every initiative process and delegates to the real one."""
+
+    def setUp(self):
+        super().setUp()
+        (self.root / ".claude").mkdir()
+        (self.root / ".claude/forge-project.yml").write_text("")
+        self.bin = self.root / "stub-bin"
+        self.bin.mkdir()
+        (self.bin / "tmux").write_text("#!/bin/sh\nexit 1\n")
+        (self.bin / "tmux").chmod(0o755)
+        self.tmux_list = self.root / "stub-tmux-list.tsv"                                   # the bridge's own seam:
+        self.tmux_list.write_text("")                                                    # no live session
+        self.trace = self.root / "stub-trace.txt"
+        self.stub = self.root / "stub-lib.py"
+        real = str(ROOT / "lib/forge_initiative.py")
+        self.stub.write_text(STUB % (real, real))
+
+    def pending(self, slug, rows):
+        """The bridge's own log shape (quoted timestamps: log-response anchors its patch on them)."""
+        lines = ["pipeline: %s" % slug, "entries:"]
+        for row in rows:
+            for n, key in enumerate(("timestamp", "stage", "from", "to", "session", "incarnation", "response")):
+                value = row.get(key) if key != "from" else "claude"
+                lines.append(("  - " if n == 0 else "    ") + "%s: %s" % (key, "null" if value is None else json.dumps(str(value))))
+        path = self.root / ".dev/proposals" / slug / "forge-log.yml"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join(lines) + "\n")
+
+    def respond(self, slug, stage, response, stub=False, mode=""):
+        env = {k: v for k, v in os.environ.items() if k not in ("TMUX", "TMUX_PANE", "TMUX_SESSION")}
+        env.update(PATH="%s:%s" % (self.bin, os.environ.get("PATH", "")), FORGE_WATCH_TRIGGER="0",
+                   FORGE_TMUX_LIST=str(self.tmux_list),
+                   STUB_TRACE=str(self.trace), STUB_MODE=mode,
+                   FORGE_INITIATIVE_LIB=str(self.stub if stub else ROOT / "lib/forge_initiative.py"))
+        if self.trace.exists():
+            self.trace.unlink()
+        started = time.monotonic()
+        done = subprocess.run([str(BRIDGE), "log-response", "--slug", slug, "--stage", stage, "--response", response],
+                              cwd=str(self.root), env=env, capture_output=True, text=True, timeout=60)
+        calls = self.trace.read_text().splitlines() if self.trace.exists() else []
+        return done.returncode, done.stdout.replace("slug=%s" % slug, "slug=X").replace("Updated: %s |" % slug, "Updated: X |"), \
+            done.stderr, calls, time.monotonic() - started
+
+    @staticmethod
+    def verbs(calls):
+        return [next(w for w in c.split() if w in ("identify", "response-check", "nudge", "capture")) for c in calls]
+
+    WARNING = "closed without a done result"          # nudge/capture print other INITIATIVE: lines
+
+    def two(self, response, stage="review"):
+        """The same close on a planned (build) slug and on a plan-less slug."""
+        self.cli("start", "--slug", "planned", "--kind", "build", "--title", "P")
+        self.pending("planned", [self.row(stage, None)])
+        self.pending("planless", [self.row(stage, None)])
+        return self.respond("planned", stage, response), self.respond("planless", stage, response)
+
+    def test_br1_prose_on_a_claimed_stage_warns_once_on_stderr_only(self):
+        (rc, out, err, _, _), (rc0, out0, err0, _, _) = self.two("review completed fine")
+        self.assertEqual(err.count(self.WARNING), 1, err)
+        self.assertIn("INITIATIVE: planned/review was closed without a done result", err)
+        self.assertEqual((rc, out), (rc0, out0))
+        self.assertNotIn("INITIATIVE", out)
+        self.assertNotIn(self.WARNING, err0)
+        (rc, _, err, _, _), _ = self.two(" FORGE_DONE: review — leading space")           # = capture: not done
+        self.assertEqual((rc, err.count(self.WARNING)), (0, 1), err)
+
+    def test_br2_a_forge_done_close_starts_no_new_process(self):
+        self.cli("start", "--slug", "planned", "--kind", "build", "--title", "P")
+        self.pending("planned", [self.row("review", None)])
+        rc, _, err, calls, _ = self.respond("planned", "review", "FORGE_DONE: review — ok", stub=True)
+        self.assertEqual(rc, 0)
+        self.assertNotIn(self.WARNING, err)
+        self.assertEqual(self.verbs(calls), ["nudge"])                                    # the existing nudge only
+        self.pending("planned", [self.row("review", None)])
+        rc, _, err, calls, _ = self.respond("planned", "review", "DONE (orchestrator-recorded; callback expired)", stub=True)
+        self.assertEqual(rc, 0)
+        self.assertNotIn(self.WARNING, err)                                              # credited: silent
+        self.assertEqual(self.verbs(calls), ["identify", "response-check", "nudge"])
+
+    def test_br3_a_plan_less_slug_is_silent_and_spawns_nothing_new(self):
+        self.pending("planless", [self.row("review", None)])
+        rc, _, err, calls, _ = self.respond("planless", "review", "review completed fine", stub=True)
+        self.assertEqual(rc, 0)
+        self.assertNotIn(self.WARNING, err)
+        self.assertEqual(self.verbs(calls), ["nudge"])
+
+    def test_br4_a_stalled_check_is_cut_at_three_seconds(self):
+        self.cli("start", "--slug", "planned", "--kind", "build", "--title", "P")
+        self.pending("planned", [self.row("review", None)])
+        rc, out, err, calls, took = self.respond("planned", "review", "review completed fine", stub=True, mode="sleep")
+        self.assertEqual(rc, 0)
+        self.assertIn("Updated: X |", out)
+        self.assertTrue(any("response-check" in c for c in calls), calls)
+        self.assertLess(took, 9.0)                                                       # the 10 s sleep was cut at 3 s
+
+    def test_br5_a_failing_check_changes_nothing(self):
+        self.cli("start", "--slug", "planned", "--kind", "build", "--title", "P")
+        self.pending("planned", [self.row("review", None)])
+        rc, out, err, calls, _ = self.respond("planned", "review", "review completed fine", stub=True, mode="fail")
+        self.assertEqual(rc, 0)
+        self.assertIn("Updated: X |", out)
+        self.assertNotIn(self.WARNING, err)
+        self.assertTrue(any("response-check" in c for c in calls), calls)
+
+    def test_br6_an_ambiguous_row_is_silent(self):
+        self.cli("start", "--slug", "planned", "--kind", "build", "--title", "P")
+        self.pending("planned", [self.row("review", "FORGE_DONE: review — a"), self.row("review", None)])   # same ts
+        rc, _, err, calls, _ = self.respond("planned", "review", "review completed fine", stub=True)
+        self.assertEqual(rc, 0)
+        self.assertNotIn(self.WARNING, err)
+        self.assertEqual(self.verbs(calls), ["identify", "nudge"])                        # no identity: no check
+
+    def test_br7_a_prose_fix_qa_close_keeps_only_its_capture_path(self):
+        # plan Step 5c: fix-qa is outside the gate; its capture already warns, so response-check never runs.
+        self.cli("start", "--slug", "fx", "--kind", "fix", "--title", "F")
+        self.pending("fx", [self.row("fix-code", "FORGE_DONE: fix-code — x", ts="2030-01-01T00:01:00Z"),
+                            self.row("fix-qa", None, ts="2030-01-01T00:02:00Z")])
+        rc, out, err, calls, _ = self.respond("fx", "fix-qa", "fix-qa ran; see report", stub=True)
+        self.assertEqual(rc, 0)
+        self.assertIn("Updated: X |", out)
+        self.assertNotIn("response-check", self.verbs(calls))
+        self.assertEqual(self.verbs(calls)[:2], ["identify", "capture"])
+        self.assertNotIn(self.WARNING, err)
+        self.assertEqual(err.count("did not close with a done result"), 1, err)           # the one capture WARN
 
 
 class Inventory(unittest.TestCase):

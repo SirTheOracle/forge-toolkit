@@ -218,6 +218,53 @@ describe("tone and words", () => {
   });
 });
 
+describe("cc-progress-bar-settles: a settled run renders the backend's settlement (F1, F2)", () => {
+  const merged = pr("merged", { number: 148, url: "https://github.com/o/r/pull/148" });
+  const settled = (over: Partial<InitiativeProgress>) => makeInitiative({ condition: "closed", closed: true,
+    closed_reason: "merged", shown_pr: merged, prs: [merged], ...over });
+
+  it("F1: a merged quick fix with a derived skip is full, has no in-progress segment and names the reason", () => {
+    const steps = [...makeInitiative().steps.slice(0, 5),
+      initiativeStep("fix-qa", "skipped", { title: "Fix QA", skip_reason: "not run in this initiative before the PR merged" }),
+      initiativeStep("pr", "done", { title: "Pull request" })];
+    for (const current_step of [null, "pr"]) {
+      const value = settled({ done: 2, total: 2, skipped: 5, current_step, text: "PR #148 merged", steps });
+      const s = strip(value);
+      const m = render(<InitiativeMini initiative={value} />);
+      for (const root of [s.container, m.container]) {
+        expect(root.querySelector("[data-current]")).toBeNull();
+        expect(share(root)).toEqual([2, 2]);                                    // a full track
+      }
+      expect(s.container.querySelector(".initiative-meta")).toHaveTextContent("2 of 2 steps · 5 skipped · PR #148 merged");
+      expect(s.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "2");
+      expect(s.container.querySelector(".initiative-strip")!.getAttribute("title"))
+        .toContain("Fix QA — not run in this initiative before the PR merged");
+      expect(m.container).toHaveTextContent("2 of 2");
+      s.unmount(); m.unmount();
+    }
+  });
+
+  it("F2: a named gap on a merged run stays unfilled with its tooltip, and the mini bar shows the same count", () => {
+    const steps = [...["proposal", "review", "incorporate", "implementation", "impl-review", "coding", "qa"]
+      .map((id) => initiativeStep(id, "done")), initiativeStep("verify", "unrecorded", { title: "Verify" }),
+      initiativeStep("pr", "done", { title: "Pull request" })];
+    const value = makeInitiative({ kind: "build", steps, done: 8, total: 9, skipped: 0, current_step: "pr",
+      condition: "pr_merged", text: "PR #1058 merged · no completion recorded: Verify" });
+    const s = strip(value);
+    const m = render(<InitiativeMini initiative={value} />);
+    const gap = segs(s.container).find((seg) => seg.getAttribute("data-state") === "unrecorded")!;
+    expect(gap).toHaveAttribute("title", "Verify — no completion recorded");
+    expect(gap).not.toHaveAttribute("data-current");
+    expect(s.container.querySelector("[data-current]")).toBeNull();
+    expect(m.container.querySelector("[data-current]")).toBeNull();
+    expect(share(s.container)).toEqual([8, 9]);
+    expect(share(m.container)).toEqual([8, 9]);
+    expect(m.container).toHaveTextContent("8 of 9");
+    expect(s.container.querySelector(".initiative-meta"))
+      .toHaveTextContent("8 of 9 steps · PR #1058 merged · no completion recorded: Verify");
+  });
+});
+
 describe("S12b: every initiative-naming surface is enumerated", () => {
   it("finds active_pipeline only in the four listed render sites (plus the type and the test factory)", () => {
     const src = resolve(process.cwd(), "src");

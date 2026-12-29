@@ -1178,10 +1178,12 @@ In pipeline mode, advancement is automatic. After each stage:
 6. **Begin the next stage** by following its dispatch protocol from the
    stage details above
 7. **Keep the initiative's plan true (Hard Rule 25).** When a looping step has
-   passed and no later stage will be dispatched, or a stage's closed row lacks
-   `FORGE_DONE`, run `~/bin/forge-bridge initiative step done --slug {slug}
-   --step <id>`. For a stage you deliberately do not run (e.g. `forge-skip qa`),
-   run `initiative step skip --slug {slug} --step <id> --reason "<why>"`. The
+   passed and no later stage will be dispatched, run `~/bin/forge-bridge
+   initiative step done --slug {slug} --step <id>`. Close a recovered stage as
+   **Recovered stage results** says, and finish a merged run as **Settle before
+   close** says (both in Hard Rule 25). For a stage you deliberately do not run
+   (e.g. `forge-skip qa`), run `initiative step skip --slug {slug} --step <id>
+   --reason "<why>"` before it has any row; never skip a step that ran. The
    same applies in Fix Pipeline Mode.
 
 **Sequence reference:**
@@ -1811,8 +1813,9 @@ Background agent failures follow this protocol:
       exact command.
     - **Build and fix pipelines** start with `initiative start --slug {slug} --kind
       build|fix --title "..."` (`--tier quick` / `--reproduce` as dispatched); the
-      bridge scaffolds a record at the first row if you forget. After a restart,
-      recovery or switching back: `initiative resume --slug {slug}`.
+      bridge scaffolds a record at the first row if you forget. `--tier quick` also
+      skips Fix QA, which comes back by itself if a fix-qa row is logged. After a
+      restart, recovery or switching back: `initiative resume --slug {slug}`.
     - **Starting a new initiative while the current one is still live** (not
       closed, PR not merged): either close the current one, or pass `start
       --select`. Never pass `--select` for a sibling follow-up (see **Slugs**).
@@ -1826,6 +1829,24 @@ Background agent failures follow this protocol:
       understates, never overstates.
     - Workers tick commit groups themselves (`initiative task set|done`, in the
       `coding` and `fix-code` prompts); a WARN there never blocks a stage.
+    - **Recovered stage results.** When `log-response` closes a stage after a
+      refused, expired or reaped callback, the response **starts with**
+      `FORGE_DONE: <stage> — <result>` and the recovery reason follows in
+      parentheses, e.g. `FORGE_DONE: review — accepted (recovered: DELIVERY_EXPIRED)`.
+      For Verify the result is the marker: `FORGE_DONE: verify — CLEAR (recovered:
+      <why>)` or `FORGE_DONE: verify — ISSUES_REMAIN (recovered: <why>)`. A non-done
+      outcome starts with `FORGE_BLOCKED:` or `FORGE_ERROR:`. Prose is never
+      credited, and the bridge prints one `INITIATIVE:` line when a close on a
+      planned stage will not be.
+    - **Settle before close.** After `initiative pr --state merged`, run
+      `initiative show --slug {slug}` and read each `standing` line. For a `NOT
+      HELD` step that really completed, act by its type: a plain stage step uses
+      `initiative step done --slug {slug} --step <id>`; a Verify step cannot be
+      confirmed by hand, so re-run verify or leave the gap; a verdict step (Fix QA)
+      needs a captured PASS, so re-run fix-qa or leave the gap. **Never skip a step
+      that ran**: the bridge refuses it, and the bar names it "no completion
+      recorded", the gap the operator asked to see. `no attempt` steps need
+      nothing. Then run `initiative close --slug {slug} --reason "..."`.
 
 ---
 
