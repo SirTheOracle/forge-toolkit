@@ -7,7 +7,7 @@ split-window -h -t only:.1 -c __DIR__ -p 50
 split-window -v -t only:.1 -c __DIR__ -p 50
 split-window -v -t only:.3 -c __DIR__ -p 50
 set -g mouse on
-send-keys -t only:.0 claude --model claude-opus-5-5 --settings __SETTINGS__ Enter
+send-keys -t only:.0 '__TOOLKIT__/bin/forge' __legacy-pane0 --skill __SKILL__ --settings __SETTINGS__ Enter
 send-keys -t only:.1 claude --model claude-opus-5-5 --permission-mode acceptEdits --settings __SETTINGS__ Enter
 send-keys -t only:.2 claude --model claude-sonnet-5 --permission-mode acceptEdits --settings __SETTINGS__ Enter
 send-keys -t only:.3 forge seat-absent codex-a Enter

@@ -7038,7 +7038,10 @@ if command -v tmux >/dev/null 2>&1; then
   pfield(){ python3 -c 'import sys,yaml; d=yaml.safe_load(open(sys.argv[1])); print(eval(sys.argv[2]))' "$PR_/.dev/initiatives/$1.yml" "$2" 2>/dev/null; }
 
   # ── T-INIT-PLAN registered and operational stages pass in ENFORCE with no record ────────────
-  _ipreg="$(python3 -c 'import json,sys; print(" ".join(s for s in json.load(open(sys.argv[1]))["stages"] if not s.startswith("fix-")))' "$ROOT/config/orchestrator-assets.json")"
+  _ipreg="$(python3 -c 'import json,sys; print(" ".join(s for s in json.load(open(sys.argv[1]))["stages"] if not s.startswith("fix-") and s not in ("qa", "qa-retry")))' "$ROOT/config/orchestrator-assets.json")"
+  # orchestrator-delegation D2: a new pane-0 qa/qa-retry row is retired (LOCAL_QA_RETIRED), never planned.
+  run_in_pane "$DS:0.0" ipl-qa "( cd $PR_ && for s in qa qa-retry; do $PENV FORGE_INITIATIVE_MODE=enforce $BRIDGE log --slug pc-\$s --stage \$s --from claude --to claude --prompt p 2>&1 | grep -q LOCAL_QA_RETIRED && echo RETIRED:\$s; done )"
+  [ "$(out_of ipl-qa | grep -c RETIRED:)" = 2 ] && ok "T-INIT-PLAN local qa/qa-retry rows are retired in enforce" || bad "T-INIT-PLAN local qa $(out_of ipl-qa | tr '\n' ' ')"
   run_in_pane "$DS:0.0" ipl-reg "( cd $PR_ && for s in $_ipreg commit-review pr-review sync-main finalize; do $PENV FORGE_INITIATIVE_MODE=enforce $BRIDGE log --slug pc-\$s --stage \$s --from claude --to claude --prompt p >/dev/null 2>&1 || echo REFUSED:\$s; done )"
   pb ipl-rep enforce dispatch --slug pc-rep --stage fix-reproduce --worker claude-opus
   pclose 1 pc-rep fix-reproduce claude-opus d

@@ -112,10 +112,16 @@ class Routes(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "not worker-dispatched"):
             assets.select_route("proposal", worker="claude-opus")
         for stage in ("qa", "qa-retry"):
+            # Local build QA is retired: no eligible worker is a worker wait, not local work.
             out = assets.select_route(stage, unavailable=["codex-b", "claude-sonnet"])
-            self.assertEqual(out["status"], "local-prerequisites")
-            self.assertIn("native-live-qa", out["required"])
-            self.assertIn("infra-lock", out["required"])
+            self.assertEqual(out["status"], "wait")
+            self.assertEqual(out["reason"], "no-eligible-throughput-worker")
+            self.assertNotIn("required", out)
+            record = assets.select_route(stage, unavailable=["codex-b", "claude-sonnet"], record=True)
+            self.assertEqual((record["status"], record["selected"]), ("wait", None))
+            rerun = assets.routing_logic().decide(**record["replay"])
+            self.assertEqual({k: rerun[k] for k in ("selected", "reason", "policy_sha256")},
+                             {k: record[k] for k in ("selected", "reason", "policy_sha256")})
             self.assertEqual(assets.select_route(stage, worker="claude-sonnet", unavailable=assets.WORKERS)["status"], "wait")
 
     def test_latest_qa_uses_dispatch_order_not_last_closed_row(self):
@@ -314,12 +320,168 @@ _initiative_plan_check() { return 0; }
         with self.assertRaisesRegex(ValueError, "unknown worker"):
             assets.select_route("adhoc", worker="claude")
         self.assertEqual(assets.select_route("adhoc", worker="codex-a", unavailable=("codex-a",))["status"], "wait")
-        # A capability outside the contained Codex lane stays refused; unknown stages too.
+        # A capability outside the contained Codex lane stays refused. A new ordinary label is
+        # custom source work with the adhoc workspace capability; reserved and invalid labels
+        # still have no contract.
         self.assertEqual(assets.select_route("pr-review", worker="codex-a")["reason"], "reviewed-host-required")
-        with self.assertRaisesRegex(ValueError, "no advertised asset contract"):
-            assets.select_route("made-up", worker="codex-a")
+        custom = assets.select_route("made-up", worker="codex-a")
+        self.assertEqual((custom["status"], custom["contract"], custom["capability_class"], custom["tier"]),
+                         ("selected", "source-prompt", "workspace", None))
+        for label in ("fix-verify", "coding-fix", "handoff-packet", "_preamble", "env-fix", "qa-live-retry",
+                      "made-author", "Bad_Label", "yes", "123", "x" * 41):
+            with self.subTest(label=label), self.assertRaisesRegex(ValueError, "no advertised asset contract"):
+                assets.select_route(label, worker="codex-a")
         self.assertTrue(assets.source_prompt_stage("adhoc"))
         self.assertFalse(assets.source_prompt_stage("qa"))
+
+    def roster_stub(self, workers):
+        self.tmux_stub.write_text(
+            "#!/bin/bash\n"
+            f'[ "$*" = "show-environment -t =fixture FORGE_WORKERS" ] && {{ echo "FORGE_WORKERS={workers}"; exit 0; }}\n'
+            "exit 2\n")
+
+    def test_source_route_bare_requires_worker_and_explicit_auto_routes(self):
+        # T-SOURCE-BARE-AUTO: the frozen baseline refusal for a worker-less source query, and
+        # explicit --worker auto as the only change that reaches load selection.
+        self.roster_stub("claude-opus,claude-sonnet")
+        before = {str(p): p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
+        for stage in ("adhoc", "avatar-lock-ltx23"):
+            with self.subTest(stage=stage):
+                bare = self.cli("--session", "fixture", "--stage", stage)
+                self.assertEqual(bare.returncode, 2)
+                self.assertEqual(bare.stdout, "")
+                self.assertEqual(bare.stderr.strip(),
+                                 f"ROUTE_REFUSED: stage has no default route; name a worker with --worker: {stage}")
+                auto = self.cli("--session", "fixture", "--stage", stage, "--worker", "auto")
+                self.assertEqual(auto.returncode, 0, auto.stderr)
+                out = json.loads(auto.stdout)
+                self.assertEqual((out["contract"], out["tier"], out["selected_worker"], out["capability_class"]),
+                                 ("source-prompt", "throughput", "claude-sonnet", "workspace"))
+                decided = self.cli("--session", "fixture", "--stage", stage, "--worker", "auto", "--decide")
+                self.assertEqual(decided.returncode, 0, decided.stderr)
+                record = json.loads(decided.stdout)
+                self.assertEqual((record["stage"], record["selected"], record["mode"]), (stage, "claude-sonnet", "auto"))
+                self.assertEqual(record["replay"]["policy"]["stages"][stage], {"tier": "throughput", "size": 1, "role": "plain"})
+                self.assertEqual(record["replay"]["cursor"], [])
+                bare_decide = self.cli("--session", "fixture", "--stage", stage, "--decide")
+                self.assertEqual(bare_decide.returncode, 2)
+                self.assertEqual(bare_decide.stderr.strip(), f"ROUTE_REFUSED: stage has no advertised asset contract: {stage}")
+                named = json.loads(self.cli("--session", "fixture", "--stage", stage, "--worker", "claude-opus").stdout)
+                self.assertEqual((named["tier"], named["contract"], named["selected_worker"], named["reason"]),
+                                 (None, "source-prompt", "claude-opus", "explicit"))
+                assigned = json.loads(self.cli("--session", "fixture", "--stage", stage, "--worker", "auto",
+                                               "--assigned-worker", "claude-opus").stdout)
+                self.assertEqual((assigned["tier"], assigned["selected_worker"], assigned["reason"]),
+                                 (None, "claude-opus", "assigned"))
+        self.assertEqual(before, {str(p): p.read_bytes() for p in self.root.rglob("*") if p.is_file()})
+
+    def test_source_auto_ranks_load_waits_and_replays(self):
+        # T2 (deterministic half): both outcomes of unequal load between admissible throughput
+        # workers, wait when both are busy, no eligible worker, and replay of the record.
+        logic = assets.routing_logic()
+        policy, runtime, spec = assets.routing_config(TREE)
+        for stage in ("adhoc", "avatar-lock-ltx23"):
+            entry = assets.stage_entry(stage)
+            inputs = assets.source_route_inputs(stage, entry, policy, runtime, spec)
+            self.assertNotIn(stage, policy["stages"])   # copies only; the published policy is untouched
+            for busy, expected in (("codex-b", "claude-sonnet"), ("claude-sonnet", "codex-b")):
+                with self.subTest(stage=stage, loaded=busy):
+                    record = logic.decide(stage, policy=inputs[0], runtime=inputs[1], assets=inputs[2],
+                                          rollout="contain", roster=list(assets.WORKERS), mode="auto",
+                                          observations={}, history={"dispatched": [{"worker": busy, "cost": 3}]},
+                                          cursor=[], now=0)
+                    self.assertEqual((record["selected"], record["reason"]), (expected, "rank:load"))
+                    rerun = logic.decide(**record["replay"])
+                    self.assertEqual([rerun[k] for k in ("selected", "reason", "policy_sha256")],
+                                     [record[k] for k in ("selected", "reason", "policy_sha256")])
+            waiting = assets.select_route(stage, worker="auto", unavailable=["claude-sonnet", "codex-b"])
+            self.assertEqual((waiting["status"], waiting["selected_worker"]), ("wait", None))
+            none = assets.select_route(stage, worker="auto", absent=["claude-sonnet", "codex-b"])
+            self.assertEqual((none["status"], none["selected_worker"]), ("wait", None))
+            claude_only = assets.select_route(stage, worker="auto", absent=["codex-a", "codex-b"])
+            self.assertEqual(claude_only["selected_worker"], "claude-sonnet")
+        high = assets.select_route("pr-review", worker="auto")
+        self.assertEqual(high["tier"], "high")
+        self.assertEqual(high["rejected_workers"]["codex-a"], "reviewed-host-required")
+        self.assertEqual(high["selected_worker"], "claude-opus")
+
+    def test_stage_classification_and_reserved_capabilities(self):
+        cases = {"proposal": "proposal", "qa": "staged", "fix-code": "staged", "adhoc": "source",
+                 "commit-review": "source", "pr-review": "source", "avatar-lock-ltx23": "custom",
+                 "fix-verify": "reserved", "coding-fix": "reserved", "handoff-packet": "reserved",
+                 "_preamble": "reserved", "env-fix": "reserved", "qa-live-retry": "reserved",
+                 "made-author": "reserved", "Bad_Label": "invalid", "on": "invalid", "1": "invalid"}
+        for stage, expected in cases.items():
+            with self.subTest(stage=stage):
+                self.assertEqual(assets.stage_entry(stage)["class"], expected)
+                out = subprocess.run(["python3", str(TREE / "lib/forge_assets.py"), "classify", "--stage", stage],
+                                     capture_output=True, text=True)
+                self.assertEqual(json.loads(out.stdout)["class"], expected)
+        for stage in ("fix-verify", "coding-fix", "handoff-packet", "made-author", "Bad_Label"):
+            with self.subTest(stage=stage), self.assertRaisesRegex(ValueError, "capability-unknown"):
+                assets.capability_lane(stage, "claude-opus", "contain")
+        self.assertEqual(assets.capability_lane("avatar-lock-ltx23", "codex-b", "contain")["capability_class"], "workspace")
+        self.assertTrue(assets.source_prompt_stage("avatar-lock-ltx23"))
+        self.assertFalse(assets.source_prompt_stage("fix-verify"))
+
+    def source_dispatch(self, invocation, **overrides):
+        setup = ('\n_stage_contract() { python3 "' + str(TREE / "lib/forge_assets.py") + '" contract --stage "$1"; }\n'
+                 '_work_start_guard() { touch "$ROOT/MUTATED"; return 1; }\n')
+        return self.bridge_function("cmd_dispatch", setup, invocation, **overrides)
+
+    def test_dispatch_source_auto_admission_and_source_checks(self):
+        self.roster_stub("claude-opus,claude-sonnet,codex-a,codex-b")
+        tmp = self.root / ".dev/forge-tmp"
+        tmp.mkdir(parents=True)
+        good = tmp / "task.txt"
+        good.write_text("check the avatar lock\n")
+        def refused(invocation, needle, rc=None, **overrides):
+            result = self.source_dispatch(invocation, **overrides)
+            self.assertNotEqual(result.returncode, 0, result.stderr)
+            if rc is not None:
+                self.assertEqual(result.returncode, rc, result.stderr)
+            self.assertIn(needle, result.stderr)
+            self.assertFalse((self.root / "MUTATED").exists(), result.stderr)
+        refused("cmd_dispatch --slug sample --stage avatar-lock-ltx23 --worker auto", "requires --source-prompt", 2)
+        refused("cmd_dispatch --slug sample --stage adhoc --worker auto --dry-run", "requires --source-prompt", 2)
+        refused("cmd_dispatch --slug sample --stage avatar-lock-ltx23 --worker claude-sonnet", "requires --source-prompt", 2)
+        refused(f"cmd_dispatch --slug sample --stage adhoc --worker claude-sonnet --assigned-worker claude-opus --source-prompt {good}",
+                "conflicts with --assigned-worker", 2)
+        refused(f"cmd_dispatch --slug sample --stage fix-verify --worker auto --source-prompt {good}",
+                "requires a staged routing policy", 2)
+        refused(f"cmd_dispatch --slug sample --stage coding-fix --worker auto --source-prompt {good}", "ROUTE_STAGE_RETIRED", 2)
+        directory = tmp / "dir"; directory.mkdir()
+        fifo = tmp / "fifo"; os.mkfifo(fifo)
+        empty = tmp / "empty.txt"; empty.write_text("  \n")
+        binary = tmp / "binary.txt"; binary.write_bytes(b"\xff\xfe\x00")
+        large = tmp / "large.txt"; large.write_bytes(b"a" * (1048576 + 1))
+        limit = tmp / "limit.txt"; limit.write_bytes(b"a" * 1048576)
+        outside = self.root / "outside.txt"; outside.write_text("escape\n")
+        link = tmp / "link.txt"; link.symlink_to(outside)
+        for source in (directory, fifo, empty, binary, large, link, self.root / "missing.txt"):
+            with self.subTest(source=source.name):
+                refused(f"cmd_dispatch --slug sample --stage avatar-lock-ltx23 --worker auto --source-prompt {source}", "")
+        for source in (good, limit):
+            with self.subTest(source=source.name):
+                admitted = self.source_dispatch(
+                    f"cmd_dispatch --slug sample --stage avatar-lock-ltx23 --worker auto --source-prompt {source}")
+                # Admission passed every preflight and reached the first mutation guard.
+                self.assertNotIn("ERROR", admitted.stderr)
+                self.assertTrue((self.root / "MUTATED").exists(), admitted.stderr)
+                (self.root / "MUTATED").unlink()
+        preview = self.source_dispatch(f"cmd_dispatch --slug sample --stage avatar-lock-ltx23 --worker auto --source-prompt {good} --dry-run")
+        self.assertEqual(preview.returncode, 0, preview.stderr)
+        self.assertEqual(preview.stdout, "check the avatar lock")
+        self.assertFalse((self.root / "MUTATED").exists())
+        # A named known source-only stage keeps its legacy template preview; a pinned
+        # assignment uses the exact named path even with --worker auto.
+        legacy = self.source_dispatch("cmd_dispatch --slug sample --stage adhoc --worker claude-sonnet --dry-run")
+        self.assertEqual(legacy.returncode, 0, legacy.stderr)
+        self.assertEqual(legacy.stdout, "fixture")
+        pinned = self.source_dispatch(
+            f"cmd_dispatch --slug sample --stage adhoc --worker auto --assigned-worker claude-opus --source-prompt {good}")
+        self.assertNotIn("SELECTED worker=", pinned.stderr)
+        self.assertTrue((self.root / "MUTATED").exists(), pinned.stderr)
 
     def test_protected_dispatch_admits_adhoc_only_with_a_source_prompt(self):
         prompt = self.root / ".dev/forge-tmp/adhoc.txt"
@@ -346,13 +508,18 @@ _initiative_plan_check() { return 0; }
         self.assertTrue((self.root / "MUTATED").exists(), admitted.stderr)
 
     def test_protected_local_qa_refuses_unheld_lock_before_row_birth(self):
-        for stage in ("qa", "qa-retry"):
-            result = self.bridge_function("cmd_log", "\n_infra_lock_owned_by_me() { return 1; }\n",
-                                          f"cmd_log --slug sample --stage {stage} --from claude --to claude --prompt fixture",
-                                          FORGE_ASSETS_REQUIRED="1")
-            self.assertEqual(result.returncode, 5, result.stderr)
-            self.assertIn("INFRA_LOCK_REQUIRED", result.stderr)
-            self.assertFalse((self.root / "MUTATED").exists())
+        # D2: a new pane-0 qa/qa-retry row is refused in BOTH asset modes, before any write.
+        for required in ("1", "0"):
+            for stage in ("qa", "qa-retry"):
+                for to in ("claude",):   # the harness stubs canonical_pane_name to identity
+                    with self.subTest(required=required, stage=stage, to=to):
+                        result = self.bridge_function("cmd_log", "\n_infra_lock_owned_by_me() { return 0; }\n",
+                                                      f"cmd_log --slug sample --stage {stage} --from claude --to {to} --prompt fixture",
+                                                      FORGE_ASSETS_REQUIRED=required)
+                        self.assertEqual(result.returncode, 2, result.stderr)
+                        self.assertIn("LOCAL_QA_RETIRED", result.stderr)
+                        self.assertFalse((self.root / ".dev/proposals/sample/forge-log.yml").exists())
+                        self.assertFalse((self.root / "MUTATED").exists())
 
 
 class WorkflowContracts(unittest.TestCase):
@@ -391,16 +558,21 @@ class WorkflowContracts(unittest.TestCase):
         qa.mkdir(parents=True)
         (qa / "issues.md").write_text("CRITICAL previous finding")
         for host in ("claude", "codex"):
-            for stage in ("proposal", "qa", "qa-retry"):
+            result = self.shell(f'cmd_local_render --slug sample --provider {host} --stage proposal')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            rendered = Path(result.stdout.strip().split(": ", 1)[1]).read_text()
+            self.assertNotIn("forge-bridge callback", rendered)
+            self.assertIn("log-response", rendered)
+            self.assertIn(".dev/proposals/sample", rendered)
+            # Local build QA is retired: proposal is the only local render.
+            for stage in ("qa", "qa-retry"):
                 result = self.shell(f'cmd_local_render --slug sample --provider {host} --stage {stage}')
-                self.assertEqual(result.returncode, 0, result.stderr)
-                rendered = Path(result.stdout.strip().split(": ", 1)[1]).read_text()
-                self.assertNotIn("forge-bridge callback", rendered)
-                self.assertIn("log-response", rendered)
-                self.assertIn(".dev/" + ("proposals" if stage == "proposal" else "qa") + "/sample", rendered)
-                if stage == "qa-retry":
-                    self.assertIn("prior-issues.md", rendered)
-                    self.assertEqual((qa / "prior-issues.md").read_text(), "CRITICAL previous finding")
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("LOCAL_QA_RETIRED", result.stderr)
+                self.assertFalse(list((self.root / ".dev/forge-tmp").glob(f"local-{stage}-*")))
+        self.assertFalse((qa / "prior-issues.md").exists())
+        assets.snapshot_findings(self.root, "sample", "qa-retry")
+        self.assertEqual((qa / "prior-issues.md").read_text(), "CRITICAL previous finding")
         (qa / "issues.md").write_text("retry result overwrote canonical report")
         for _ in range(2):
             result = self.shell('cmd_digest --slug sample --stage qa-retry --template qa-retry')

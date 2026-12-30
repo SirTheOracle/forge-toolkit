@@ -25,9 +25,9 @@ def capability_lane(stage, worker, rollout, *, tree=TREE):
     cfg = json.loads((tree / "config/codex-forge-runtime.json").read_text())
     if rollout not in cfg["rollouts"]:
         raise ValueError("rollout-unknown")
-    if stage not in cfg["stage_capabilities"]:
+    cap = stage_capability(stage, tree=tree)
+    if cap is None:
         raise ValueError("capability-unknown")
-    cap = cfg["stage_capabilities"][stage]
     allowed = cfg["contain_codex_capabilities"]
     if worker.startswith("codex"):
         if rollout == "enforce":
@@ -84,10 +84,76 @@ def latest_qa(root, slug):
     return worker
 
 
+# Initiative stage grammar (lib/forge_initiative.py STAGE_RE) for newly admitted ordinary labels.
+CUSTOM_STAGE = re.compile(r"[a-z0-9][a-z0-9-]{0,39}\Z")
+# Retired or packet labels that never become ordinary custom work.
+RESERVED_STAGES = ("coding-fix", "handoff-packet")
+# Declared source-only stages that need the high reasoning tier under auto.
+HIGH_SOURCE_STAGES = ("commit-review", "pr-review")
+
+
+def stage_entry(stage, *, tree=TREE):
+    """Classify one dispatch label: the shared source contract for bridge, adapter and broker.
+
+    class is proposal | staged | source | custom | reserved | invalid. Only source and
+    custom carry the source-prompt contract; capability_class is None when the label has
+    no capability (reserved lock labels such as fix-verify keep capability-unknown).
+    """
+    runtime = json.loads((tree / "config/codex-forge-runtime.json").read_text())
+    spec = manifest(tree)
+    capabilities = runtime.get("stage_capabilities")
+    if not isinstance(capabilities, dict) or not isinstance(spec.get("stages"), dict):
+        raise ValueError("invalid stage contract configuration")
+    result = {"stage": stage, "class": "invalid", "contract": None, "capability_class": None, "tier": None}
+    if not isinstance(stage, str) or not stage:
+        return result
+    if stage == "proposal":
+        return dict(result, **{"class": "proposal", "contract": "local"})
+    if stage in spec["stages"]:
+        return dict(result, **{"class": "staged", "contract": "asset", "capability_class": capabilities.get(stage)})
+    reserved = (stage in RESERVED_STAGES or stage in spec.get("synthetic", ()) or stage in spec.get("quarantined", ())
+                or stage.startswith(("fix-", "_")) or stage.endswith("-author"))
+    if reserved:
+        return dict(result, **{"class": "reserved", "capability_class": capabilities.get(stage)})
+    if stage in capabilities:
+        capability = capabilities[stage]
+        if not isinstance(capability, str) or not capability:
+            raise ValueError("invalid source stage capability: " + stage)
+        tier = "high" if stage in HIGH_SOURCE_STAGES else "throughput"
+        return dict(result, **{"class": "source", "contract": "source-prompt", "capability_class": capability, "tier": tier})
+    if CUSTOM_STAGE.fullmatch(stage) and yaml_string(stage):
+        capability = capabilities.get("adhoc")
+        if not isinstance(capability, str) or not capability:
+            raise ValueError("adhoc capability is not configured")
+        return dict(result, **{"class": "custom", "contract": "source-prompt", "capability_class": capability, "tier": "throughput"})
+    return result
+
+
+def yaml_string(token):
+    """A stage token must read back as the same string through the YAML row and callback readers."""
+    import yaml
+    try:
+        return yaml.safe_load(token) == token
+    except yaml.YAMLError:
+        return False
+
+
+def source_route_inputs(stage, entry, policy, runtime, assets):
+    """Per-request copies giving the existing selector one plain size-1 source stage."""
+    policy = dict(policy, stages={**policy["stages"], stage: {"tier": entry["tier"], "size": 1, "role": "plain"}})
+    runtime = dict(runtime, stage_capabilities={**runtime["stage_capabilities"], stage: entry["capability_class"]})
+    assets = dict(assets, stages={**assets["stages"], stage: {"providers": ["claude", "codex"], "skill": None}})
+    return policy, runtime, assets
+
+
 def source_prompt_stage(stage, *, tree=TREE):
     """A stage with a capability class but no template: dispatched only with --source-prompt."""
-    cfg = json.loads((tree / "config/codex-forge-runtime.json").read_text())
-    return stage not in manifest(tree)["stages"] and stage in cfg["stage_capabilities"]
+    return stage_entry(stage, tree=tree)["contract"] == "source-prompt"
+
+
+def stage_capability(stage, *, tree=TREE):
+    """The capability class for lane checks: staged and declared entries, plus custom workspace."""
+    return stage_entry(stage, tree=tree)["capability_class"]
 
 
 def select_source_prompt_route(stage, *, tree, rollout, worker, assigned, unavailable, absent):
@@ -118,9 +184,15 @@ def select_route(stage, *, tree=TREE, rollout="contain", worker=None, assigned=N
         raise ValueError("unknown worker")
     if named and assigned and named != assigned:
         raise ValueError("assigned worker cannot be substituted")
-    if not record and source_prompt_stage(stage, tree=tree):
+    source = source_prompt_stage(stage, tree=tree)
+    # Explicit --worker auto on an unassigned source stage takes the shared decision; a
+    # missing worker keeps the baseline refusal, and an assignment is an exact pin.
+    source_auto = source and worker == "auto" and not assigned
+    if source and not record and not source_auto:
         return select_source_prompt_route(stage, tree=tree, rollout=rollout, worker=named,
                                           assigned=assigned, unavailable=unavailable, absent=absent)
+    if source and record and not source_auto:
+        raise ValueError("stage has no advertised asset contract: " + stage)
 
     options = dict(root=tree, slug=None, session=None, handoff=None, superseding=(),
                    pipeline=None, size=None, author_wait_expired=False) | (decision or {})
@@ -128,7 +200,10 @@ def select_route(stage, *, tree=TREE, rollout="contain", worker=None, assigned=N
                             unavailable=unavailable, absent=absent, qa_worker=qa_worker, **options)
     if record:
         return result
-    return selection_output(result, tree=tree, rollout=rollout, named=assigned or named)
+    output = selection_output(result, tree=tree, rollout=rollout, named=assigned or named)
+    if source_auto:
+        output["contract"] = "source-prompt"
+    return output
 
 
 def selection_output(decision, *, tree, rollout, named):
@@ -465,8 +540,17 @@ def decision_route(stage, *, tree, rollout, worker, assigned, unavailable, absen
                    root, slug, session, handoff, superseding, pipeline, size, author_wait_expired, qa_worker=None):
     logic = routing_logic()
     policy, runtime, assets = routing_config(tree)
+    source = False
     if stage not in policy["stages"] and stage != "proposal":
-        raise ValueError("stage has no advertised asset contract: " + stage)
+        entry = stage_entry(stage, tree=tree)
+        # Only an unassigned auto request on a source contract gets per-request inputs;
+        # staged decisions keep their original inputs.
+        if entry["contract"] != "source-prompt" or worker != "auto" or assigned:
+            raise ValueError("stage has no advertised asset contract: " + stage)
+        if handoff:
+            raise ValueError("source stage has no handoff contract: " + stage)
+        policy, runtime, assets = source_route_inputs(stage, entry, policy, runtime, assets)
+        source = True
     root = root.resolve()
     if slug and not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9._-]*", slug):
         raise ValueError("invalid route slug")
@@ -489,6 +573,8 @@ def decision_route(stage, *, tree, rollout, worker, assigned, unavailable, absen
     cursor = [candidate for candidate in sequence[sequence.index(stage)+1:] if candidate not in done] if stage in sequence else []
     # Optional alternate planning modes and retry branches are not mandatory reservations.
     cursor = [candidate for candidate in cursor if candidate not in ("fix-plan-solo", "fix-investigate-solo")]
+    if source:
+        cursor = []
     dispatched = []
     route_dir = root / ".dev/forge-routing"
     for path in route_dir.glob("*/*.json"):
@@ -539,9 +625,14 @@ def decision_route(stage, *, tree, rollout, worker, assigned, unavailable, absen
         "contributors": contributor_data.get("workers", ()), "author_wait_expired": author_wait_expired,
         "author_fallback": author_fallback,
     }
-    return logic.decide(stage, policy=policy, runtime=runtime, assets=assets, rollout=rollout, roster=roster,
-                        mode=mode, observations=observations, history=history, cursor=cursor, now=time.time(),
-                        superseding=superseding)
+    result = logic.decide(stage, policy=policy, runtime=runtime, assets=assets, rollout=rollout, roster=roster,
+                          mode=mode, observations=observations, history=history, cursor=cursor, now=time.time(),
+                          superseding=superseding)
+    if stage in ("qa", "qa-retry") and result["status"] == "local-prerequisites":
+        # Local build QA is retired: an unavailable worker is a worker wait. Selected,
+        # reason, policy hash and replay inputs stay as the selector produced them.
+        result["status"] = "wait"
+    return result
 
 
 def route_table(tree):
@@ -734,7 +825,7 @@ def calibration_report(root, input_kind):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("check", "route", "select", "lane", "contract", "snapshot-findings", "table", "replay", "calibrate"))
+    parser.add_argument("action", choices=("check", "route", "select", "lane", "contract", "classify", "snapshot-findings", "table", "replay", "calibrate"))
     parser.add_argument("--tree", type=Path, default=TREE)
     parser.add_argument("--stage")
     parser.add_argument("--worker")
@@ -757,7 +848,7 @@ def main():
     parser.add_argument("--size", type=int, choices=(1, 2, 3))
     parser.add_argument("--author-wait-expired", action="store_true")
     args = parser.parse_args()
-    if args.action in ("route", "select", "lane", "contract", "snapshot-findings") and not args.stage:
+    if args.action in ("route", "select", "lane", "contract", "classify", "snapshot-findings") and not args.stage:
         parser.error("--stage is required")
     if args.action == "replay" and (args.log is None or args.events is None):
         parser.error("replay requires --log and --events")
@@ -785,6 +876,9 @@ def main():
             return bool(errors)
         if args.action == "snapshot-findings":
             print(snapshot_findings(root.resolve(), args.slug, args.stage))
+            return 0
+        if args.action == "classify":
+            print(json.dumps(stage_entry(args.stage, tree=args.tree), sort_keys=True))
             return 0
         if args.action == "contract":
             print("source-prompt" if source_prompt_stage(args.stage, tree=args.tree) else "asset")

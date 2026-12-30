@@ -39,6 +39,12 @@ class RequestTests(unittest.TestCase):
         for path in (self.root, self.home, self.shim):
             path.mkdir()
         subprocess.run(["/usr/bin/git", "init", "-q", str(self.root)], check=True)
+        # orchestrator-delegation F1: legacy pane 0 launches from the caller's installed role block.
+        self.skill = self.home / ".claude/skills/forge-orchestrator/SKILL.md"
+        self.skill.parent.mkdir(parents=True)
+        self.skill.write_text("<!-- forge-legacy-role:begin version=1 -->\nCoordinate only.\n"
+                              "<!-- forge-legacy-role:end version=1 -->\n")
+        self.pane0 = "'%s/bin/forge' __legacy-pane0 --skill '%s'" % (ROOT, self.skill)
         self.log = self.base / "calls.log"
         self.hook_output = self.base / "hook.json"
         self.script("tmux", """#!/bin/bash
@@ -105,7 +111,10 @@ case "$1" in codex-doctor) echo launch_ready=true ;; esac
         self.assertFalse((self.base / "registry.yml").exists())
         self.assertFalse((self.root / ".dev").exists())
         self.assertFalse((self.root / ".claude/settings.json").exists())
-        self.assertEqual(list(self.home.iterdir()), [])
+        self.assertEqual([p for p in self.home.iterdir() if p.name != ".claude"], [])
+        self.assertEqual(sorted(str(p.relative_to(self.home)) for p in (self.home / ".claude").rglob("*")),
+                         [".claude/skills", ".claude/skills/forge-orchestrator",
+                          ".claude/skills/forge-orchestrator/SKILL.md"])
 
     def test_invalid_provider_before_any_effect(self):
         for command in ("start", "spawn"):
@@ -168,7 +177,7 @@ case "$1" in codex-doctor) echo launch_ready=true ;; esac
         result = self.invoke("start", ["sample", "--here", "--orchestrator", "claude"])
         self.assertEqual(result.returncode, 0, result.stderr)
         log = self.log.read_text()
-        self.assertIn("tmux send-keys -t sample:.0 claude --model claude-opus-5-5 Enter", log)
+        self.assertIn("tmux send-keys -t sample:.0 " + self.pane0 + " Enter", log)
         self.assertNotIn("respawn-pane", log)
         self.assertNotIn("attach-session", log)
 
@@ -176,13 +185,13 @@ case "$1" in codex-doctor) echo launch_ready=true ;; esac
         result = self.invoke("start", ["--here", "sample"],
                              FORGE_ORCHESTRATOR_PROVIDER="codex", FORGE_ORCHESTRATOR_REQUEST_VERSION="1")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("claude --model claude-opus-5-5", self.log.read_text())
+        self.assertIn("tmux send-keys -t sample:.0 " + self.pane0 + " Enter", self.log.read_text())
 
     def test_populate_valid_transport_keeps_existing_positional_argv(self):
         result = self.invoke("start", ["--populate-existing", "sample"], P2_HAS="0", P2_LAST_PANE="0",
                              FORGE_ORCHESTRATOR_PROVIDER="claude", FORGE_ORCHESTRATOR_REQUEST_VERSION="1")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("FORGE_ROLE=orchestrator claude --model claude-opus-5-5", self.log.read_text())
+        self.assertIn("FORGE_ROLE=orchestrator " + self.pane0, self.log.read_text())
 
     def test_spawn_builtin_receives_versioned_stamp_and_same_positional_args(self):
         result = self.invoke("spawn", ["sample", "--orchestrator", "claude"])

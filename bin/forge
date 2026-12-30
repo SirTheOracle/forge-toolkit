@@ -761,9 +761,10 @@ cmd_dispatch() {
     # Refuse new execution before claiming an ask or staging a dispatch. The
     # bridge checks again immediately before its send; recovery never implies
     # permission to run a blocked continuation under changed host inputs.
+    local _guard_out=""
     if git -C "$root" rev-parse --git-dir >/dev/null 2>&1; then
-        /usr/bin/python3 -I "$(_toolkit_root)/bin/forge-orchestrator-host" guard \
-            --root "$root" --session "$session" >/dev/null || return $?
+        _guard_out="$(/usr/bin/python3 -I "$(_toolkit_root)/bin/forge-orchestrator-host" guard \
+            --root "$root" --session "$session")" || return $?
     fi
 
     # Routing/expectation flags for every nested forge-bridge call. EMPTY on the legacy CLI
@@ -780,6 +781,51 @@ cmd_dispatch() {
     if [ "$brc" -ne 0 ]; then
         printf '%s\n' "$bp" >&2
         die "billing preflight failed for $root (use --allow-api-billing to override)"
+    fi
+
+    # ── ingress refresh hint (orchestrator-delegation F2) ────────────────────
+    # A positively corroborated legacy pane 0 gets one standalone before-work check of the
+    # installed canonical workflow on ordinary model-readable input (an answer included). The
+    # prefix lives only on the injected line: raw text, payload, hash, display copy and ask
+    # bytes are unchanged. Non-Git, unconfirmed, slash/control and qualified input keep the
+    # original envelope. Everything here runs BEFORE any ask claim or event write.
+    local _hint="" _hint_sid="" _hint_inc="" _hint_pane="" _hint_did="" _hint_probe=""
+    if [ -n "$_guard_out" ] && [ "${instr:0:1}" != / ]; then
+        _hint_probe="$(_legacy_hint_probe "$session" "$root" "$exp_sid" "$exp_inc" "$_guard_out")" || _hint_probe=""
+    fi
+    if [ -n "$_hint_probe" ]; then
+        IFS=$'\t' read -r _hint_sid _hint_inc _hint_pane <<< "$_hint_probe"
+        local _hint_skill _hint_dg
+        _hint_skill="$(_legacy_pane0_skill)"
+        _hint_dg="$(python3 -I -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$_hint_skill" 2>/dev/null)" \
+            || die "dispatch: REFUSED — @$session is a legacy orchestrator but the installed canonical workflow $_hint_skill is missing or unreadable. Nothing was claimed or sent. $(_legacy_pane0_loader "$_hint_skill" "" recovery dispatch)"
+        _hint="$(python3 -I -c 'import json,sys; print("Before acting, check your last complete read of %s (current SHA-256 %s). If the digest is unknown or differs, reread that file in full and follow it for this request." % (json.dumps(sys.argv[1]), sys.argv[2]))' "$_hint_skill" "$_hint_dg")"
+        # Pin the concrete pane for this send when the caller gave no expectation. Kept out of
+        # the public receipt and the answer-claim interface.
+        if [ "$exp_n" -ne 3 ]; then
+            exp_flags=(--target-root "$root" --expected-session-id "$_hint_sid" --expected-incarnation "$_hint_inc")
+        fi
+        # Read-only envelope preflight: the same dispatch ID, hint and mode the staging writer uses.
+        _hint_did="$(FORGE_CC_INSTR="$instr" FORGE_CC_HINT="$_hint" python3 -I -c '
+import datetime, os, secrets, sys
+force_pointer, inline_max, send_max = sys.argv[1] == "true", int(sys.argv[2]), sys.argv[3]
+send_max = int(send_max) if send_max.isdigit() and int(send_max) > 0 else 2048
+instr, hint = os.environ["FORGE_CC_INSTR"], os.environ["FORGE_CC_HINT"]
+now = datetime.datetime.now(datetime.timezone.utc)
+did = "cc-" + now.strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(3)
+pointer = force_pointer or (chr(10) in instr) or (len(instr.encode("utf-8")) > inline_max)
+inline = f"{hint} {instr} [dispatch_id:{did}]"
+if not pointer and len(inline.encode("utf-8")) > send_max:
+    pointer = True
+if pointer:
+    rel, zeros = os.path.join(".dev", "attention", "payloads", did + ".txt"), "0" * 12
+    line = f"{hint} Read and follow the dispatched instruction in {rel} [dispatch_id:{did}] [sha256:{zeros}]"
+    if len(line.encode("utf-8")) > send_max:
+        sys.stderr.write(f"pointer line is {len(line.encode())} bytes; the send ceiling is {send_max}\n")
+        raise SystemExit(2)
+print(did + ("\tpointer" if pointer else "\tinline"))
+' "$force_pointer" "$INLINE_MAX" "${FORGE_SEND_MAX_BYTES:-2048}")" \
+            || die "dispatch: REFUSED — the refresh-hinted envelope for @$session exceeds the send ceiling. Nothing was claimed or sent."
     fi
 
     # ── answer lifecycle (Phase B, mini-spec 3) ──────────────────────────────
@@ -968,6 +1014,7 @@ PY
         _cc_ident="$(session_identity "$session" 2>/dev/null | head -n 1)" || _cc_ident=""
     fi
     FORGE_CC_DRY="$([ "$dry" = true ] && echo 1 || echo 0)" FORGE_CC_IDENT="$_cc_ident" \
+    FORGE_CC_HINT="$_hint" FORGE_CC_HINT_DID="${_hint_did%%$'\t'*}" FORGE_CC_HINT_MODE="${_hint_did#*$'\t'}" \
     FORGE_CC_INSTR="$instr" FORGE_CC_ANSWERS="$answers" python3 - "$root" "$session" "$sender" \
         "$force_pointer" "$INLINE_MAX" "$outf" "$(_toolkit_root)/bin/forge-orchestrator-host" <<'PY' || { rm -f "$outf"; _dispatch_fail "failed to stage dispatch event"; }
 import os, sys, json, re, hashlib, secrets, datetime, subprocess
@@ -977,6 +1024,9 @@ instr = os.environ.get("FORGE_CC_INSTR", "")
 now = datetime.datetime.now(datetime.timezone.utc)
 ts  = now.strftime("%Y-%m-%dT%H:%M:%SZ")
 did = "cc-" + now.strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(3)
+hint = os.environ.get("FORGE_CC_HINT", "")
+if hint and os.environ.get("FORGE_CC_HINT_DID", "").startswith("cc-"):
+    did = os.environ["FORGE_CC_HINT_DID"]          # the preflight's ID, hint and mode
 sha = hashlib.sha256(instr.encode("utf-8", "replace")).hexdigest()
 SECRETS = re.compile(
     # (?<!…) left boundary (lockstep with forge-cc-hook): English words containing
@@ -989,6 +1039,8 @@ def redact(s):
     s = SECRETS.sub("«redacted»", s or ""); return KV.sub(r"\1\2«redacted»", s)
 adir = os.path.join(root, ".dev", "attention"); os.makedirs(adir, exist_ok=True)
 pointer = force_pointer or ("\n" in instr) or (len(instr.encode("utf-8")) > inline_max)
+if hint:
+    pointer = os.environ.get("FORGE_CC_HINT_MODE") == "pointer"
 rec = {"schema": "cc-dispatch/1", "event": "dispatch", "dispatch_id": did,
        "session": session, "root": root, "target_pane": 0,
        "mode": "pointer" if pointer else "inline",
@@ -1037,6 +1089,8 @@ if pointer:
                 f"[dispatch_id:{did}] [sha256:{sha[:12]}]")
 else:
     oneliner = f"{instr} [dispatch_id:{did}]"
+if hint:
+    oneliner = f"{hint} {oneliner}"
 # Safe display copy for the browser transcript (plan Step 2): REDACT, then clip to 64 KiB on a
 # UTF-8 boundary, 0600 from creation. Written for pointer AND inline (control) dispatches; never
 # for dry runs. Best-effort: a failed write records display_state=unavailable and the dispatch
@@ -1084,6 +1138,16 @@ PY
         # loop at any argv position (bin/forge-bridge:10852-10861). Requires a forge-bridge
         # that understands the boundary — see `forge-bridge web-contract-version`.
         local _send_rc=0 _send_err=""
+        if [ -n "$_hint" ]; then
+            # Revalidate the hinted target's exact tuple before the final send: a changed
+            # binding refuses without typing the hint into a replacement or retrying unpinned.
+            local _hint_again=""
+            _hint_again="$(_legacy_hint_probe "$session" "$root" "$_hint_sid" "$_hint_inc" "$_guard_out")" || _hint_again=""
+            if [ "$_hint_again" != "$_hint_probe" ]; then
+                _forge_dispatch_delivery "$root" "$did" "$session" failed
+                _dispatch_fail "refresh-hinted target @$session changed before the send (nothing typed)"
+            fi
+        fi
         _send_err="$(mktemp "${TMPDIR:-/tmp}/forge-send.XXXXXX" 2>/dev/null)" || _send_err=""
         if [ -n "$_send_err" ]; then
             ( cd "$root" && "$FORGE_BRIDGE_BIN" send --target-session "$session" --cross-session \
@@ -2866,12 +2930,287 @@ _session_workers() {
     FORGE_TMUX_BIN="$FORGE_TMUX_BIN" python3 "$(_toolkit_root)/lib/forge_panes.py" roster "$1"
 }
 
+# ── legacy pane-0 launcher (orchestrator-delegation F1/F2) ───────────────────
+# A legacy pane 0 starts with the deployed delegation role in NATIVE SYSTEM CONTEXT: the
+# private launcher reads the caller-resolved canonical SKILL.md once, extracts its single
+# versioned role block and execs Claude with exactly one --append-system-prompt and zero
+# positional prompts (no startup user turn, so no hook prompt/Stop, owner payload or ask
+# closure). If the installed role is unavailable, the built-in launch paths warn and use
+# the original Claude command. Explicit validation still reports the unavailable role.
+FORGE_LEGACY_ROLE_BLOCK="forge-legacy-role/1"
+_LEGACY_PANE0_PY='
+import hashlib, os, re, shlex, stat, subprocess, sys
+skill, settings, mode, operation, required, toolkit = sys.argv[1:]
+BEGIN = re.compile(r"<!-- forge-legacy-role:begin version=([0-9]+) -->")
+END = re.compile(r"<!-- forge-legacy-role:end version=([0-9]+) -->")
+version = required.rsplit("/", 1)[1]
+
+def recovery():
+    primary = toolkit
+    try:
+        record = subprocess.check_output(
+            ["git", "-C", toolkit, "worktree", "list", "--porcelain"],
+            stderr=subprocess.DEVNULL, text=True, timeout=2,
+        ).partition("\n")[0]
+        if record.startswith("worktree "):
+            primary = record[len("worktree "):]
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        pass
+    deployed = shlex.quote(os.path.join(primary, "skills/forge-orchestrator/."))
+    validation_path = shlex.quote(os.path.abspath(skill))
+    return (
+        "Redeploy from the primary checkout with: \x60"
+        "skill_dir=\"$HOME/.claude/skills/forge-orchestrator\" && "
+        "backup_root=\"$HOME/.config/forge/redeploy-backup\" && mkdir -p \"$backup_root\" && "
+        "backup=$(mktemp -d \"$backup_root/$(date -u +%Y%m%dT%H%M%SZ).XXXXXX\") && "
+        "{ [ ! -d \"$skill_dir\" ] || cp -Rp \"$skill_dir/.\" \"$backup/forge-orchestrator\"; } && "
+        f"mkdir -p \"$skill_dir\" && cp -Rp {deployed} \"$skill_dir/\"\x60. "
+        f"Then run \x60forge __legacy-pane0 --validate-only --skill {validation_path}\x60 "
+        "(--skill requires an absolute path)."
+    )
+
+def warn(reason):
+    print(f"forge: warning: LEGACY_ROLE_UNAVAILABLE: {operation}: {skill}: {reason} "
+          f"(required block {required}). {recovery()}", file=sys.stderr)
+
+def load_role():
+    with open(skill, "rb", opener=lambda path, flags: os.open(path, flags | os.O_NONBLOCK)) as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise ValueError("canonical workflow is not a regular file")
+        data = handle.read(4 * 1024 * 1024 + 1)
+    if len(data) > 4 * 1024 * 1024:
+        raise ValueError("canonical workflow exceeds 4 MiB")
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ValueError("not UTF-8") from None
+    if "\0" in text:
+        raise ValueError("canonical workflow contains NUL bytes")
+    lines = text.split("\n")
+    begins = [(i, m.group(1)) for i, line in enumerate(lines) for m in [BEGIN.fullmatch(line.rstrip("\r"))] if m]
+    ends = [(i, m.group(1)) for i, line in enumerate(lines) for m in [END.fullmatch(line.rstrip("\r"))] if m]
+    loose = [line for line in lines if "forge-legacy-role:" in line and not (BEGIN.fullmatch(line.rstrip("\r")) or END.fullmatch(line.rstrip("\r")))]
+    if not begins and not ends:
+        raise ValueError("role block missing")
+    if len(begins) != 1 or len(ends) != 1 or loose:
+        raise ValueError("role block markers malformed or duplicated")
+    (start, begin_version), (stop, end_version) = begins[0], ends[0]
+    if begin_version != end_version or start >= stop:
+        raise ValueError("role block markers malformed")
+    if begin_version != version:
+        raise ValueError(f"role block version {begin_version} does not match")
+    body = "\n".join(lines[start + 1:stop]).strip("\n")
+    if not body.strip():
+        raise ValueError("role block empty")
+    if len(body.encode("utf-8")) > 4096:
+        raise ValueError("role block exceeds 4 KiB")
+    return body, hashlib.sha256(data).hexdigest()
+
+if mode == "recovery":
+    print(recovery())
+    raise SystemExit(0)
+if not os.path.isabs(skill) or any(c in skill + settings for c in "\r\n"):
+    warn("canonical path must be absolute and single-line")
+    raise SystemExit(2 if mode == "preflight" else 3)
+prompt = ""
+try:
+    body, digest = load_role()
+except (OSError, ValueError) as exc:
+    warn(f"unreadable ({exc.strerror or exc})" if isinstance(exc, OSError) else str(exc))
+    if mode != "launch":
+        raise SystemExit(3)
+else:
+    if mode == "validate":
+        print(f"skill={skill}\nblock={required}\nsha256={digest}")
+    if mode != "launch":
+        raise SystemExit(0)
+    prompt = (body + "\n\n" + f"Launch snapshot: canonical workflow {skill} sha256 {digest} ({required}). "
+              "This digest identifies what the launcher supplied; it is not a full read of the workflow.")
+argv = ["claude", "--model", "claude-opus-5-5"]
+if settings:
+    argv += ["--settings", settings]
+if prompt:
+    argv += ["--append-system-prompt", prompt]
+try:
+    os.execvp(argv[0], argv)
+except OSError as exc:
+    sys.stderr.write(f"forge: LEGACY_LAUNCH_FAILED: {operation}: could not exec claude ({exc.strerror or exc})\n")
+    raise SystemExit(127)
+'
+
+# Ingress refresh hint target probe (orchestrator-delegation F2). Prints
+# "<session_id>\t<session_created>\t<pane_id>" only for a POSITIVELY corroborated legacy pane 0:
+# exact physical root, name, session ID, creation stamp and window-0 pane on the delivery tmux
+# server; a successfully read, empty provider stamp; and exactly one process in that pane's tree
+# whose mapped executable is the resolved configured Claude executable or a verifiable retained
+# version from the same installer. Any missing, stale, mismatched or ambiguous evidence exits 1
+# (the caller keeps the original envelope). Process display names are candidate hints only.
+_LEGACY_HINT_PROBE_PY='
+import json, os, shutil, subprocess, sys
+lib, session, root, exp_sid, exp_inc, tmux, guard = sys.argv[1:8]
+sys.path.insert(0, lib)
+import forge_pane_probe as probe
+def tmux_read():
+    fields = "#{session_name}\t#{session_id}\t#{session_created}\t#{pane_id}\t#{pane_pid}\t#{session_path}"
+    out = subprocess.run([tmux, "-u", "display-message", "-p", "-t", "=" + session + ":0.0", fields],
+                         capture_output=True, text=True, timeout=5)
+    stamp = subprocess.run([tmux, "display-message", "-p", "-t", "=" + session + ":0.0", "#{@forge-provider}"],
+                           capture_output=True, text=True, timeout=5)
+    if out.returncode or stamp.returncode:
+        raise SystemExit(1)
+    parts = out.stdout.rstrip("\n").split("\t")
+    if len(parts) != 6 or stamp.stdout.strip():
+        raise SystemExit(1)
+    return parts
+try:
+    if json.loads(guard).get("admission") != "legacy":
+        raise SystemExit(1)
+except ValueError:
+    raise SystemExit(1)
+def real(path):
+    return os.path.realpath(path)
+try:
+    first = tmux_read()
+    name, sid, created, pane_id, pane_pid, spath = first
+    if name != session or not sid.startswith("$") or not created.isdigit() or not pane_id.startswith("%"):
+        raise SystemExit(1)
+    if real(spath) != real(root):
+        raise SystemExit(1)
+    if (exp_sid or exp_inc) and (sid, created) != (exp_sid, exp_inc):
+        raise SystemExit(1)
+    configured = os.environ.get("FORGE_LEGACY_CLAUDE_BIN") or shutil.which("claude")
+    if not configured:
+        raise SystemExit(1)
+    valid = set()
+    resolved = real(configured)
+    if os.path.isfile(resolved) and os.access(resolved, os.X_OK):
+        valid.add(resolved)
+    # The installer version directory: the directory holding the first link target.
+    link = configured
+    while os.path.islink(link):
+        target = os.readlink(link)
+        link = target if os.path.isabs(target) else os.path.join(os.path.dirname(link), target)
+        if not os.path.islink(link):
+            break
+    versions = real(os.path.dirname(link))
+    if os.path.isdir(versions) and versions != real(os.path.dirname(configured)):
+        for entry in os.listdir(versions):
+            candidate = real(os.path.join(versions, entry))
+            if (candidate.startswith(versions + os.sep) and os.path.isfile(candidate)
+                    and os.access(candidate, os.X_OK)):
+                valid.add(candidate)
+    if not valid:
+        raise SystemExit(1)
+    table = probe.process_table()
+    pid = probe.fixture_pane_pid(pane_id, pane_pid)
+    children = {}
+    for child, (parent, _comm) in table.items():
+        children.setdefault(parent, []).append(child)
+    stack, seen, hits = [str(pid)], set(), []
+    while stack:
+        current = stack.pop()
+        if current in seen or current not in table:
+            continue
+        seen.add(current)
+        base = os.path.basename(table[current][1]).lstrip("-")
+        if base == "claude" or probe.VERSION.fullmatch(base):
+            try:
+                exe = probe.mapped_executable(current)
+            except probe.ProbeError:
+                raise SystemExit(1)
+            if real(exe) in valid and os.path.exists(exe):
+                hits.append(current)
+            else:
+                raise SystemExit(1)
+        stack.extend(children.get(current, ()))
+    if len(hits) != 1:
+        raise SystemExit(1)
+    if tmux_read() != first:
+        raise SystemExit(1)
+except (OSError, subprocess.SubprocessError, probe.ProbeError):
+    raise SystemExit(1)
+print(f"{sid}\t{created}\t{pane_id}")
+'
+
+_legacy_hint_probe() {   # <session> <root> <exp_sid> <exp_inc> <guard-json>
+    FORGE_TMUX_BIN="$FORGE_TMUX_BIN" python3 -I -c "$_LEGACY_HINT_PROBE_PY" "$(_toolkit_root)/lib" \
+        "$1" "$2" "$3" "$4" "$FORGE_TMUX_BIN" "$5" 2>/dev/null
+}
+
+_sq() {   # POSIX single-quote one operand
+    local s="$1" q="'\\''"
+    printf "'%s'" "${s//\'/$q}"
+}
+
+# The caller-resolved canonical skill and optional settings (forge_panes.py settings-arg
+# semantics), from the INVOKING process's HOME. Both are carried as quoted launcher
+# operands so preflight and runtime use the same paths even if the pane's HOME differs.
+_legacy_pane0_skill() { printf '%s\n' "$HOME/.claude/skills/forge-orchestrator/SKILL.md"; }
+_legacy_pane0_settings() {
+    local s="$HOME/.config/forge/claude-pane-settings.json"
+    if [ -f "$s" ]; then printf '%s\n' "$s"; fi
+    return 0
+}
+
+_legacy_pane0_loader() {   # <skill> <settings> <mode> <operation>
+    python3 -I -c "$_LEGACY_PANE0_PY" "$@" "$FORGE_LEGACY_ROLE_BLOCK" "$(_toolkit_root)"
+}
+
+_legacy_pane0_line() {   # <populate:0|1> <operation> — format the current or fallback launch
+    local entry skill settings line rc
+    entry="$(_toolkit_root)/bin/forge"
+    skill="$(_legacy_pane0_skill)"
+    settings="$(_legacy_pane0_settings)"
+    case "$entry$skill$settings" in *$'\n'*|*$'\r'*) echo "forge: legacy pane-0 launch operands contain a line break" >&2; return 2 ;; esac
+    if _legacy_pane0_loader "$skill" "$settings" preflight "$2"; then
+        line="$(_sq "$entry") __legacy-pane0 --skill $(_sq "$skill")"
+        [ -z "$settings" ] || line="$line --settings $(_sq "$settings")"
+    else
+        rc=$?
+        [ "$rc" = 3 ] || return "$rc"
+        settings="$(python3 "$(_toolkit_root)/lib/forge_panes.py" settings-arg)" || return $?
+        line="claude --model claude-opus-5-5${settings}"
+    fi
+    [ "$1" != 1 ] || line="FORGE_ROLE=orchestrator $line"
+    printf '%s\n' "$line"
+}
+
+# forge __legacy-pane0 --skill PATH [--settings PATH] [--validate-only] [--operation NAME]
+cmd_legacy_pane0() {
+    local skill="" settings="" validate=0 operation="legacy pane-0 launch"
+    while [ $# -gt 0 ]; do case "$1" in
+        --skill) [ $# -ge 2 ] || die "__legacy-pane0: --skill requires a value"; skill="$2"; shift 2 ;;
+        --settings) [ $# -ge 2 ] || die "__legacy-pane0: --settings requires a value"; settings="$2"; shift 2 ;;
+        --validate-only) validate=1; shift ;;
+        --operation) [ $# -ge 2 ] || die "__legacy-pane0: --operation requires a value"; operation="$2"; shift 2 ;;
+        *) die "__legacy-pane0: unknown flag $1" ;;
+    esac; done
+    [ -n "$skill" ] || die "__legacy-pane0 requires --skill PATH"
+    if [ "$validate" = 1 ]; then
+        _legacy_pane0_loader "$skill" "" validate "$operation"
+        return $?
+    fi
+    # Replace only this launcher child; the interactive pane shell, TTY and cwd remain.
+    exec python3 -I -c "$_LEGACY_PANE0_PY" "$skill" "$settings" launch "$operation" "$FORGE_LEGACY_ROLE_BLOCK" "$(_toolkit_root)"
+}
+
+# forge __legacy-pane0-line --populate 0|1 --operation NAME — print the pane-0 launch line.
+cmd_legacy_pane0_line() {
+    local populate=0 operation="start"
+    while [ $# -gt 0 ]; do case "$1" in
+        --populate) [ $# -ge 2 ] || die "__legacy-pane0-line: --populate requires a value"; populate="$2"; shift 2 ;;
+        --operation) [ $# -ge 2 ] || die "__legacy-pane0-line: --operation requires a value"; operation="$2"; shift 2 ;;
+        *) die "__legacy-pane0-line: unknown flag $1" ;;
+    esac; done
+    _legacy_pane0_line "$populate" "$operation"
+}
+
 _relaunch_line() {   # _relaunch_line <pane> <physical-root> <session> <populate:0|1> <worker-roster>
-    local rp0="" rpw="" settings=""
-    if [ "${4:-0}" = 1 ]; then rp0="FORGE_ROLE=orchestrator "; rpw="FORGE_ROLE=worker "; fi
-    if [ "$1" -le 2 ]; then settings="$(python3 "$(_toolkit_root)/lib/forge_panes.py" settings-arg)" || return $?; fi
+    local rpw="" settings=""
+    if [ "${4:-0}" = 1 ]; then rpw="FORGE_ROLE=worker "; fi
+    if [ "$1" -ge 1 ] && [ "$1" -le 2 ]; then settings="$(python3 "$(_toolkit_root)/lib/forge_panes.py" settings-arg)" || return $?; fi
     case "$1" in
-        0) printf '%s\n' "${rp0}claude --model claude-opus-5-5${settings}" ;;
+        0) _legacy_pane0_line "${4:-0}" relaunch ;;
         1) printf '%s\n' "${rpw}claude --model claude-opus-5-5 --permission-mode acceptEdits${settings}" ;;
         2) printf '%s\n' "${rpw}claude --model claude-sonnet-5 --permission-mode acceptEdits${settings}" ;;
         3|4)
@@ -2917,7 +3256,9 @@ cmd_pane_relaunch() {
     initiative="$("$FORGE_TMUX_BIN" show-environment -t "$session" FORGE_INITIATIVE 2>/dev/null || true)"
     if [ -n "$(printf '%s\n' "$initiative" | sed -n 's/^FORGE_INITIATIVE=//p')" ]; then populate=1; fi
     workers="$(_session_workers "$session")" || return $?
-    line="$(_relaunch_line "$pane" "$phys" "$session" "$populate" "$workers")" || return $?
+    if [ "$print_only" = 1 ] || [ "$pane" != 0 ]; then
+        line="$(_relaunch_line "$pane" "$phys" "$session" "$populate" "$workers")" || return $?
+    fi
     if [ "$print_only" = 1 ]; then printf '%s\n' "$line"; return 0; fi
     # Pane 0 is the orchestrator seat; a variable target, never a literal pane-0 target
     # (forge-bridge alias-self-test refuses raw pane targets in bin/forge).
@@ -2930,6 +3271,9 @@ cmd_pane_relaunch() {
     reasons="$(FORGE_TMUX_BIN="$FORGE_TMUX_BIN" FORGE_BRIDGE_BIN="$FORGE_BRIDGE_BIN" \
         python3 "$(_toolkit_root)/lib/forge_pane_probe.py" in-flight --session "$session" --root "$root" --pane "$pane" 2>&1)" \
         || die "pane-relaunch: REFUSED — pane $pane of $session has work in flight: $(printf '%s' "$reasons" | tr '\n' ';')"
+    if [ "$pane" = 0 ]; then
+        line="$(_relaunch_line "$pane" "$phys" "$session" "$populate" "$workers")" || return $?
+    fi
     "$FORGE_TMUX_BIN" respawn-pane -k -t "$session:0.$pane" -c "$root" || die "pane-relaunch: respawn-pane failed for $session pane $pane"
     "$FORGE_TMUX_BIN" send-keys -t "$session:0.$pane" "$line" Enter || die "pane-relaunch: could not type the launch line into $session pane $pane"
     if [[ "$line" == 'forge seat-absent '* ]]; then
@@ -4546,6 +4890,8 @@ PY
     panes-ready) shift; cmd_panes_ready "$@" ;;
     layout-rebalance) shift; cmd_layout_rebalance "$@" ;;
     pane-relaunch) shift; cmd_pane_relaunch "$@" ;;
+    __legacy-pane0) shift; cmd_legacy_pane0 "$@" ;;
+    __legacy-pane0-line) shift; cmd_legacy_pane0_line "$@" ;;
     seat-absent) shift; cmd_seat_absent "$@" ;;
     cli-drift) shift; cmd_cli_drift "$@" ;;
     -h|--help|help) sed -n '2,/^# Dispatch REUSES/{ /^# Dispatch REUSES/d; p; }' "$0" | sed 's/^# \{0,1\}//' ;;

@@ -7,7 +7,7 @@ split-window -h -t worktree:.1 -c __WT__ -p 50
 split-window -v -t worktree:.1 -c __WT__ -p 50
 split-window -v -t worktree:.3 -c __WT__ -p 50
 set -g mouse on
-send-keys -t worktree:.0 claude --model claude-opus-5-5 Enter
+send-keys -t worktree:.0 '__TOOLKIT__/bin/forge' __legacy-pane0 --skill '__WORK__/h/.claude/skills/forge-orchestrator/SKILL.md' Enter
 send-keys -t worktree:.1 claude --model claude-opus-5-5 --permission-mode acceptEdits Enter
 send-keys -t worktree:.2 claude --model claude-sonnet-5 --permission-mode acceptEdits Enter
 send-keys -t worktree:.3 forge codex-launch --root '__WT__' --session 'worktree' --pane 3 --effort high Enter
