@@ -266,6 +266,31 @@ ls "$POPROOT/.dev/".forge-session.tmp.* >/dev/null 2>&1 && bad "atomic-write tem
 grep -q 'set-environment -t psess TMUX_SESSION psess' "$WORK/roles.log" && ok "T-START-POP-RELAUNCH(shim): unstamped populate sets the session env stamp" || bad "unstamped populate did not set-environment"
 grep -q 'respawn-pane -k -t psess:.0' "$WORK/roles.log" && ok "T-START-POP-RELAUNCH(shim): unstamped populate relaunches pane 0" || bad "unstamped populate did not respawn pane 0"
 
+echo "── T-START-LEGACY-FALLBACK: older installed skill on plain start and populate ──"
+SKILL="$WORK/h/.claude/skills/forge-orchestrator/SKILL.md"
+printf '# Forge Orchestrator\nOlder workflow.\n' > "$SKILL"
+for mode in start populate; do
+  TMLOG="$WORK/legacy-fallback-$mode.log"; : > "$TMLOG"
+  want='claude --model claude-opus-5-5'
+  if [ "$mode" = start ]; then
+    set -- --here
+    has=1; panes=5; session=forge-1
+  else
+    set -- --populate-existing psess
+    has=0; panes=1; session=psess
+    want="FORGE_ROLE=orchestrator $want"
+  fi
+  err="$WORK/legacy-fallback-$mode.err"
+  ( cd "$POPROOT" && TMLOG="$TMLOG" PATH="$SHIM:$PATH" FAKE_HAS_RC="$has" FAKE_PANES="$panes" \
+    FAKE_DISP="$POPROOT" FORGE_BRIDGE_BIN="$FB" HOME="$WORK/h" bash "$START" "$@" >/dev/null 2>"$err" ); rc=$?
+  { [ "$rc" = 0 ] && [ "$(grep -c 'LEGACY_ROLE_UNAVAILABLE' "$err")" = 1 ] \
+    && grep -qF "$SKILL: role block missing" "$err" \
+    && [ "$(grep -F "send-keys -t $session:.0 " "$TMLOG")" = "send-keys -t $session:.0 $want Enter" ]; } \
+    && ok "T-START-LEGACY-FALLBACK $mode warns once and sends the exact pre-fix line" \
+    || bad "T-START-LEGACY-FALLBACK $mode rc=$rc stderr=$(cat "$err")"
+done
+seed_legacy_skill "$WORK/h"
+
 echo "── T-START-POP-RELAUNCH(shim, stamped): already-stamped populate is a no-op ──"
 TMLOG="$WORK/roles2.log"; : > "$TMLOG"
 out=$( TMLOG="$TMLOG" PATH="$SHIM:$PATH" FAKE_HAS_RC=0 FAKE_PANES=1 FAKE_ENV_STAMP=psess2 FAKE_DISP="$POPROOT" FORGE_BRIDGE_BIN="$FB" HOME="$WORK/h" bash "$START" --populate-existing psess2 2>&1 ); rc=$?

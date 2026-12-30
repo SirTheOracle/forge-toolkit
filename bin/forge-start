@@ -284,14 +284,14 @@ if [ "$POPULATE" = 1 ] || [ "$FORGE_START_WORKTREE" != 1 ]; then
 fi
 
 # orchestrator-delegation F1 — the legacy pane-0 command loads the deployed delegation role in
-# native system context. Ask the sibling forge for the one formatted line; it validates the
-# caller's installed role block with the launcher's own loader first. After the qualified
-# diversion and populate trap setup, before hook registration, layout or any pane mutation.
+# native system context when available. The sibling formatter warns and provides the original
+# Claude command when the caller's installed role is unavailable. Format the line before hook
+# registration, layout or pane mutation, after the qualified diversion and populate trap setup.
 if [ "$POPULATE" = 1 ]; then _pane0_operation=populate; else _pane0_operation=start; fi
 if ! _pane0_line="$("$_toolkit/bin/forge" __legacy-pane0-line --populate "$POPULATE" --operation "$_pane0_operation")"; then
-    echo "forge-start: the legacy orchestrator role could not be validated; no panes were launched" >&2
+    echo "forge-start: could not format the legacy pane-0 command; no panes were launched" >&2
     if [ "$POPULATE" = 1 ]; then
-        _FAIL_REASON="legacy orchestrator role unavailable"
+        _FAIL_REASON="legacy pane-0 command formatting failed"
         exit 1
     fi
     exit 3

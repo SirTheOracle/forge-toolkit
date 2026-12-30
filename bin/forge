@@ -798,7 +798,7 @@ cmd_dispatch() {
         local _hint_skill _hint_dg
         _hint_skill="$(_legacy_pane0_skill)"
         _hint_dg="$(python3 -I -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$_hint_skill" 2>/dev/null)" \
-            || die "dispatch: REFUSED — @$session is a legacy orchestrator but the installed canonical workflow $_hint_skill is missing or unreadable. Nothing was claimed or sent. Install the matching release copy (operator guide: scoped replacement), then retry."
+            || die "dispatch: REFUSED — @$session is a legacy orchestrator but the installed canonical workflow $_hint_skill is missing or unreadable. Nothing was claimed or sent. $(_legacy_pane0_loader "$_hint_skill" "" recovery dispatch)"
         _hint="$(python3 -I -c 'import json,sys; print("Before acting, check your last complete read of %s (current SHA-256 %s). If the digest is unknown or differs, reread that file in full and follow it for this request." % (json.dumps(sys.argv[1]), sys.argv[2]))' "$_hint_skill" "$_hint_dg")"
         # Pin the concrete pane for this send when the caller gave no expectation. Kept out of
         # the public receipt and the answer-claim interface.
@@ -2935,62 +2935,102 @@ _session_workers() {
 # private launcher reads the caller-resolved canonical SKILL.md once, extracts its single
 # versioned role block and execs Claude with exactly one --append-system-prompt and zero
 # positional prompts (no startup user turn, so no hook prompt/Stop, owner payload or ask
-# closure). The launch digest identifies the snapshot supplied; it is not a full read.
+# closure). If the installed role is unavailable, the built-in launch paths warn and use
+# the original Claude command. Explicit validation still reports the unavailable role.
 FORGE_LEGACY_ROLE_BLOCK="forge-legacy-role/1"
 _LEGACY_PANE0_PY='
-import hashlib, os, re, sys
-skill, settings, mode, operation, required = sys.argv[1:6]
+import hashlib, os, re, shlex, stat, subprocess, sys
+skill, settings, mode, operation, required, toolkit = sys.argv[1:]
 BEGIN = re.compile(r"<!-- forge-legacy-role:begin version=([0-9]+) -->")
 END = re.compile(r"<!-- forge-legacy-role:end version=([0-9]+) -->")
 version = required.rsplit("/", 1)[1]
-def fail(reason):
-    sys.stderr.write(
-        f"forge: LEGACY_ROLE_UNAVAILABLE: {operation}: {skill}: {reason} (required block {required}).\n"
-        f"  Install the matching release copy of skills/forge-orchestrator/SKILL.md at {skill}.\n"
-        "  A managed refresh preserves a modified copy: use the scoped replacement in the release\n"
-        "  cutover (operator guide), then validate: forge __legacy-pane0 --validate-only --skill PATH\n")
-    raise SystemExit(3)
-if not os.path.isabs(skill) or "\n" in skill or "\n" in settings:
-    fail("canonical path must be absolute and single-line")
-try:
-    with open(skill, "rb") as handle:
+
+def recovery():
+    primary = toolkit
+    try:
+        record = subprocess.check_output(
+            ["git", "-C", toolkit, "worktree", "list", "--porcelain"],
+            stderr=subprocess.DEVNULL, text=True, timeout=2,
+        ).partition("\n")[0]
+        if record.startswith("worktree "):
+            primary = record[len("worktree "):]
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        pass
+    deployed = shlex.quote(os.path.join(primary, "skills/forge-orchestrator/."))
+    validation_path = shlex.quote(os.path.abspath(skill))
+    return (
+        "Redeploy from the primary checkout with: \x60"
+        "skill_dir=\"$HOME/.claude/skills/forge-orchestrator\" && "
+        "backup_root=\"$HOME/.config/forge/redeploy-backup\" && mkdir -p \"$backup_root\" && "
+        "backup=$(mktemp -d \"$backup_root/$(date -u +%Y%m%dT%H%M%SZ).XXXXXX\") && "
+        "{ [ ! -d \"$skill_dir\" ] || cp -Rp \"$skill_dir/.\" \"$backup/forge-orchestrator\"; } && "
+        f"mkdir -p \"$skill_dir\" && cp -Rp {deployed} \"$skill_dir/\"\x60. "
+        f"Then run \x60forge __legacy-pane0 --validate-only --skill {validation_path}\x60 "
+        "(--skill requires an absolute path)."
+    )
+
+def warn(reason):
+    print(f"forge: warning: LEGACY_ROLE_UNAVAILABLE: {operation}: {skill}: {reason} "
+          f"(required block {required}). {recovery()}", file=sys.stderr)
+
+def load_role():
+    with open(skill, "rb", opener=lambda path, flags: os.open(path, flags | os.O_NONBLOCK)) as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise ValueError("canonical workflow is not a regular file")
         data = handle.read(4 * 1024 * 1024 + 1)
-except OSError as exc:
-    fail(f"unreadable ({exc.strerror or exc})")
-if len(data) > 4 * 1024 * 1024:
-    fail("canonical workflow exceeds 4 MiB")
-digest = hashlib.sha256(data).hexdigest()
-try:
-    text = data.decode("utf-8")
-except UnicodeDecodeError:
-    fail("not UTF-8")
-lines = text.split("\n")
-begins = [(i, m.group(1)) for i, line in enumerate(lines) for m in [BEGIN.fullmatch(line.rstrip("\r"))] if m]
-ends = [(i, m.group(1)) for i, line in enumerate(lines) for m in [END.fullmatch(line.rstrip("\r"))] if m]
-loose = [line for line in lines if "forge-legacy-role:" in line and not (BEGIN.fullmatch(line.rstrip("\r")) or END.fullmatch(line.rstrip("\r")))]
-if not begins and not ends:
-    fail("role block missing")
-if len(begins) != 1 or len(ends) != 1 or loose:
-    fail("role block markers malformed or duplicated")
-(start, begin_version), (stop, end_version) = begins[0], ends[0]
-if begin_version != end_version or start >= stop:
-    fail("role block markers malformed")
-if begin_version != version:
-    fail(f"role block version {begin_version} does not match")
-body = "\n".join(lines[start + 1:stop]).strip("\n")
-if not body.strip():
-    fail("role block empty")
-if len(body.encode("utf-8")) > 4096:
-    fail("role block exceeds 4 KiB")
-if mode == "validate":
-    print(f"skill={skill}\nblock={required}\nsha256={digest}")
+    if len(data) > 4 * 1024 * 1024:
+        raise ValueError("canonical workflow exceeds 4 MiB")
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ValueError("not UTF-8") from None
+    if "\0" in text:
+        raise ValueError("canonical workflow contains NUL bytes")
+    lines = text.split("\n")
+    begins = [(i, m.group(1)) for i, line in enumerate(lines) for m in [BEGIN.fullmatch(line.rstrip("\r"))] if m]
+    ends = [(i, m.group(1)) for i, line in enumerate(lines) for m in [END.fullmatch(line.rstrip("\r"))] if m]
+    loose = [line for line in lines if "forge-legacy-role:" in line and not (BEGIN.fullmatch(line.rstrip("\r")) or END.fullmatch(line.rstrip("\r")))]
+    if not begins and not ends:
+        raise ValueError("role block missing")
+    if len(begins) != 1 or len(ends) != 1 or loose:
+        raise ValueError("role block markers malformed or duplicated")
+    (start, begin_version), (stop, end_version) = begins[0], ends[0]
+    if begin_version != end_version or start >= stop:
+        raise ValueError("role block markers malformed")
+    if begin_version != version:
+        raise ValueError(f"role block version {begin_version} does not match")
+    body = "\n".join(lines[start + 1:stop]).strip("\n")
+    if not body.strip():
+        raise ValueError("role block empty")
+    if len(body.encode("utf-8")) > 4096:
+        raise ValueError("role block exceeds 4 KiB")
+    return body, hashlib.sha256(data).hexdigest()
+
+if mode == "recovery":
+    print(recovery())
     raise SystemExit(0)
-prompt = (body + "\n\n" + f"Launch snapshot: canonical workflow {skill} sha256 {digest} ({required}). "
-          "This digest identifies what the launcher supplied; it is not a full read of the workflow.")
+if not os.path.isabs(skill) or any(c in skill + settings for c in "\r\n"):
+    warn("canonical path must be absolute and single-line")
+    raise SystemExit(2 if mode == "preflight" else 3)
+prompt = ""
+try:
+    body, digest = load_role()
+except (OSError, ValueError) as exc:
+    warn(f"unreadable ({exc.strerror or exc})" if isinstance(exc, OSError) else str(exc))
+    if mode != "launch":
+        raise SystemExit(3)
+else:
+    if mode == "validate":
+        print(f"skill={skill}\nblock={required}\nsha256={digest}")
+    if mode != "launch":
+        raise SystemExit(0)
+    prompt = (body + "\n\n" + f"Launch snapshot: canonical workflow {skill} sha256 {digest} ({required}). "
+              "This digest identifies what the launcher supplied; it is not a full read of the workflow.")
 argv = ["claude", "--model", "claude-opus-5-5"]
 if settings:
     argv += ["--settings", settings]
-argv += ["--append-system-prompt", prompt]
+if prompt:
+    argv += ["--append-system-prompt", prompt]
 try:
     os.execvp(argv[0], argv)
 except OSError as exc:
@@ -3112,20 +3152,27 @@ _legacy_pane0_settings() {
     return 0
 }
 
-_legacy_pane0_line() {   # _legacy_pane0_line <populate:0|1> — the one short launch line (no validation)
-    local entry skill settings line
+_legacy_pane0_loader() {   # <skill> <settings> <mode> <operation>
+    python3 -I -c "$_LEGACY_PANE0_PY" "$@" "$FORGE_LEGACY_ROLE_BLOCK" "$(_toolkit_root)"
+}
+
+_legacy_pane0_line() {   # <populate:0|1> <operation> — format the current or fallback launch
+    local entry skill settings line rc
     entry="$(_toolkit_root)/bin/forge"
     skill="$(_legacy_pane0_skill)"
     settings="$(_legacy_pane0_settings)"
     case "$entry$skill$settings" in *$'\n'*|*$'\r'*) echo "forge: legacy pane-0 launch operands contain a line break" >&2; return 2 ;; esac
-    line="$(_sq "$entry") __legacy-pane0 --skill $(_sq "$skill")"
-    [ -z "$settings" ] || line="$line --settings $(_sq "$settings")"
-    [ "${1:-0}" != 1 ] || line="FORGE_ROLE=orchestrator $line"
+    if _legacy_pane0_loader "$skill" "$settings" preflight "$2"; then
+        line="$(_sq "$entry") __legacy-pane0 --skill $(_sq "$skill")"
+        [ -z "$settings" ] || line="$line --settings $(_sq "$settings")"
+    else
+        rc=$?
+        [ "$rc" = 3 ] || return "$rc"
+        settings="$(python3 "$(_toolkit_root)/lib/forge_panes.py" settings-arg)" || return $?
+        line="claude --model claude-opus-5-5${settings}"
+    fi
+    [ "$1" != 1 ] || line="FORGE_ROLE=orchestrator $line"
     printf '%s\n' "$line"
-}
-
-_legacy_pane0_validate() {   # _legacy_pane0_validate <skill> <operation> — read-only, never launches
-    python3 -I -c "$_LEGACY_PANE0_PY" "$1" "" validate "$2" "$FORGE_LEGACY_ROLE_BLOCK"
 }
 
 # forge __legacy-pane0 --skill PATH [--settings PATH] [--validate-only] [--operation NAME]
@@ -3140,15 +3187,14 @@ cmd_legacy_pane0() {
     esac; done
     [ -n "$skill" ] || die "__legacy-pane0 requires --skill PATH"
     if [ "$validate" = 1 ]; then
-        _legacy_pane0_validate "$skill" "$operation"
+        _legacy_pane0_loader "$skill" "" validate "$operation"
         return $?
     fi
     # Replace only this launcher child; the interactive pane shell, TTY and cwd remain.
-    exec python3 -I -c "$_LEGACY_PANE0_PY" "$skill" "$settings" launch "$operation" "$FORGE_LEGACY_ROLE_BLOCK"
+    exec python3 -I -c "$_LEGACY_PANE0_PY" "$skill" "$settings" launch "$operation" "$FORGE_LEGACY_ROLE_BLOCK" "$(_toolkit_root)"
 }
 
-# forge __legacy-pane0-line --populate 0|1 --operation NAME — validate the caller's installed
-# copy with the launcher's own loader, then print the formatted pane-0 line (forge-start).
+# forge __legacy-pane0-line --populate 0|1 --operation NAME — print the pane-0 launch line.
 cmd_legacy_pane0_line() {
     local populate=0 operation="start"
     while [ $# -gt 0 ]; do case "$1" in
@@ -3156,16 +3202,15 @@ cmd_legacy_pane0_line() {
         --operation) [ $# -ge 2 ] || die "__legacy-pane0-line: --operation requires a value"; operation="$2"; shift 2 ;;
         *) die "__legacy-pane0-line: unknown flag $1" ;;
     esac; done
-    _legacy_pane0_validate "$(_legacy_pane0_skill)" "$operation" >/dev/null || return $?
-    _legacy_pane0_line "$populate"
+    _legacy_pane0_line "$populate" "$operation"
 }
 
 _relaunch_line() {   # _relaunch_line <pane> <physical-root> <session> <populate:0|1> <worker-roster>
-    local rp0="" rpw="" settings=""
-    if [ "${4:-0}" = 1 ]; then rp0="FORGE_ROLE=orchestrator "; rpw="FORGE_ROLE=worker "; fi
+    local rpw="" settings=""
+    if [ "${4:-0}" = 1 ]; then rpw="FORGE_ROLE=worker "; fi
     if [ "$1" -ge 1 ] && [ "$1" -le 2 ]; then settings="$(python3 "$(_toolkit_root)/lib/forge_panes.py" settings-arg)" || return $?; fi
     case "$1" in
-        0) _legacy_pane0_line "${4:-0}" ;;
+        0) _legacy_pane0_line "${4:-0}" relaunch ;;
         1) printf '%s\n' "${rpw}claude --model claude-opus-5-5 --permission-mode acceptEdits${settings}" ;;
         2) printf '%s\n' "${rpw}claude --model claude-sonnet-5 --permission-mode acceptEdits${settings}" ;;
         3|4)
@@ -3211,7 +3256,9 @@ cmd_pane_relaunch() {
     initiative="$("$FORGE_TMUX_BIN" show-environment -t "$session" FORGE_INITIATIVE 2>/dev/null || true)"
     if [ -n "$(printf '%s\n' "$initiative" | sed -n 's/^FORGE_INITIATIVE=//p')" ]; then populate=1; fi
     workers="$(_session_workers "$session")" || return $?
-    line="$(_relaunch_line "$pane" "$phys" "$session" "$populate" "$workers")" || return $?
+    if [ "$print_only" = 1 ] || [ "$pane" != 0 ]; then
+        line="$(_relaunch_line "$pane" "$phys" "$session" "$populate" "$workers")" || return $?
+    fi
     if [ "$print_only" = 1 ]; then printf '%s\n' "$line"; return 0; fi
     # Pane 0 is the orchestrator seat; a variable target, never a literal pane-0 target
     # (forge-bridge alias-self-test refuses raw pane targets in bin/forge).
@@ -3225,10 +3272,7 @@ cmd_pane_relaunch() {
         python3 "$(_toolkit_root)/lib/forge_pane_probe.py" in-flight --session "$session" --root "$root" --pane "$pane" 2>&1)" \
         || die "pane-relaunch: REFUSED — pane $pane of $session has work in flight: $(printf '%s' "$reasons" | tr '\n' ';')"
     if [ "$pane" = 0 ]; then
-        # The relaunched legacy orchestrator needs the caller's installed role block; check it
-        # with the launcher's loader before any respawn or keystroke (refusals above come first).
-        _legacy_pane0_validate "$(_legacy_pane0_skill)" relaunch >/dev/null \
-            || die "pane-relaunch: REFUSED — the legacy orchestrator role for $session pane 0 is unavailable (see above)"
+        line="$(_relaunch_line "$pane" "$phys" "$session" "$populate" "$workers")" || return $?
     fi
     "$FORGE_TMUX_BIN" respawn-pane -k -t "$session:0.$pane" -c "$root" || die "pane-relaunch: respawn-pane failed for $session pane $pane"
     "$FORGE_TMUX_BIN" send-keys -t "$session:0.$pane" "$line" Enter || die "pane-relaunch: could not type the launch line into $session pane $pane"
