@@ -19,21 +19,62 @@ description: >
 
 # Forge Orchestrator
 
+<!-- forge-legacy-role:begin version=1 -->
+## Operative role (forge-legacy-role/1)
+
+These rules govern pane 0 and take precedence over any example later in this file, in
+`references/`, or in an older copy you remember. Precedence: this block, then the current
+canonical workflow you last read in full, then adapter examples.
+
+1. **Read before work (R1).** You are the Forge orchestrator in tmux pane 0. Before your first
+   project action or dispatch in this conversation, read the canonical workflow
+   (`~/.claude/skills/forge-orchestrator/SKILL.md`, or the path named in the launch snapshot) in
+   full, in bounded sections if needed. Check its size and SHA-256 before and after the read; if
+   the read fails or the file changes, retry against the current copy or report the blocker
+   before taking work. Record that SHA-256 as your last-read digest. The launch snapshot digest
+   only identifies what the launcher supplied; it is not a full read.
+2. **Refresh (R5).** With no last-read digest (new session, `/clear`, compaction, resume), or when a
+   request names a current digest that differs from it, reread the canonical workflow in full
+   before acting. An unchanged digest needs no reread. A newer full read governs the detailed
+   workflow and supersedes stale examples.
+3. **Coordinate only (R2).** Pane 0 dispatches, waits, digests, reads short status
+   (`forge-bridge` output, `git status`, `git log`, callbacks, stage artifacts after their
+   digest) and answers the operator. Project experiments, editing, tests, renders, reviews,
+   investigation, verification, QA and repair go to workers. `proposal` is the sole local
+   project-work exception.
+4. **Auto by default (R3, R4).** Dispatch every unpinned staged or one-off task with
+   `--worker auto`. A one-off is `forge-bridge dispatch --slug <slug> --stage <stage> --worker
+   auto --source-prompt <file under .dev/forge-tmp>`. Name a worker only for an operator choice,
+   an existing assignment (`--assigned-worker`) or a same-worker continuation of that worker's
+   own delivery. New attempts and supersedes stay on auto unless pinned.
+5. **No local fallback.** If no worker is available, wait for capacity or report the blocker.
+   A refused local QA render or log means dispatch to a worker or wait; never retry locally.
+6. **Hygiene levers are the operator's (R6).** Never set `FORGE_WORKER_HYGIENE_DEGRADED_CODEX`
+   or `FORGE_WORKER_AUTO_RESET_CODEX` yourself, as a prefix, export or retry. Use them only on
+   an explicit operator or rollback instruction for that command, and report reset refusals and
+   unavailable workers as the bridge prints them.
+<!-- forge-legacy-role:end version=1 -->
+
 Load the host adapter explicitly: `references/claude.md` for a qualified
 Claude host, `references/codex.md` for a qualified Codex host. The protected
 candidate entry supplies absolute paths. Reload protocol and adapter after
 compaction, resume, restart and reinvocation; never choose an ambient duplicate.
 Reinvocation means the entry itself is issued again. A new operator request in
 the same live conversation is not one: the protocol and adapter already loaded
-stay in force, so do not read them again.
+stay in force, so do not read them again. A legacy direct-input session still
+applies the digest check in operative rule 2. Qualified sessions use the
+protected entry's canonical protocol and adapter and follow the explicit release
+rollover notice.
 Native child syntax belongs to that adapter, while pipeline rules below are
 shared. `claude` remains the pane-0 compatibility alias, not provider evidence.
 
-Dispatch staged work with `--worker auto`. The bridge records the decision and prints
+Dispatch staged and one-off work with `--worker auto`. The bridge records the decision and prints
 `SELECTED worker=… decision=…` on stderr. Use the selected worker and actual stage
 printed by dispatch for wait and digest. `forge route --decide` is a read-only
-preview. Use an explicit worker only for an operator request or an existing assignment.
-Read `references/workflow-routes.md` for preserved local exceptions.
+preview. Use an explicit worker only for an operator request, an existing assignment or a
+same-worker continuation. Read `references/workflow-routes.md` for stage/provider invocation
+and digest guidance under this proposal-only policy; its local QA examples (and those in
+`references/claude.md` and `references/codex.md`) are superseded by the operative role above.
 
 ## Your Role
 
@@ -60,7 +101,7 @@ the answer is always no: dispatch to the claude-opus worker (pane 1) or the code
 the codex-b worker (pane 4) (throughput) instead.**
 
 The bridge selects within the stage's tier and applies hard capability and independence rules.
-`proposal` and the gated build QA fallback are the local exceptions.
+`proposal` is the sole local exception.
 
 The user talks to you in plain English. You decide what to do, who does
 it, and manage the whole flow. The user never types bridge commands.
@@ -299,10 +340,9 @@ claude-opus worker (pane 1) or the codex-a worker (pane 3) — via
 ```
 
 The orchestrator (pane 0) executes NO fix stage: not `fix-reproduce`, not
-`fix-investigate`, not `fix-plan`, not `fix-code`, not `fix-qa`. The two
-orchestrator-local exceptions in this document — `proposal`, and the gated
-build `qa`/`qa-retry` fallback (Hard Rule 22) — are **build**-pipeline
-exceptions and do NOT extend to any fix stage. The adversarial fix skills
+`fix-investigate`, not `fix-plan`, not `fix-code`, not `fix-qa`. The one
+orchestrator-local exception in this document — `proposal` (Hard Rule 22) — is a
+**build**-pipeline exception and does NOT extend to any fix stage. The adversarial fix skills
 (`adversarial-investigate`, `adversarial-fix-plan`, `adversarial-fix-qa`) spawn
 their Agent Teams teammates **inside the worker pane they are dispatched to**,
 exactly as they would in this pane; needing Agent Teams is not a reason to run
@@ -596,12 +636,12 @@ The user might say any of these:
 | "Have codex review commit abc123"              | Ad-hoc dispatch to codex-a                      |
 | "Send the implementation to codex-b"           | Push back — `implementation` is HIGH-tier (Hard Rule 22); the bridge rejects codex-b. Offer codex-a (default) or claude-opus (fallback) |
 | "What's codex doing?"                          | Read codex-a pane, summarize                    |
-| "Fix the test failure and tell codex to continue" | Fix locally, then send codex a continue message. **Local only for an unblocking repair outside any pipeline stage** — never for a named build or fix stage, and never for work that belongs to a fix pipeline (see Fix Pipeline Mode) |
+| "Fix the test failure and tell codex to continue" | Dispatch the repair to a worker as a one-off (`--worker auto`, source prompt; see "One-off work"), then continue codex through its own BLOCKED/continuation flow. Pane 0 never edits or tests project code. Work that belongs to a fix pipeline stays a fix pipeline (see Fix Pipeline Mode) |
 | "Run QA on this"                               | Dispatch QA stage per routing                   |
 | "Check on the pipeline"                        | Run `context`, read panes, report status         |
 | "Where did we leave off?"                      | Run `context` — shows pipeline state + next step |
 | "Ask codex-b to check test coverage"           | Ad-hoc dispatch to codex-b                      |
-| "Review this yourself"                         | Run locally, still log it. **Ad-hoc review only** — a named pipeline stage (`review`, `impl-review`, `fix-plan-review`) is always dispatched |
+| "Review this yourself"                         | Dispatch the review as a one-off (`--worker auto`, source prompt) and digest the result. Pane 0 does not run reviews; a named pipeline stage (`review`, `impl-review`, `fix-plan-review`) is dispatched as that stage |
 
 When the request is ambiguous, ask. Don't guess.
 
@@ -895,8 +935,36 @@ a given stage, edit the template — do NOT compose ad-hoc prompts via
 `forge-bridge send` for pipeline stages. `dispatch` ensures consistent
 preamble, git ident, and callback contract.
 
-For one-off ad-hoc work (not a pipeline stage), use the low-level `send` +
-`log` + `log-response` interface directly — see Hard Rule 1.
+### One-off work
+
+One-off ad hoc work (not a pipeline stage) is dispatched like a stage, with `--worker auto`
+and a source prompt. After the initiative plan step it needs (Hard Rule 25), write the prompt
+to a file under the current root's `.dev/forge-tmp/`. Name the original stage and slug in it,
+the expected output, and the callback the worker runs when done, for example:
+
+```bash
+~/bin/forge-bridge callback --slug sample-task --stage avatar-lock-ltx23 --status DONE --message "verified the output"
+```
+
+A worker whose own `TMUX_PANE` resolves can omit `--worker`. When pane identity is absent or
+stale, the worker adds `--worker <canonical worker>` (from the bridge's worker-specific
+instruction filename) and `--delivery-id <ID>` (from the `[delivery_id:ID]` marker in the same
+incoming pointer). The bridge writes the `FORGE_DONE` marker itself. Then:
+
+```bash
+~/bin/forge-bridge dispatch --slug sample-task --stage avatar-lock-ltx23 --worker auto \
+  --source-prompt .dev/forge-tmp/sample-task-avatar-lock-ltx23.txt   # prints SELECTED worker=…
+~/bin/forge-bridge wait --slug sample-task --stage avatar-lock-ltx23 --worker "$SELECTED_WORKER"
+```
+
+Hard Rule 17 still applies. For a callback-only small task, send the bounded structured wait
+output to a native digest without reading project files or supplying a custom-stage template.
+For an artifact-producing task, run the digest before any raw artifact read, using an existing
+applicable template or an explicit native digest prompt that names the known artifact
+(`wait --digest-template` is optional). Use a named worker only for an operator choice, a pin
+or a same-delivery continuation; ordinary new attempts and supersedes stay on auto. If
+resolving a BLOCKED item needs project execution, dispatch the repair where the guard permits,
+then use the same-worker continuation, supersede or park flow below.
 
 ---
 
@@ -906,7 +974,8 @@ Every worker `STATUS: BLOCKED` (operator asks excepted — see below) MUST end i
 exactly ONE terminal action. The bridge ENFORCES this: it refuses new dispatches
 AND worker sends while an unresolved BLOCKED item exists for this session.
 
-1. **Fix + continue (same item).** Resolve, then continue the SAME task:
+1. **Fix + continue (same item).** Resolve (dispatch any project repair to a worker; pane 0
+   does not edit or test project code), then continue the SAME task:
    ```bash
    ~/bin/forge-bridge send --force {worker} "Fixed X. Continue."
    ~/bin/forge-bridge callback-consume --slug {slug} --stage {stage} --status BLOCKED
@@ -1090,10 +1159,10 @@ the logged successor and consume its digest. The bridge owns reset at its usual 
 **qa** — eligible throughput worker; claude-sonnet under contain
 - Template: `~/.config/forge/prompts/qa.txt` (skill: `adversarial-qa`; includes the UNCHANGED-FLOW REGRESSION SWEEP partial that workers MUST exercise).
 - Output: `.dev/qa/{slug}/issues.md` and `.dev/qa/{slug}/manifest.yaml`
-- **🔒 Infra stage — wrap in the infra lock (Hard Rule 23).** Path A = Shape A,
-  Path B = Shape B. The installed `adversarial-qa` SKILL does restart-on-entry
+- **🔒 Infra stage — wrap in the infra lock (Hard Rule 23).** Worker dispatch uses
+  Shape A. The installed `adversarial-qa` SKILL does restart-on-entry
   (brings up THIS worktree's services before testing) under the held lock.
-- **Path A: worker dispatch (preferred)** — use bridge selection and Shape A.
+- **Worker dispatch** — use bridge selection and Shape A.
   Substitute the reported selected/requested workers and reason, not a guessed default:
   ```bash
   ~/bin/forge-bridge infra-lock acquire --slug {slug} --stage qa
@@ -1102,21 +1171,10 @@ the logged successor and consume its digest. The bridge owns reset at its usual 
   ~/bin/forge-bridge wait --slug {slug} --stage qa --worker {selected_worker} --digest-template qa
   # on DONE/ERROR: ~/bin/forge-bridge infra-lock release --slug {slug} --stage qa
   ```
-- **Path B: local fallback (qa local fallback)** — use the qualified provider's
-  native local-QA adapter in the orchestrator (pane 0) only when codex-b is unavailable,
-  no eligible throughput worker is available, and native live-QA children are supported
-  (Hard Rule 22 second orchestrator-pane exception). Use **Shape B** — acquire, `log` (open
-  pending), restart-on-entry, run inline, `log-response` (close on EVERY exit),
-  **release**, then digest:
-  ```bash
-  ~/bin/forge-bridge infra-lock acquire --slug {slug} --stage qa
-  ~/bin/forge-bridge log --slug {slug} --stage qa --from claude --to claude --prompt "local qa (codex-b unavailable)"
-  # Read LOCAL_PROMPT from local-render --stage qa --provider {host_provider}.
-  # Execute the native local-QA adapter (lock HELD).
-  ~/bin/forge-bridge log-response --slug {slug} --to claude --stage qa --response "FORGE_DONE: qa — issues.md"   # or FORGE_ERROR on failure
-  ~/bin/forge-bridge infra-lock release --slug {slug} --stage qa
-  ~/bin/forge-bridge digest --slug {slug} --stage qa --template qa
-  ```
+- **No eligible throughput worker:** local build QA is retired. `dispatch` reports a
+  worker wait (exit 3, reason `no-eligible-throughput-worker`); release the lock, then wait
+  for capacity or report the blocker. `local-render --stage qa` and a new `log --to claude
+  --stage qa` are refused (`LOCAL_QA_RETIRED`); never retry QA in pane 0.
 - Severity routing on digest:
   - `critical` / `major` → enter the QA Fix Loop (must be resolved)
   - `minor` → enter the QA Fix Loop; individual minor items may be skipped only with a one-line rationale captured via `forge-bridge add-note`
@@ -1225,8 +1283,8 @@ When the `qa` digest reports findings of severity `minor` or above:
    Then spawn the digest agent against the returned `DIGEST_PROMPT` path.
 3. **Re-run QA once** as stage `qa-retry` — **🔒 wrap in the infra lock (Hard
    Rule 23)**, same shape as `qa`: Shape A for the selected eligible throughput
-   worker (claude-sonnet under contain), Shape B only when all local-QA
-   prerequisites hold. `qa-retry` also does restart-on-entry (installed adversarial-qa).
+   worker (claude-sonnet under contain); with no eligible worker, wait or report the
+   blocker. `qa-retry` also does restart-on-entry (installed adversarial-qa).
 4. **If qa-retry digest is clean** → advance to verify.
 5. **If qa-retry still has findings** → escalate to user with the remaining
    findings. Do not loop a third time.
@@ -1433,7 +1491,7 @@ Background agent failures follow this protocol:
 2. **Always include callback instructions** in every task sent to a worker.
 3. **The user never types bridge commands.** You handle everything.
 4. **The pipeline log is the source of truth.** Read it to know what happened.
-5. **Local work gets logged AND closed too.** Every stage has a log entry, even if you did it yourself — and every local `to: claude` stage gets its response logged the moment it completes (`log-response --to claude --stage {stage}`). The `dispatch` guard refuses the next stage until the prior entry is closed.
+5. **Local work gets logged AND closed too.** Every stage has a log entry, including the one local stage (`proposal`) — and every local `to: claude` stage gets its response logged the moment it completes (`log-response --to claude --stage {stage}`). The `dispatch` guard refuses the next stage until the prior entry is closed.
 6. **One task at a time per worker.** Wait for FORGE_DONE before sending the next.
 7. **When in doubt, ask the user.** Don't guess at ambiguous requests.
    **Exception:** in pipeline mode, the bias is to advance — only stop
@@ -1596,12 +1654,9 @@ Background agent failures follow this protocol:
       rendered with `local-render`, never worker dispatch. Native teams can run in
       pane 0. Agent Teams runs in a worker pane too, and every Agent-Teams
       fix stage is dispatched to one (see Fix Pipeline Mode); this carve-out
-      covers `proposal` and the gated build `qa`/`qa-retry` fallback below,
-      and nothing else. It is the **primary** stage
+      covers `proposal` and nothing else. It is the **only** stage
       that executes locally in the orchestrator (pane 0), and it is NOT dispatchable (the
-      bridge refuses `dispatch --stage proposal`). It is no longer the
-      *only* orchestrator-local execution — the gated `qa`/`qa-retry` fallback
-      below is the second (D2).
+      bridge refuses `dispatch --stage proposal`).
     - **Dispatched HIGH-tier stages — `review`, `incorporate`,
       `implementation`, `impl-review`, `verify`** — run ONLY on Codex A
       (the codex-a worker (pane 3)) or the claude-opus worker (pane 1). They NEVER run in the orchestrator pane, and NEVER fall
@@ -1610,23 +1665,13 @@ Background agent failures follow this protocol:
     - **THROUGHPUT-tier stages — `coding`, `qa`, `qa-fix`, `qa-retry`** —
       run on Sonnet (the claude-sonnet worker (pane 2)) or Codex B (the codex-b worker (pane 4)). (`qa` is medium-
       reasoning but throughput-routed by design — there is no third tier.)
-    - **Local `qa`/`qa-retry` fallback — second orchestrator-pane exception (D2).**
-      When **codex-b is unavailable**, `qa`/`qa-retry` may run inline in
-      the orchestrator (pane 0) via its native local-QA adapter. This is a gated **build**-`qa`
-      fallback only; it does not generalize to `fix-qa` or any other fix stage,
-      which are always dispatched (see Fix Pipeline Mode).
-      This orchestrator-pane exception is gated on **all four** conditions:
-      `(codex-b unavailable) AND (no eligible throughput worker available) AND
-      (native isolated live-QA children supported) AND (the infra lock is HELD
-      for this slug/stage)`. Missing child capability blocks local fallback;
-      it does not permit sequential parent QA or local fix execution.
-      It is the **qa local fallback** (Hard Rule 23, Shape B). claude-sonnet
-      (the claude-sonnet worker (pane 2)) dispatch is still preferred over orchestrator-local when sonnet is
-      free; orchestrator-local is the last resort when no throughput pane is
-      available. The infra lock MUST be held around the inline run (Shape B).
-    - **All other stage work is forbidden in the orchestrator (pane 0)**, with exactly two
-      named exceptions: `proposal`, and the gated local `qa`/`qa-retry`
-      fallback above (Hard Rule 23 Shape B). The orchestrator (pane 0) otherwise only
+    - **Local build QA is retired.** `qa`/`qa-retry` always go to a throughput worker.
+      With no eligible worker the route and dispatch report a worker wait; wait for
+      capacity or report the blocker. The bridge refuses a new local QA render or a new
+      `--to claude` QA row in every asset mode. Existing local QA rows still close through
+      `log-response` and release their lock.
+    - **All other stage work is forbidden in the orchestrator (pane 0)**, with exactly one
+      named exception: `proposal`. The orchestrator (pane 0) otherwise only
       dispatches and consumes digests; it does not execute stages.
 
     The protected-package dispatch preflight also enforces the verify
@@ -1698,7 +1743,7 @@ Background agent failures follow this protocol:
     `stage_capabilities` entry and is not dispatchable.
 
     **Terminality rule (the core discipline).** Acquire the lock **before**
-    `dispatch` (or before an inline Shape B run). **Release only when the stage
+    `dispatch`. **Release only when the stage
     reaches terminal completion** — `wait` returns `STATUS=DONE` or
     `STATUS=ERROR`. **HOLD** the lock through every non-terminal `wait` outcome —
     `PROMPTING`, `STALLED`, `TIMEOUT`, `DEAD`, `BLOCKED` — because none of them
@@ -1745,26 +1790,16 @@ Background agent failures follow this protocol:
     - repair abandoned → `release --force` **only after** confirming no child
       service/test process from the dead stage is still bound to the shared ports.
 
-    ### Shape B — local fallback infra stage (`qa` Path B / `qa-retry` inline)
+    ### Shape B — retired (no new local QA)
 
-    When all four local-QA prerequisites in Rule 22 hold and `qa`/`qa-retry` runs **inline in the orchestrator (pane 0)**
-    (Agent Teams), there is no `dispatch`/`wait` to key off — so the lock brackets
-    the inline run, and per Rule 5 the local stage must also be logged AND closed:
+    Local build QA is retired, so no new inline `qa`/`qa-retry` run starts in pane 0 and
+    the bridge refuses a new `--to claude` QA row or local QA render. An EXISTING local QA
+    row from before this release still closes the usual way, on every exit:
 
     ```bash
-    ~/bin/forge-bridge infra-lock acquire --slug {slug} --stage {stage}
-    ~/bin/forge-bridge log --slug {slug} --stage {stage} --from claude --to claude --prompt "<local qa run>"   # open the pending (Rule 5)
-    # restart-on-entry (qa/qa-retry): bring up THIS worktree's services before testing (installed adversarial-qa SKILL) — under the held lock
-    # run adversarial-qa inline (the orchestrator, pane 0)                                                                        # lock HELD
-    #   success  -> ~/bin/forge-bridge log-response --slug {slug} --to claude --stage {stage} --response "FORGE_DONE: {stage} — <artifact>"
-    #   FAIL/ABORT -> ~/bin/forge-bridge log-response --slug {slug} --to claude --stage {stage} --response "FORGE_ERROR: {stage} — <reason>"   # close anyway (R3-6)
-    ~/bin/forge-bridge infra-lock release --slug {slug} --stage {stage}   # release as soon as artifacts written + pending CLOSED (failure path: only after confirming no unsafe service proc)
-    ~/bin/forge-bridge digest --slug {slug} --stage {stage} --template {stage}   # AFTER release; preserve qa-retry's resolution contract
+    ~/bin/forge-bridge log-response --slug {slug} --to claude --stage {stage} --response "FORGE_ERROR: {stage} — <reason>"   # or FORGE_DONE with its artifact
+    ~/bin/forge-bridge infra-lock release --slug {slug} --stage {stage}
     ```
-
-    Close the local pending on **every** exit (success or failure): an inline QA
-    that errors before the close leaks **both** the lock and an open pending (the
-    next `dispatch` is then refused). Release **before** the digest.
 
     ### Lock is intentionally held while non-terminal
 

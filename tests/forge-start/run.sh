@@ -17,6 +17,15 @@ RSESS="fstrap-$$"; ROLESESS="fsrole-$$"; SSTAMP="fsstamp-$$"; PRELSESS="fsprel-$
 SIZESOCK="fssize-$$"
 trap 'tmux kill-session -t "$RSESS" 2>/dev/null; tmux kill-session -t "$ROLESESS" 2>/dev/null; tmux kill-session -t "$SSTAMP" 2>/dev/null; tmux kill-session -t "$PRELSESS" 2>/dev/null; tmux -L "$SIZESOCK" kill-server 2>/dev/null; rm -rf "$WORK"' EXIT
 PASS=0; FAIL=0
+# orchestrator-delegation F1: every legacy start/populate preflights the caller's installed
+# canonical workflow for the versioned role block. Seed a fixed fixture copy into each test home.
+seed_legacy_skill(){
+  mkdir -p "$1/.claude/skills/forge-orchestrator"
+  printf '%s\n' '# Forge Orchestrator (fixture)' '<!-- forge-legacy-role:begin version=1 -->' \
+    '## Operative role (forge-legacy-role/1)' 'Coordinate only; dispatch work to workers.' \
+    '<!-- forge-legacy-role:end version=1 -->' > "$1/.claude/skills/forge-orchestrator/SKILL.md"
+}
+seed_legacy_skill "$WORK/h"; seed_legacy_skill "$WORK/claude home"
 ok(){ PASS=$((PASS+1)); printf '  ok: %s\n' "$1"; }
 bad(){ FAIL=$((FAIL+1)); printf '  FAIL: %s\n' "$1"; }
 
@@ -86,7 +95,7 @@ TMLOG="$WORK/plain.log"; : > "$TMLOG"
 : > "$RALOG"
 ( cd "$D" && TMLOG="$TMLOG" PATH="$SHIM:$PATH" FORGE_BRIDGE_BIN="$FB" FORGE_BIN="$RA" HOME="$WORK/h" bash "$START" --here >/dev/null 2>&1 )
 prc=$?
-sed "s|$D|__DIR__|g" "$TMLOG" > "$WORK/plain.norm"
+sed -e "s|$D|__DIR__|g" -e "s|$ROOT|__TOOLKIT__|g" -e "s|$WORK|__WORK__|g" "$TMLOG" > "$WORK/plain.norm"
 if diff -q "$GOLD" "$WORK/plain.norm" >/dev/null 2>&1; then
   ok "T-START-HERE-GOLDEN: --here matches the post-hoist compatibility golden"
 else
@@ -125,7 +134,7 @@ STARTSRC="$WORK/start-source"; WTD="$WORK/fixed-worktree"; mkdir -p "$STARTSRC/.
 FORGECALLS="$WORK/forge.calls"; : > "$FORGECALLS"; WF="$WORK/fake-forge"; printf '#!/bin/bash\necho "$*" >> "%s"\necho "%s"\n' "$FORGECALLS" "$WTD" > "$WF"; chmod +x "$WF"
 TMLOG="$WORK/wt.log"; : > "$TMLOG"; : > "$DOCTORCALLS"
 ( cd "$STARTSRC" && TMLOG="$TMLOG" PATH="$SHIM:$PATH" FORGE_BIN="$WF" FORGE_BRIDGE_BIN="$FB" HOME="$WORK/h" bash "$START" worktree >/dev/null 2>&1 ); rc=$?
-sed "s|$WTD|__WT__|g" "$TMLOG" > "$WORK/wt.norm"
+sed -e "s|$WTD|__WT__|g" -e "s|$ROOT|__TOOLKIT__|g" -e "s|$WORK|__WORK__|g" "$TMLOG" > "$WORK/wt.norm"
 [ "$rc" = 0 ] && diff -q "$ROOT/tests/forge-start/golden-worktree.log" "$WORK/wt.norm" >/dev/null \
   && ok "T-START-WT-GOLDEN: all cwd/root args use provisioned path" || bad "worktree golden drift"
 grep -qF "worktree ensure --session worktree --from $STARTSRC --print-path" "$FORGECALLS" && ! grep -qF "$STARTSRC" "$TMLOG" && grep -qF -- "--root $WTD" "$BRKLOG" && ! grep -qF "$STARTSRC" "$BRKLOG" \
@@ -243,7 +252,7 @@ echo "── T-START-POP-ROLES: per-pane FORGE_ROLE stamps in populate launch st
 TMLOG="$WORK/roles.log"; : > "$TMLOG"
 out=$( TMLOG="$TMLOG" PATH="$SHIM:$PATH" FAKE_HAS_RC=0 FAKE_PANES=1 FAKE_DISP="$POPROOT" FORGE_BRIDGE_BIN="$FB" HOME="$WORK/h" bash "$START" --populate-existing psess 2>&1 ); rc=$?
 [ "$rc" -eq 0 ] && ok "healthy populate exits 0" || bad "populate (rc=$rc): $out"
-grep 'send-keys -t psess:.0' "$TMLOG" | grep -q 'FORGE_ROLE=orchestrator claude' && ok "pane 0 stamped orchestrator" || bad "pane 0 stamp missing"
+grep 'send-keys -t psess:.0' "$TMLOG" | grep -q "FORGE_ROLE=orchestrator '$ROOT/bin/forge' __legacy-pane0 --skill " && ok "pane 0 stamped orchestrator" || bad "pane 0 stamp missing"
 grep 'send-keys -t psess:.1' "$TMLOG" | grep -q 'FORGE_ROLE=worker claude' && ok "pane 1 stamped worker" || bad "pane 1 stamp missing"
 grep 'send-keys -t psess:.2' "$TMLOG" | grep -q 'FORGE_ROLE=worker claude' && ok "pane 2 stamped worker" || bad "pane 2 stamp missing"
 grep 'send-keys -t psess:.3\|send-keys -t psess:.4' "$TMLOG" | grep -q 'FORGE_ROLE' && bad "codex panes stamped (should not be)" || ok "codex panes 3/4 unstamped"
@@ -280,7 +289,8 @@ for mode in plain stamped unstamped; do
     FORGE_BIN="$RA" FORGE_BRIDGE_BIN="$FB" FORGE_CODEX_DOCTOR_BIN="$C_DOCTOR" \
     FAKE_ENV_STAMP="$stamp" FAKE_HAS_RC="$has" FAKE_PANES="$pcount" FAKE_DISP="$POPROOT" bash "$START" "$@" 2>&1)
   rc=$?
-  sed -e "s|$POPROOT|__DIR__|g" -e "s|'$C_HOME/.config/forge/claude-pane-settings.json'|__SETTINGS__|g" "$TMLOG" > "$TMLOG.norm"
+  sed -e "s|$POPROOT|__DIR__|g" -e "s|'$C_HOME/.config/forge/claude-pane-settings.json'|__SETTINGS__|g" \
+      -e "s|'$C_HOME/.claude/skills/forge-orchestrator/SKILL.md'|__SKILL__|g" -e "s|$ROOT|__TOOLKIT__|g" "$TMLOG" > "$TMLOG.norm"
   { [ "$rc" = 0 ] && diff -u "$ROOT/tests/forge-start/golden-claude-$mode.log" "$TMLOG.norm" \
       && [ "$(grep -c 'not in this session' <<<"$out")" = 2 ] && [ ! -e "$WORK/claude-only-doctor.log" ]; } \
     && ok "T-START-CLAUDE-ONLY $mode stamps and launches correctly" || bad "T-START-CLAUDE-ONLY $mode rc=$rc out=$out"
@@ -345,7 +355,7 @@ if command -v tmux >/dev/null 2>&1; then
   # A private tmux server (-L, no config) so the operator's sessions and tmux.conf are never
   # touched and default-size is tmux's own 80x24 — the size a headless start used to get.
   # Pane shells get a stub HOME/ZDOTDIR whose rc pins PATH to stub claude/codex/forge.
-  _realtmux="$(command -v tmux)"; ZS="$WORK/sizeshim"; ZB="$WORK/sizebin"; ZH="$WORK/sizehome"; mkdir -p "$ZS" "$ZB" "$ZH"
+  _realtmux="$(command -v tmux)"; ZS="$WORK/sizeshim"; ZB="$WORK/sizebin"; ZH="$WORK/sizehome"; mkdir -p "$ZS" "$ZB" "$ZH"; seed_legacy_skill "$ZH"
   printf '#!/bin/bash\nexec "%s" -L "%s" -f /dev/null "$@"\n' "$_realtmux" "$SIZESOCK" > "$ZS/tmux"
   for c in claude codex forge; do printf '#!/bin/bash\nexec sleep 60\n' > "$ZB/$c"; done
   chmod +x "$ZS/tmux" "$ZB/claude" "$ZB/codex" "$ZB/forge"
@@ -452,7 +462,7 @@ SH
   printf 'export PATH="%s:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"\n' "$WORK/rolebin" > "$FH2/.zprofile"
   cp "$FH2/.zprofile" "$FH2/.zshrc"
   ( cd "$DR" && tmux new-session -d -s "$ROLESESS" -c "$DR" -e "HOME=$FH2" -e "PATH=$WORK/rolebin:$PATH" -e "TMUX_SESSION=$ROLESESS" "${FORGE_PARENT_ENV[@]}" )
-  ( cd "$DR" && FORGE_BRIDGE_BIN="$FB" FORGE_BIN="$ROOT/bin/forge" bash "$START" --populate-existing "$ROLESESS" >/dev/null 2>&1 ) || true
+  ( cd "$DR" && HOME="$WORK/h" FORGE_BRIDGE_BIN="$FB" FORGE_BIN="$ROOT/bin/forge" bash "$START" --populate-existing "$ROLESESS" >/dev/null 2>&1 ) || true
   for _i in $(seq 1 15); do
     [ -f "$WORK/roles/0" ] && [ -f "$WORK/roles/1" ] && [ -f "$WORK/roles/2" ] && break
     sleep 1
@@ -482,7 +492,7 @@ SH
   echo "── T-START-POP-RELAUNCH-LIVE: unstamped populate stamps + relaunches pane 0 ──"
   DP="$WORK/liverelaunch"; mkdir -p "$DP/.dev"; git -C "$DP" init -q
   ( cd "$DP" && tmux new-session -d -s "$PRELSESS" -c "$DP" -e "HOME=$FH2" -e "PATH=$WORK/rolebin:$PATH" "${FORGE_PARENT_ENV[@]}" )
-  ( cd "$DP" && FORGE_BRIDGE_BIN="$FB" FORGE_BIN="$ROOT/bin/forge" bash "$START" --populate-existing "$PRELSESS" >/dev/null 2>&1 ) || true
+  ( cd "$DP" && HOME="$WORK/h" FORGE_BRIDGE_BIN="$FB" FORGE_BIN="$ROOT/bin/forge" bash "$START" --populate-existing "$PRELSESS" >/dev/null 2>&1 ) || true
   _stamp_live="$(tmux show-environment -t "$PRELSESS" TMUX_SESSION 2>/dev/null | sed -n 's/^TMUX_SESSION=//p')"
   [ "$_stamp_live" = "$PRELSESS" ] && ok "unstamped populate installed the session env stamp" || bad "populate stamp missing: '$_stamp_live'"
   tmux has-session -t "$PRELSESS" 2>/dev/null && ok "session survived the pane-0 relaunch" || bad "session died during relaunch"
@@ -633,7 +643,7 @@ out=$( cd "$UPD" && TMLOG="$TMLOG" PATH="$SHIM:$PATH" FORGE_CODEX_DOCTOR_BIN="$U
   && printf '%s\n' "$out" | grep -q 'outside every forge pane: brew upgrade --cask codex$' \
   && ok 'T-START-UPDATE-NOTICE plain mode prints exactly one NOTICE with the version and the command' \
   || bad "T-START-UPDATE-NOTICE rc=$rc out=$out"
-sed "s|$UPD|__DIR__|g" "$TMLOG" > "$WORK/upd.norm"
+sed -e "s|$UPD|__DIR__|g" -e "s|$ROOT|__TOOLKIT__|g" -e "s|$WORK|__WORK__|g" "$TMLOG" > "$WORK/upd.norm"
 diff -q "$GOLD" "$WORK/upd.norm" >/dev/null \
   && ok 'T-START-UPDATE-NOTICE launch strings stay byte-identical to the golden (ruling 8)' \
   || bad "T-START-UPDATE-NOTICE golden drift: $(diff "$GOLD" "$WORK/upd.norm" | head -5)"
@@ -648,7 +658,7 @@ rm -rf "$UPD"
 echo "── T-START-REGISTER: plain starts register the project's hooks before any pane (new-project-hook-registration DC1) ──"
 # REAL: a never-registered scratch repo (no .claude/, no .codex/) started through the real
 # bin/forge must come up with forge-cc-hook in both hook files. This is the bug trigger.
-REGH="$WORK/reg-home"; mkdir -p "$REGH"
+REGH="$WORK/reg-home"; mkdir -p "$REGH"; seed_legacy_skill "$REGH"
 REGUSERSITE="$(python3 -c 'import site; print(site.getusersitepackages())')"
 REGD="$(mktemp -d "${TMPDIR:-/tmp}/fsreg.XXXXXX")"; REGD="$(cd "$REGD" && pwd -P)"; git -C "$REGD" init -q
 TMLOG="$WORK/reg-real.log"; : > "$TMLOG"

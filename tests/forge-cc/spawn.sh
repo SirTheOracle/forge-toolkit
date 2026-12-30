@@ -472,9 +472,15 @@ out=$(FORGE_DETACHED_ROWS=45 rspawn sizedry --root "$R" --dry-run 2>&1); rc=$?
 echo "── pane-relaunch: launch table == forge-start's launch lines, populate and plain forms (T-RELAUNCH-TABLE, step 16) ──"
 new_repo relroot
 printf 'relsess\t%s\n' "$R" > "$WORK/rel.tsv"
-python3 - "$ROOT/bin/forge-start" "$R" relsess > "$WORK/rel.expected" <<'PY'
+# orchestrator-delegation F1: pane 0 is the launcher-owned legacy role line, an independently
+# frozen literal (never derived from the formatter or forge-start's source).
+mkdir -p "$FHOME/.claude/skills/forge-orchestrator"
+printf '%s\n' '# fixture' '<!-- forge-legacy-role:begin version=1 -->' 'Coordinate only.' \
+  '<!-- forge-legacy-role:end version=1 -->' > "$FHOME/.claude/skills/forge-orchestrator/SKILL.md"
+python3 - "$ROOT/bin/forge-start" "$R" relsess "$ROOT" "$FHOME" > "$WORK/rel.expected" <<'PY'
 import re, sys
-src = open(sys.argv[1]).read(); root, sess = sys.argv[2], sys.argv[3]
+src = open(sys.argv[1]).read(); root, sess, toolkit, home = sys.argv[2:6]
+pane0 = "'" + toolkit + "/bin/forge' __legacy-pane0 --skill '" + home + "/.claude/skills/forge-orchestrator/SKILL.md'"
 assert '_RP0="FORGE_ROLE=orchestrator "; _RP1="FORGE_ROLE=worker "; _RP2="FORGE_ROLE=worker "' in src
 assert '_RP0=""; _RP1=""; _RP2=""' in src
 forms = {"populate": {"${_RP0}": "FORGE_ROLE=orchestrator ", "${_RP1}": "FORGE_ROLE=worker ", "${_RP2}": "FORGE_ROLE=worker "},
@@ -486,6 +492,9 @@ for form, roles in forms.items():
     for i, body in lines:
         for k, v in roles.items():
             body = body.replace(k, v)
+        if i == "0":
+            assert body == "$_pane0_line", body
+            body = ("FORGE_ROLE=orchestrator " if form == "populate" else "") + pane0
         print(form, i, body.replace("$PHYSICAL_ROOT", root).replace("$SESSION", sess).replace("${_settings}", ""))
 PY
 : > "$WORK/rel.actual"
@@ -499,6 +508,62 @@ done
 cmp -s "$WORK/rel.expected" "$WORK/rel.actual" \
   && ok "T-RELAUNCH-TABLE the relaunch table equals bin/forge-start's five launch lines (populate form for a spawn session, plain form otherwise)" \
   || bad "T-RELAUNCH-TABLE drift: $(diff "$WORK/rel.expected" "$WORK/rel.actual" | head -6)"
+
+echo "── legacy pane-0 launcher: exact Claude argv from the versioned block (T-RELAUNCH-TABLE argv, F1/F2) ──"
+LH="$WORK/legacy home's dir"; LB="$WORK/legacy bin"; mkdir -p "$LH/.claude/skills/forge-orchestrator" "$LH/.config/forge" "$LB"
+LSK="$LH/.claude/skills/forge-orchestrator/SKILL.md"; LST="$LH/.config/forge/claude-pane-settings.json"
+printf '%s\n' '# Forge Orchestrator' '<!-- forge-legacy-role:begin version=1 -->' 'Line one of the role.' "Line two's text." \
+  '<!-- forge-legacy-role:end version=1 -->' 'Rest of the workflow.' > "$LSK"
+printf '{}\n' > "$LST"
+cat > "$LB/claude" <<'SH'
+#!/usr/bin/env python3
+import json, os, sys
+json.dump({"argv": sys.argv[1:], "role": os.environ.get("FORGE_ROLE", "")}, open(os.environ["LEGACY_ARGV"], "w"))
+SH
+chmod +x "$LB/claude"
+# Frozen expectations: the digest of the fixture bytes above and the literal system append.
+LDG=bec58d6d4f9c6d8fde4dbe8ef93813ff50a5bd89ab3e6b0dc16785041e08fa20
+[ "$(shasum -a 256 "$LSK" | cut -d' ' -f1)" = "$LDG" ] && ok "T-RELAUNCH-TABLE fixture bytes match the frozen digest" || bad "T-RELAUNCH-TABLE fixture digest drifted"
+LAPPEND="$(printf 'Line one of the role.\nLine two'"'"'s text.\n\nLaunch snapshot: canonical workflow %s sha256 %s (forge-legacy-role/1). This digest identifies what the launcher supplied; it is not a full read of the workflow.' "$LSK" "$LDG")"
+for withset in yes no; do
+  [ "$withset" = no ] && mv "$LST" "$LST.off"
+  for pop in 1 0; do
+    line="$(HOME="$LH" "$FORGE" __legacy-pane0-line --populate "$pop" --operation start)"; rc=$?
+    exp="'$ROOT/bin/forge' __legacy-pane0 --skill '${LSK//\'/\'\\\'\'}'"
+    [ "$withset" = yes ] && exp="$exp --settings '${LST//\'/\'\\\'\'}'"
+    [ "$pop" = 1 ] && exp="FORGE_ROLE=orchestrator $exp"
+    [ "$rc" = 0 ] && [ "$line" = "$exp" ] && ok "T-RELAUNCH-TABLE legacy line settings=$withset populate=$pop is the frozen literal" \
+      || bad "T-RELAUNCH-TABLE legacy line settings=$withset populate=$pop rc=$rc got=$line want=$exp"
+    env -u FORGE_ROLE LEGACY_ARGV="$WORK/legacy-argv.json" PATH="$LB:$PATH" HOME="$WORK/elsewhere" bash -c "$line"
+    want="$(python3 -c 'import json,sys; a=["--model","claude-opus-5-5"]+(["--settings",sys.argv[1]] if sys.argv[2]=="yes" else [])+["--append-system-prompt",sys.argv[3]]; print(json.dumps({"argv":a,"role":"orchestrator" if sys.argv[4]=="1" else ""}, sort_keys=True))' "$LST" "$withset" "$LAPPEND" "$pop")"
+    got="$(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1])), sort_keys=True))' "$WORK/legacy-argv.json")"
+    [ "$got" = "$want" ] && ok "T-RELAUNCH-TABLE executed line gives one system append, no positional prompt (settings=$withset populate=$pop)" \
+      || bad "T-RELAUNCH-TABLE argv settings=$withset populate=$pop got=$got"
+  done
+  [ "$withset" = no ] && mv "$LST.off" "$LST"
+done
+cp "$LSK" "$WORK/legacy-good.md"
+legacy_bad(){   # <label> <content-writer>
+  "$2" > "$LSK"
+  out="$(HOME="$LH" "$FORGE" __legacy-pane0-line --populate 0 --operation relaunch 2>&1)"; rc=$?
+  { [ "$rc" = 3 ] && echo "$out" | grep -q 'LEGACY_ROLE_UNAVAILABLE: relaunch:' && echo "$out" | grep -qF "$LSK"; } \
+    && ok "T-RELAUNCH-TABLE refuses a $1 block before any launch" || bad "T-RELAUNCH-TABLE $1 rc=$rc out=$out"
+}
+_nobegin(){ printf 'x\n<!-- forge-legacy-role:end version=1 -->\n'; }
+_dup(){ cat "$WORK/legacy-good.md" "$WORK/legacy-good.md"; }
+_ver2(){ printf '<!-- forge-legacy-role:begin version=2 -->\nx\n<!-- forge-legacy-role:end version=2 -->\n'; }
+_empty(){ printf '<!-- forge-legacy-role:begin version=1 -->\n\n<!-- forge-legacy-role:end version=1 -->\n'; }
+_big(){ printf '<!-- forge-legacy-role:begin version=1 -->\n'; head -c 5000 /dev/zero | tr '\0' a; printf '\n<!-- forge-legacy-role:end version=1 -->\n'; }
+_order(){ printf '<!-- forge-legacy-role:end version=1 -->\nx\n<!-- forge-legacy-role:begin version=1 -->\n'; }
+_loose(){ cat "$WORK/legacy-good.md"; printf 'forge-legacy-role: stray\n'; }
+_latin(){ printf '<!-- forge-legacy-role:begin version=1 -->\n\xff\n<!-- forge-legacy-role:end version=1 -->\n'; }
+for c in nobegin dup ver2 empty big order loose latin; do legacy_bad "$c" "_$c"; done
+rm -f "$LSK"
+out="$(HOME="$LH" "$FORGE" __legacy-pane0-line --populate 0 --operation relaunch 2>&1)"; rc=$?
+[ "$rc" = 3 ] && echo "$out" | grep -q 'unreadable' && ok "T-RELAUNCH-TABLE refuses a missing canonical copy" || bad "T-RELAUNCH-TABLE missing rc=$rc out=$out"
+cp "$WORK/legacy-good.md" "$LSK"
+out="$(HOME="$LH" "$FORGE" __legacy-pane0 --skill "$LSK" --validate-only 2>&1)"; rc=$?
+{ [ "$rc" = 0 ] && echo "$out" | grep -qx "sha256=$LDG"; } && ok "T-RELAUNCH-TABLE validate-only reports the snapshot digest" || bad "T-RELAUNCH-TABLE validate rc=$rc out=$out"
 
 echo "── pane-relaunch: refuses work in flight, the qualified route and its own pane; relaunches an idle pane (T-RELAUNCH) ──"
 RBRK="$WORK/fake-broker-paths"; cat > "$RBRK" <<'SH'
@@ -564,6 +629,34 @@ out=$(relaunch --session relsess --pane 3 2>&1); rc=$?
   && grep -q '^pane-state ' "$BRIDGE_LOG" && echo "$out" | grep -q '^PANES-READY @relsess'; } \
   && ok "T-RELAUNCH an idle pane is respawned, its launch line typed, then panes-ready re-checks (closed delivery no longer blocks)" \
   || bad "T-RELAUNCH success rc=$rc out=$out tmux=$(cat "$TMUX_LOG")"
+# T-RELAUNCH-QUALIFIED + missing-block preflight for pane 0: refusal before any respawn/send,
+# with the qualified, self-pane and in-flight refusals ordered above the asset lookup.
+mv "$FHOME/.claude/skills/forge-orchestrator/SKILL.md" "$WORK/fhome-skill.md"
+for prov in codex claude; do
+  rlogs "rel0q-$prov"
+  out=$(FAKE_PROVIDER_0=$prov relaunch --session relsess --pane 0 2>&1); rc=$?
+  { [ "$rc" -ne 0 ] && echo "$out" | grep -q 'REFUSED — relsess is on the qualified orchestrator route' \
+    && ! grep -qE '^(respawn-pane|send-keys)' "$TMUX_LOG"; } \
+    && ok "T-RELAUNCH-QUALIFIED pane 0 with provider=$prov refuses before the asset lookup" || bad "T-RELAUNCH-QUALIFIED $prov rc=$rc out=$out"
+done
+rlogs rel0self
+out=$(TMUX_PANE=%fake-0 relaunch --session relsess --pane 0 2>&1); rc=$?
+{ [ "$rc" -ne 0 ] && echo "$out" | grep -q 'is the pane this command runs in' && ! grep -qE '^(respawn-pane|send-keys)' "$TMUX_LOG"; } \
+  && ok "T-RELAUNCH pane-0 self-pane refusal precedes the asset lookup" || bad "T-RELAUNCH pane-0 self rc=$rc out=$out"
+rlogs rel0busy
+out=$(FAKE_STATE_0=busy relaunch --session relsess --pane 0 2>&1); rc=$?
+{ [ "$rc" -ne 0 ] && echo "$out" | grep -q 'is busy' && ! grep -qE '^(respawn-pane|send-keys)' "$TMUX_LOG"; } \
+  && ok "T-RELAUNCH pane-0 in-flight refusal precedes the asset lookup" || bad "T-RELAUNCH pane-0 busy rc=$rc out=$out"
+rlogs rel0missing
+out=$(relaunch --session relsess --pane 0 2>&1); rc=$?
+{ [ "$rc" -ne 0 ] && echo "$out" | grep -q 'LEGACY_ROLE_UNAVAILABLE: relaunch:' \
+  && ! grep -qE '^(respawn-pane|send-keys)' "$TMUX_LOG" && ! echo "$out" | grep -q '^PANES-READY'; } \
+  && ok "T-RELAUNCH pane 0 without an installed block refuses with zero respawn/send/readiness" || bad "T-RELAUNCH pane-0 missing rc=$rc out=$out"
+mv "$WORK/fhome-skill.md" "$FHOME/.claude/skills/forge-orchestrator/SKILL.md"
+rlogs rel0ok
+out=$(relaunch --session relsess --pane 0 2>&1); rc=$?
+{ [ "$rc" -eq 0 ] && grep -qx "send-keys -t relsess:0.0 '$ROOT/bin/forge' __legacy-pane0 --skill '$FHOME/.claude/skills/forge-orchestrator/SKILL.md' Enter" "$TMUX_LOG"; } \
+  && ok "T-RELAUNCH an idle pane 0 relaunches with the legacy role line" || bad "T-RELAUNCH pane-0 ok rc=$rc out=$out tmux=$(grep send-keys "$TMUX_LOG")"
 rlogs rel-absent
 out=$(FAKE_ROSTER=claude-opus,claude-sonnet FAKE_ABSENT=1 FAKE_CMD_3=bash relaunch --session relsess --pane 3 2>&1); rc=$?
 { [ "$rc" -eq 0 ] && grep -qx 'send-keys -t relsess:0.3 forge seat-absent codex-a Enter' "$TMUX_LOG" \

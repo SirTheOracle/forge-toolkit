@@ -4102,6 +4102,22 @@ cmd_log() {
             ;;
     esac
 
+    # Local build QA is retired (proposal is pane 0's sole local exception). Refuse a NEW
+    # qa/qa-retry row aimed at the pane-0 alias in every asset mode, before any write.
+    # Existing local rows keep their read, log-response and lock-release paths.
+    case "$stage" in
+        qa|qa-retry)
+            if [ "$(canonical_pane_name "$to")" = claude ]; then
+                {
+                    echo "LOCAL_QA_RETIRED: refusing a new local $stage row for pane 0 ('$to')."
+                    echo "  Dispatch it to a worker, or wait for worker capacity:"
+                    echo "    ~/bin/forge-bridge dispatch --slug $slug --stage $stage --worker auto"
+                } >&2
+                return 2
+            fi
+            ;;
+    esac
+
     local ts
     ts=$(timestamp)
     local escaped_prompt
@@ -6382,7 +6398,15 @@ cmd_local_render() {
         esac
     done
     [ -n "$slug" ] || return 2
-    case "$stage" in proposal|qa|qa-retry) ;; *) return 2 ;; esac
+    # proposal is pane 0's sole local project-work exception. Local build QA is retired:
+    # dispatch qa/qa-retry to a worker, or wait for worker capacity.
+    case "$stage" in
+        proposal) ;;
+        qa|qa-retry)
+            echo "LOCAL_QA_RETIRED: local $stage is retired; dispatch it to a worker (forge-bridge dispatch --slug $slug --stage $stage --worker auto) or wait for worker capacity" >&2
+            return 2 ;;
+        *) return 2 ;;
+    esac
     case "$provider" in claude|codex) ;; *) return 2 ;; esac
     local root out
     root=$(_resolve_project_root "")
@@ -6720,7 +6744,7 @@ PYREPLAY
 cmd_dispatch() {
     local slug="" stage="" worker="" do_clear=false dry_run=false supersede=false allow_blocked=""
     local source_prompt="" requested_worker="" route_reason="direct" github_repo="" pr_number=""
-    local routing_args=() handoff_from="" expected_handoff_worker="" handoff_decision_id=""
+    local routing_args=() handoff_from="" expected_handoff_worker="" handoff_decision_id="" assigned_worker=""
     while [ $# -gt 0 ]; do
         case "$1" in
             --slug)      slug="$2";   shift 2 ;;
@@ -6733,7 +6757,8 @@ cmd_dispatch() {
                              allow_blocked="$2"; shift 2 ;;
             --source-prompt) source_prompt="$2"; shift 2 ;;
             --requested-worker) requested_worker="$2"; shift 2 ;;
-            --assigned-worker|--pipeline|--size) routing_args+=("$1" "$2"); shift 2 ;;
+            --assigned-worker) assigned_worker="$2"; routing_args+=("$1" "$2"); shift 2 ;;
+            --pipeline|--size) routing_args+=("$1" "$2"); shift 2 ;;
             --author-wait-expired) routing_args+=("$1"); shift ;;
             --handoff-from) handoff_from="$2"; routing_args+=("$1" "$2"); shift 2 ;;
             --expected-handoff-worker) expected_handoff_worker="$2"; shift 2 ;;
@@ -6779,6 +6804,47 @@ PYROUTE
         # After retiring the legacy tier case, both modes need readable policy for admission.
         echo "ROUTING_POLICY_MISSING: dispatch refused" >&2
         return 2
+    fi
+    # Shared source classification (lib/forge_assets.py stage_entry) for a label outside
+    # the staged policy. Fixed stages keep their exact path. Source and custom labels carry
+    # the source-prompt contract: unassigned auto takes the decision flow below, while a
+    # named or assigned source keeps the exact-peer path without the synthetic tier.
+    local stage_class="" source_contract=no source_auto=no source_required=no
+    if [ "$route_support" = no ]; then
+        stage_class="$(python3 "$route_toolkit/lib/forge_assets.py" classify --stage "$stage" |
+            python3 -c 'import json,sys; print(json.load(sys.stdin)["class"])')" || {
+            echo "ROUTING_POLICY_MISSING: stage classification failed for '$stage'" >&2
+            return 2
+        }
+        case "$stage_class" in source|custom) source_contract=yes ;; esac
+    fi
+    if [ "$source_contract" = yes ]; then
+        local source_worker="" source_assigned=""
+        [ "$worker" = auto ] || source_worker="$(canonical_pane_name "$worker")"
+        [ -z "$assigned_worker" ] || source_assigned="$(canonical_pane_name "$assigned_worker")"
+        if [ -n "$source_worker" ] && [ -n "$source_assigned" ] && [ "$source_worker" != "$source_assigned" ]; then
+            echo "ERROR: --worker '$worker' conflicts with --assigned-worker '$assigned_worker' for stage '$stage'" >&2
+            return 2
+        fi
+        if [ -n "$source_assigned" ]; then
+            # A source assignment is a pin: the exact named path, even with --worker auto.
+            worker="$source_assigned"
+            original_worker="$source_assigned"
+        elif [ "$worker" = auto ]; then
+            source_auto=yes
+            source_required=yes
+            route_support=yes
+        fi
+        [ "$stage_class" != custom ] || source_required=yes
+        [ "${FORGE_ASSETS_REQUIRED:-0}" != 1 ] || source_required=yes
+        if [ "$source_auto" = yes ] && [ -z "$source_prompt" ]; then
+            echo "ERROR: --worker auto on source stage '$stage' requires --source-prompt <file under .dev/forge-tmp>" >&2
+            return 2
+        fi
+        if [ "$stage_class" = custom ] && [ -z "$source_prompt" ] && [ "$dry_run" != true ]; then
+            echo "ERROR: custom stage '$stage' requires --source-prompt <file under .dev/forge-tmp>" >&2
+            return 2
+        fi
     fi
     if [ -n "$handoff_decision_id" ]; then
         _forge_identity
@@ -7109,13 +7175,26 @@ PYROUTE
     local tmpl_path="$FORGE_PROMPTS_DIR/$stage.txt"
     local rendered
     if [ -n "$source_prompt" ]; then
-        rendered="$(python3 - "$source_prompt" "$project_root" <<'PY'
-import pathlib,sys
+        # One source-read path for preview and real dispatch. A newly required source
+        # (source auto, custom labels, protected source deliveries) must also be a
+        # regular file of usable nonempty text, checked before it is read.
+        rendered="$(python3 - "$source_prompt" "$project_root" "$source_required" <<'PY'
+import os,pathlib,stat,sys
 p=pathlib.Path(sys.argv[1]).resolve(strict=True)
-base=(pathlib.Path(sys.argv[2])/'.dev'/'forge-tmp').resolve(strict=True)
+root=pathlib.Path(sys.argv[2])
+base=(root/'.dev'/'forge-tmp').resolve(strict=True)
 if base not in p.parents or p.is_symlink(): raise SystemExit('source prompt must be a regular file under .dev/forge-tmp')
-data=p.read_bytes()
-if len(data)>1048576: raise SystemExit('source prompt exceeds 1 MiB')
+if sys.argv[3]=='yes':
+    if root.resolve(strict=True) not in base.parents: raise SystemExit('source prompt staging directory escapes the project root')
+    if not stat.S_ISREG(os.stat(p).st_mode): raise SystemExit('source prompt must be a regular file')
+    with open(p,'rb') as handle: data=handle.read(1048577)
+    if len(data)>1048576: raise SystemExit('source prompt exceeds 1 MiB')
+    try: text=data.decode('utf-8')
+    except UnicodeDecodeError: raise SystemExit('source prompt is not UTF-8 text')
+    if not text.strip() or '\0' in text: raise SystemExit('source prompt has no usable text')
+else:
+    data=p.read_bytes()
+    if len(data)>1048576: raise SystemExit('source prompt exceeds 1 MiB')
 sys.stdout.buffer.write(data)
 PY
 )" || { _emit_event ERROR "$slug" "stage=$stage reason=source-prompt-invalid"; return 1; }
@@ -7388,6 +7467,8 @@ PYEOF
             [ -z "$source_prompt" ] || retry+=(--source-prompt "$source_prompt")
             [ -z "$requested_worker" ] || retry+=(--requested-worker "$requested_worker")
             [ "$route_reason" = direct ] || retry+=(--route-reason "$route_reason")
+            [ -z "$github_repo" ] || retry+=(--github-repo "$github_repo")
+            [ -z "$pr_number" ] || retry+=(--pr-number "$pr_number")
             _FORGE_ROUTE_RETRY=1 cmd_dispatch "${retry[@]}" ${routing_args[@]+"${routing_args[@]}"}
             return $?
         fi
@@ -7743,6 +7824,14 @@ PYEOF
     prompt_sha="$(printf '%s' "$rendered" | shasum -a 256 | awk '{print $1}')"
     printf '%s' "$rendered" > "$prompt_file"
     local broker_requested="${requested_worker:-$worker_canonical}" broker_reason="$route_reason"
+    # The broker treats literal `auto` as an automatic route. Only a genuinely unassigned
+    # source auto dispatch (routing_id below) may carry it; a source assignment registers
+    # its canonical pinned worker. Plain explicit attribution (--requested-worker) is kept.
+    if [ "$source_contract" = yes ] && [ "$source_auto" != yes ]; then
+        if [ -n "$assigned_worker" ] || [ "$broker_requested" = auto ]; then
+            broker_requested="$worker_canonical"
+        fi
+    fi
     if [ -n "$routing_id" ]; then
         broker_requested="$original_worker"
         broker_reason="$routing_reason"

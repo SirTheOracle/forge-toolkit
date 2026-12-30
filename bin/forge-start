@@ -283,6 +283,20 @@ if [ "$POPULATE" = 1 ] || [ "$FORGE_START_WORKTREE" != 1 ]; then
     fi
 fi
 
+# orchestrator-delegation F1 — the legacy pane-0 command loads the deployed delegation role in
+# native system context. Ask the sibling forge for the one formatted line; it validates the
+# caller's installed role block with the launcher's own loader first. After the qualified
+# diversion and populate trap setup, before hook registration, layout or any pane mutation.
+if [ "$POPULATE" = 1 ]; then _pane0_operation=populate; else _pane0_operation=start; fi
+if ! _pane0_line="$("$_toolkit/bin/forge" __legacy-pane0-line --populate "$POPULATE" --operation "$_pane0_operation")"; then
+    echo "forge-start: the legacy orchestrator role could not be validated; no panes were launched" >&2
+    if [ "$POPULATE" = 1 ]; then
+        _FAIL_REASON="legacy orchestrator role unavailable"
+        exit 1
+    fi
+    exit 3
+fi
+
 # new-project-hook-registration DC1 — `forge spawn` registers (cmd_spawn step 2) but a
 # terminal forge-start never did, so a never-registered root launched its panes with no
 # forge-cc-hook entries (Codex reads hooks.json once at process start). Register the
@@ -376,7 +390,7 @@ tmux set -g mouse on
 
 # Launch CLIs in each pane (verified by Phase 2 Step 0 V7).
 _settings="$(python3 "$_toolkit/lib/forge_panes.py" settings-arg)"
-tmux send-keys -t "$SESSION:.0" "${_RP0}claude --model claude-opus-5-5${_settings}" Enter
+tmux send-keys -t "$SESSION:.0" "$_pane0_line" Enter
 tmux send-keys -t "$SESSION:.1" "${_RP1}claude --model claude-opus-5-5 --permission-mode acceptEdits${_settings}" Enter
 tmux send-keys -t "$SESSION:.2" "${_RP2}claude --model claude-sonnet-5 --permission-mode acceptEdits${_settings}" Enter
 if [ "$_install_mode" = claude-only ]; then

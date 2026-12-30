@@ -75,6 +75,51 @@ class RouteReporting(unittest.TestCase):
             self.assertNotEqual(mismatch.returncode, 0)
             self.assertIn("routing replay mismatch normal reason", mismatch.stderr)
 
+    def test_source_auto_records_replay_under_the_previous_release(self):
+        # T-SOURCE-ROLLBACK-REPLAY: decision records written by this release for source-auto
+        # stages must replay under the pre-release reporter and libraries (rollback safety).
+        baseline = "0f4010c"
+        with tempfile.TemporaryDirectory() as temporary:
+            old = Path(temporary) / "old"
+            old.mkdir()
+            archive = subprocess.run(["git", "-C", str(TREE), "archive", baseline, "lib", "config"],
+                                     capture_output=True)
+            if archive.returncode:
+                self.skipTest("baseline checkout unavailable: " + archive.stderr.decode(errors="replace")[:120])
+            subprocess.run(["tar", "-x", "-C", str(old)], input=archive.stdout, check=True)
+            root = Path(temporary) / "root"
+            proposal = root / ".dev/proposals/sample"
+            proposal.mkdir(parents=True)
+            route_dir = root / ".dev/forge-routing/sample"
+            route_dir.mkdir(parents=True)
+            events = root / "orchestrator-events.log"
+            events.write_text("")
+            rows, records = [], {}
+            for stage in ("adhoc", "avatar-lock-ltx23", "coding"):
+                record = assets.select_route(stage, worker="auto", record=True,
+                                             decision={"root": root, "slug": "sample"})
+                self.assertEqual(record["status"], "selected", record)
+                records[record["decision_id"]] = record
+                (route_dir / (record["decision_id"] + ".json")).write_text(json.dumps(record))
+                route = {field: record[field] for field in ("decision_id", "selected", "reason")}
+                rows.append(dict(session="fixture", incarnation=1, to=record["selected"], route=route,
+                                 stage=record["dispatch_stage"], response="FORGE_DONE: " + stage))
+            log = proposal / "forge-log.yml"
+            log.write_text(json.dumps({"pipeline": "sample", "input_kind": "simulated", "entries": rows}))
+            before = {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
+            command = ["python3", str(old / "lib/forge_assets.py"), "replay", "--tree", str(old), "--root", str(root),
+                       "--log", str(log), "--events", str(events), "--input-kind", "simulated"]
+            result = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(sorted(json.loads(result.stdout)["replayed"]), sorted(records))
+            self.assertEqual({path: path.read_bytes() for path in root.rglob("*") if path.is_file()}, before)
+            changed = next(r for r in records.values() if r["stage"] == "adhoc")
+            changed = dict(changed, policy_sha256="0" * 64)
+            (route_dir / (changed["decision_id"] + ".json")).write_text(json.dumps(changed))
+            mismatch = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(mismatch.returncode, 2)
+            self.assertIn(f"ASSET_REQUIRED: routing replay mismatch {changed['decision_id']} policy_sha256", mismatch.stderr)
+
     def test_calibration_is_read_only(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

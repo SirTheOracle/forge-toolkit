@@ -1861,6 +1861,103 @@ new_root ov13
 printf '{"prompt":"worker turn"}' | FORGE_CC_PANE_META="$(meta6 1 "$R")" "$HOOK" userpromptsubmit
 test ! -e "$R/.dev/attention/turns" && ok "T-OV-WORKER pane 1 writes no turns/" || bad "T-OV-WORKER worker wrote turns/"
 
+echo "── orchestrator-delegation F2: ingress refresh hint on a corroborated legacy pane 0 (T-DSP-LEGACY) ──"
+LG="$WORK/legacy-hint"; mkdir -p "$LG/h/.claude/skills/forge-orchestrator" "$LG/versions"
+cp "$ROOT/skills/forge-orchestrator/SKILL.md" "$LG/h/.claude/skills/forge-orchestrator/SKILL.md"
+LGSK="$LG/h/.claude/skills/forge-orchestrator/SKILL.md"
+LGDG="$(shasum -a 256 "$LGSK" | cut -d' ' -f1)"
+printf '#!/bin/sh\n' > "$LG/versions/2.1.0"; printf '#!/bin/sh\n' > "$LG/versions/2.0.9"; printf '#!/bin/sh\n' > "$LG/other"
+chmod +x "$LG/versions/2.1.0" "$LG/versions/2.0.9" "$LG/other"; ln -s "$LG/versions/2.1.0" "$LG/claude"
+cat > "$LG/tmux" <<'SH'
+#!/bin/bash
+# Fake delivery server: the exact pane-0 tuple, an optional provider stamp and an optional
+# binding change from the Nth tuple read on (FAKE_CHANGE_AT).
+[ "$1" = -u ] && shift
+[ "$1" = display-message ] || exit 1
+case "$5" in
+  '#{@forge-provider}') [ -n "${FAKE_PROVIDER_FAIL:-}" ] && exit 1; printf '%s\n' "${FAKE_PROVIDER:-}"; exit 0 ;;
+  *session_name*)
+    n=$(cat "$LGCOUNT" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$LGCOUNT"
+    pane=%5; [ -n "${FAKE_CHANGE_AT:-}" ] && [ "$n" -ge "$FAKE_CHANGE_AT" ] && pane=%6
+    printf 'forge-x\t$7\t1700000000\t%s\t100\t%s\n' "$pane" "$LGROOT"; exit 0 ;;
+esac
+exit 1
+SH
+chmod +x "$LG/tmux"
+cat > "$LG/bridge" <<'SH'
+#!/bin/bash
+printf '%s\n' "$@" > "$LGARGS"
+SH
+chmod +x "$LG/bridge"
+lgfx(){   # <exe-of-101> [second claude exe]
+  { printf '{"procs":[{"pid":100,"ppid":1,"comm":"-zsh","exe":"/bin/zsh"},{"pid":101,"ppid":100,"comm":"claude","exe":"%s"}' "$1"
+    [ -n "${2:-}" ] && printf ',{"pid":102,"ppid":100,"comm":"2.1.0","exe":"%s"}' "$2"
+    printf '],"panes":{}}\n'; } > "$LG/fx.json"
+}
+lgd(){   # dispatch into the legacy fixture; extra env first via env(1)
+  rm -f "$LG/args" "$LG/count"
+  ( cd "$LGROOT" && env HOME="$LG/h" FORGE_TMUX_BIN="$LG/tmux" FORGE_PANE_EXE_FIXTURE="$LG/fx.json" \
+      FORGE_LEGACY_CLAUDE_BIN="$LG/claude" FORGE_TMUX_LIST="$LG/tsv" FORGE_BRIDGE_BIN="$LG/bridge" \
+      LGARGS="$LG/args" LGCOUNT="$LG/count" LGROOT="$LGROOT" TMUX_SESSION=forge-x "${LGENV[@]}" \
+      "$FORGE" dispatch @forge-x "$@" --allow-api-billing --sender seat )
+}
+lgline(){ tail -1 "$LG/args" 2>/dev/null; }
+LGHINT="Before acting, check your last complete read of \"$LGSK\" (current SHA-256 $LGDG). If the digest is unknown or differs, reread that file in full and follow it for this request."
+new_root dsplg; LGROOT="$R"; printf 'forge-x\t%s\t$7\t1700000000\n' "$R" > "$LG/tsv"; LGENV=()
+lgfx "$LG/versions/2.1.0"
+lgd "check the queue" >/dev/null 2>&1; rc=$?
+{ [ "$rc" = 0 ] && case "$(lgline)" in "$LGHINT check the queue [dispatch_id:cc-"*"]") true ;; *) false ;; esac \
+  && grep -qx -- '--expected-session-id' "$LG/args" && grep -qx '\$7' "$LG/args"; } \
+  && ok "T-DSP-LEGACY-INLINE a corroborated legacy pane 0 gets the exact hint, pinned to its tuple" || bad "T-DSP-LEGACY-INLINE rc=$rc line=$(lgline)"
+python3 - "$(ls -t "$R"/.dev/attention/dispatch-*.json | head -1)" "$R" <<'PY' && ok "T-DSP-LEGACY-RAW raw text, hash, snippet and display copy exclude the hint" || bad "T-DSP-LEGACY-RAW"
+import hashlib, json, sys, os
+r = json.load(open(sys.argv[1]))
+assert r["instruction_snippet"] == "check the queue", r
+assert r["instruction_sha256"] == hashlib.sha256(b"check the queue").hexdigest()
+assert open(os.path.join(sys.argv[2], r["display_path"])).read() == "check the queue"
+PY
+lgd "$(printf 'line one\nline two')" >/dev/null 2>&1; rc=$?
+{ [ "$rc" = 0 ] && case "$(lgline)" in "$LGHINT Read and follow the dispatched instruction in .dev/attention/payloads/cc-"*) true ;; *) false ;; esac; } \
+  && ok "T-DSP-LEGACY-POINTER a pointer envelope carries the hint on the injected line only" || bad "T-DSP-LEGACY-POINTER line=$(lgline)"
+big="$(head -c 1900 /dev/zero | tr '\0' a)"
+lgd "$big" >/dev/null 2>&1; rc=$?
+{ [ "$rc" = 0 ] && case "$(lgline)" in "$LGHINT Read and follow the dispatched instruction in "*) true ;; *) false ;; esac \
+  && [ "$(printf '%s' "$(lgline)" | wc -c | tr -d ' ')" -le 2048 ]; } \
+  && ok "T-DSP-LEGACY-CEILING an inline text that would exceed the send ceiling with the hint goes by pointer" || bad "T-DSP-LEGACY-CEILING rc=$rc"
+lgunhinted(){   # <label> [lgfx args]
+  out=$(lgd "check the queue" 2>&1); rc=$?
+  { [ "$rc" = 0 ] && case "$(lgline)" in "check the queue [dispatch_id:cc-"*"]") true ;; *) false ;; esac \
+    && ! grep -qx -- '--expected-session-id' "$LG/args"; } \
+    && ok "T-DSP-LEGACY-NOHINT $1 keeps the original envelope" || bad "T-DSP-LEGACY-NOHINT $1 rc=$rc line=$(lgline) out=$out"
+}
+LGENV=(FAKE_PROVIDER=claude); lgunhinted "a provider-stamped pane 0"; LGENV=()
+LGENV=(FAKE_PROVIDER_FAIL=1); lgunhinted "an unreadable provider stamp"; LGENV=()
+lgfx "$LG/other"; lgunhinted "an unverified executable named claude"
+lgfx "$LG/versions/2.1.0" "$LG/versions/2.0.9"; lgunhinted "two corroborated Claude processes"
+lgfx "/no/such/claude"; lgunhinted "an unmapped executable"
+lgfx "$LG/versions/2.0.9"
+lgd "check the queue" >/dev/null 2>&1
+case "$(lgline)" in "$LGHINT check the queue"*) ok "T-DSP-LEGACY-RETAINED a retained version from the same installer corroborates" ;; *) bad "T-DSP-LEGACY-RETAINED line=$(lgline)" ;; esac
+lgfx "$LG/versions/2.1.0"
+out=$(lgd "/clear" 2>&1); rc=$?
+{ [ "$rc" = 0 ] && [ "$(lgline)" = "/clear" ] || case "$(lgline)" in "/clear [dispatch_id:"*) true ;; *) false ;; esac; } \
+  && ok "T-DSP-LEGACY-SLASH slash input is never hinted" || bad "T-DSP-LEGACY-SLASH line=$(lgline) out=$out"
+mv "$LGSK" "$LGSK.off"
+n0=$(ls "$R"/.dev/attention/dispatch-*.json | wc -l)
+out=$(lgd "check the queue" 2>&1); rc=$?
+{ [ "$rc" -ne 0 ] && echo "$out" | grep -q 'installed canonical workflow .* is missing or unreadable' && [ ! -e "$LG/args" ] \
+  && [ "$(ls "$R"/.dev/attention/dispatch-*.json | wc -l)" = "$n0" ]; } \
+  && ok "T-DSP-LEGACY-NOSKILL a missing caller copy refuses before any record or keystroke" || bad "T-DSP-LEGACY-NOSKILL rc=$rc out=$out"
+mv "$LGSK.off" "$LGSK"
+LGENV=(FAKE_CHANGE_AT=3)
+out=$(lgd "check the queue" 2>&1); rc=$?
+{ [ "$rc" -ne 0 ] && echo "$out" | grep -q 'changed before the send (nothing typed)' && [ ! -e "$LG/args" ]; } \
+  && ok "T-DSP-LEGACY-REBIND a binding change between preflight and send refuses without keys" || bad "T-DSP-LEGACY-REBIND rc=$rc out=$out"
+LGENV=()
+NG="$WORK/legacy-nogit"; mkdir -p "$NG/.dev"; printf 'forge-x\t%s\t$7\t1700000000\n' "$NG" > "$LG/tsv"; LGROOT="$NG"
+lgunhinted "a non-Git root"
+printf 'forge-x\t%s\t$7\t1700000000\n' "$R" > "$LG/tsv"; LGROOT="$R"
+
 echo "── orchestrator-view: dispatch display copy + delivery + identity ──"
 dsp(){ FORGE_TMUX_LIST="${TSVX:-$TSV}" FORGE_BRIDGE_BIN="${BR:-$STUB}" BRIDGE_LOG="$WORK/bl-dsp" TMUX_SESSION=forge-x \
        "$FORGE" dispatch @forge-x "$@" --allow-api-billing; }

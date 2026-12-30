@@ -787,11 +787,12 @@ def tmux_incarnation_alive(session: str, incarnation: str) -> bool:
     return bool(incarnation) and tmux_session_created(session) == incarnation
 
 
-def derive_lane(stage: str, worker: str, rollout: str) -> tuple[str, str]:
+def derive_lane(stage: str, worker: str, rollout: str, capability: str | None = None) -> tuple[str, str]:
     cfg = runtime_policy()
-    if stage not in cfg["stage_capabilities"] or rollout not in cfg["rollouts"]:
+    # capability comes only from the broker's own trusted source classification.
+    if (capability is None and stage not in cfg["stage_capabilities"]) or rollout not in cfg["rollouts"]:
         raise Refusal("CAPABILITY_UNKNOWN", f"{stage}:{rollout}")
-    cap = cfg["stage_capabilities"][stage]
+    cap = capability if capability is not None else cfg["stage_capabilities"][stage]
     if not worker.startswith("codex"):
         return cap, ("claude" if cap in cfg["contain_codex_capabilities"] else "reviewed-host")
     allowed = (cfg["contain_codex_capabilities"] if rollout in {"audit", "contain", "broker-shadow"}
@@ -900,6 +901,28 @@ ROUTING_REFUSALS = {
 }
 
 
+def broker_source_entry(stage: str) -> dict | None:
+    """The trusted toolkit's source contract for a label outside the staged policy.
+
+    None when no routing policy exists (pre-routing packages keep the runtime-map lane)
+    or the label is staged. A present unreadable or invalid policy keeps its failure.
+    """
+    toolkit = Path(__file__).resolve().parent.parent
+    policy_path = toolkit / "config/forge-routing.json"
+    if not policy_path.exists():
+        return None
+    policy = load_json(policy_path)
+    if not isinstance(policy.get("stages"), dict):
+        raise Refusal("INVALID_JSON", f"{policy_path}: stages object required")
+    if stage in policy["stages"] or stage == "proposal":
+        return None
+    try:
+        entry = read_protected_module(toolkit, "forge_assets").stage_entry(stage, tree=toolkit)
+    except (OSError, ValueError, KeyError) as exc:
+        raise Refusal("ROUTING_POLICY_MISSING", str(exc)) from exc
+    return entry if entry.get("contract") == "source-prompt" else None
+
+
 def broker_routing_admission(root: Path, session: str, stage: str, worker: str,
                              slug: str, rollout: str, automatic: bool):
     toolkit = Path(__file__).resolve().parent.parent
@@ -908,6 +931,30 @@ def broker_routing_admission(root: Path, session: str, stage: str, worker: str,
         return  # Registration against a pre-routing package remains usable.
     policy = load_json(policy_path)
     if stage not in policy["stages"]:
+        source = broker_source_entry(stage)
+        if source is None:
+            return
+        # Source auto: live roster plus structural tier/provider eligibility from the same
+        # effective inputs as the bridge decision. Explicit/assigned: roster only here; the
+        # actual worker's lane is derived independently below.
+        workers = tuple(candidate for tier in policy["tiers"].values() for candidate in tier)
+        roster = broker_routing_roster(session, workers)
+        if worker not in workers:
+            raise Refusal("ROUTE_TIER_DENIED", f"{stage}:{worker}")
+        if worker not in roster:
+            raise Refusal("WORKER_ABSENT", f"{stage}:{worker}")
+        if not automatic:
+            return
+        logic = read_protected_module(toolkit, "forge_routing")
+        assets_module = read_protected_module(toolkit, "forge_assets")
+        effective = assets_module.source_route_inputs(
+            stage, source, policy, runtime_policy(), load_json(toolkit / "config/orchestrator-assets.json"))
+        restricted, _ = logic.structural(
+            stage, policy=effective[0], runtime=effective[1], assets=effective[2], rollout=rollout,
+            roster=roster, mode="auto", history={})
+        if worker in restricted:
+            reason = restricted[worker]
+            raise Refusal(ROUTING_REFUSALS[reason], f"{stage}:{worker}:{reason}")
         return
     logic = read_protected_module(toolkit, "forge_routing")
     assets = load_json(toolkit / "config/orchestrator-assets.json")
@@ -970,7 +1017,8 @@ def register_delivery(root: Path, git_dir: Path, common: Path, root_id: str,
     stage, worker = str(request.get("stage", "")), str(request.get("worker", ""))
     broker_routing_admission(root, session, stage, worker, str(request.get("slug", "")), mode,
                              request.get("requested_worker") == "auto")
-    capability, lane = derive_lane(stage, worker, mode)
+    source = broker_source_entry(stage)
+    capability, lane = derive_lane(stage, worker, mode, source["capability_class"] if source else None)
     if worker.startswith("codex") and lane != "codex":
         raise Refusal("LANE_REQUIRED", f"{stage}:{capability}:reviewed-host")
     if worker.startswith("codex"):
